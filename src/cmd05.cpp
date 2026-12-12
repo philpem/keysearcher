@@ -89,6 +89,13 @@ Output transform(const Key& key)
     return state;
 }
 
+std::uint8_t first_round_output(const Key& key)
+{
+    Output state{};
+    std::copy(key.begin(), key.end(), state.begin());
+    return run_round(key, state, 23U);
+}
+
 bool verifies(const Key& key, const Output& target)
 {
     return transform(key) == target;

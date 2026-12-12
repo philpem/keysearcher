@@ -11,12 +11,19 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            worker: ON
+          - os: windows-2025
+            worker: OFF
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Configure
-        run: cmake -S . -B build -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+        run: >-
+          cmake -S . -B build
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+          -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }}
       - name: Build
         run: cmake --build build --config Release
       - name: Test

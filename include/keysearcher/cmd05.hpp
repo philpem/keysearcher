@@ -34,6 +34,10 @@ struct FibreCoordinates {
 // Run the complete 24-round recovered CMD05 transform for one seven-byte key.
 Output transform(const Key& key);
 
+// Return the round-23 output byte shared by every key in the same fibre. This
+// boundary lets optimized search backends skip the common expensive round.
+std::uint8_t first_round_output(const Key& key);
+
 // Return true only when the key produces the supplied campaign target.
 bool verifies(const Key& key, const Output& target);
 
