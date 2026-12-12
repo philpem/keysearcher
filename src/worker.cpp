@@ -593,7 +593,10 @@ private:
             "candidate:" + current_assignment_->assignment_id + ":" + candidate,
             assignment_path(*current_assignment_) + "/candidates",
             "{\"candidate\":\"" + candidate + "\"}");
-        require_status(response, 201);
+        // A crash after the server response but before the fibre checkpoint can
+        // rediscover the same key. The server returns 200 for that deduplicated
+        // evidence and 201 for the first report; both are successful.
+        require_status(response, 200, 201);
         ++active_candidates_found_;
         std::cout << "Reported candidate " << candidate << ".\n";
     }
