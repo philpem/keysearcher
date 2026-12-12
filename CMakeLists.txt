@@ -5,6 +5,19 @@ project(keysearcher VERSION 0.1.0 LANGUAGES CXX)
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
 option(KEYSEARCHER_BUILD_WORKER "Build the Linux HTTP worker executable" ON)
+option(KEYSEARCHER_BUILD_CUDA "Build the standalone CUDA fibre engine" OFF)
+
+if(KEYSEARCHER_BUILD_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(NOT CMAKE_CUDA_COMPILER)
+        message(FATAL_ERROR "KEYSEARCHER_BUILD_CUDA requires the CUDA toolkit")
+    endif()
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 75)
+    endif()
+    enable_language(CUDA)
+endif()
 
 add_library(keysearcher_reference STATIC
     src/cmd05.cpp
@@ -115,6 +128,17 @@ if(KEYSEARCHER_BUILD_WORKER)
         target_compile_options(keysearcher_worker_state PRIVATE -Werror)
         target_compile_options(keysearcher_worker PRIVATE -Werror)
     endif()
+endif()
+
+if(KEYSEARCHER_BUILD_CUDA)
+    add_executable(keysearcher_cuda_fibre src/cuda_fibre_engine.cu)
+    set_target_properties(keysearcher_cuda_fibre PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
+    target_include_directories(keysearcher_cuda_fibre PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
 endif()
 
 include(CTest)
