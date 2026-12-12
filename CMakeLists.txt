@@ -39,6 +39,7 @@ add_library(keysearcher_reference_shared SHARED
 add_library(keysearcher::reference_shared ALIAS keysearcher_reference_shared)
 set_target_properties(keysearcher_reference_shared PROPERTIES
     OUTPUT_NAME keysearcher_reference
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
 foreach(reference_target IN ITEMS
