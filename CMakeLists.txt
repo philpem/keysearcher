@@ -5,9 +5,10 @@ project(keysearcher VERSION 0.1.0 LANGUAGES CXX)
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
 option(KEYSEARCHER_BUILD_WORKER "Build the Linux HTTP worker executable" ON)
-option(KEYSEARCHER_BUILD_CUDA "Build the standalone CUDA fibre engine" OFF)
+option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
 
 if(KEYSEARCHER_BUILD_CUDA)
+    find_package(CUDAToolkit REQUIRED)
     include(CheckLanguage)
     check_language(CUDA)
     if(NOT CMAKE_CUDA_COMPILER)
@@ -121,6 +122,12 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_worker_state
         CURL::libcurl
     )
+    if(KEYSEARCHER_BUILD_CUDA)
+        target_link_libraries(keysearcher_worker PRIVATE keysearcher_cuda)
+        target_compile_definitions(keysearcher_worker PRIVATE
+            KEYSEARCHER_HAVE_CUDA_BACKEND=1
+        )
+    endif()
     target_compile_options(keysearcher_worker PRIVATE
         -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
     )
@@ -131,14 +138,45 @@ if(KEYSEARCHER_BUILD_WORKER)
 endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
+    add_library(keysearcher_cuda STATIC src/cuda_fibre_engine.cu)
+    target_compile_definitions(keysearcher_cuda PRIVATE
+        KEYSEARCHER_CUDA_LIBRARY=1
+    )
+    set_target_properties(keysearcher_cuda PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
+    target_include_directories(keysearcher_cuda PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_include_directories(keysearcher_cuda PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    # The same translation unit also contains diagnostic-only commands. They
+    # are intentionally unreachable in the library build; suppress only that
+    # CUDA frontend diagnostic and retain all other warnings.
+    target_compile_options(keysearcher_cuda PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--diag-suppress=177>
+    )
+    target_link_libraries(keysearcher_cuda PUBLIC keysearcher::reference)
+
     add_executable(keysearcher_cuda_fibre src/cuda_fibre_engine.cu)
     set_target_properties(keysearcher_cuda_fibre PROPERTIES
         CUDA_STANDARD 17
         CUDA_STANDARD_REQUIRED ON
     )
     target_include_directories(keysearcher_cuda_fibre PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_link_libraries(keysearcher_cuda_fibre PRIVATE keysearcher::reference)
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        foreach(cuda_target IN ITEMS keysearcher_cuda keysearcher_cuda_fibre)
+            target_compile_options(${cuda_target} PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:--Werror=all-warnings>
+            )
+        endforeach()
+    endif()
 endif()
 
 include(CTest)
@@ -224,5 +262,16 @@ if(BUILD_TESTING)
             )
         endif()
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
+    endif()
+
+    if(TARGET keysearcher_cuda)
+        add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
+        target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
+        target_link_libraries(keysearcher_cuda_tests PRIVATE
+            keysearcher_cuda
+            CUDA::cudart
+        )
+        add_test(NAME keysearcher_cuda COMMAND keysearcher_cuda_tests)
+        set_tests_properties(keysearcher_cuda PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()

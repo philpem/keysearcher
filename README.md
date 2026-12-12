@@ -28,26 +28,28 @@ ctest --test-dir build --output-on-failure
 
 ### CUDA engine
 
-The optimized CUDA fibre engine is an off-by-default build while its durable
-worker integration is completed. Configure the target architecture explicitly
-for release hardware; for example, Ada Lovelace GPUs such as the RTX 4060 use
-compute capability 8.9:
+The optimized CUDA fibre engine and worker backend are an off-by-default build.
+Configure the target architecture explicitly for release hardware; for example,
+Ada Lovelace GPUs such as the RTX 4060 use compute capability 8.9:
 
 ```sh
 cmake -S . -B build-cuda \
   -DKEYSEARCHER_BUILD_CUDA=ON \
-  -DKEYSEARCHER_BUILD_WORKER=OFF \
+  -DKEYSEARCHER_BUILD_WORKER=ON \
   -DCMAKE_CUDA_ARCHITECTURES=89
-cmake --build build-cuda --target keysearcher_cuda_fibre
+cmake --build build-cuda --target keysearcher_worker keysearcher_cuda_fibre
 ```
 
-The same binary accepts campaign targets at runtime. The standalone interface is
-currently a verification boundary, not the final worker interface:
+The standalone diagnostic accepts campaign targets at runtime:
 
 ```sh
 ./build-cuda/keysearcher_cuda_fibre \
   --fibre-search 5090331686 1 --target d79f844a0369d048
 ```
+
+Use the same build's durable network worker with `--backend cuda` and a state
+file dedicated to that GPU executor. CUDA searches report every candidate and
+continue through the complete work unit; they do not stop after the first key.
 
 ## Run a worker
 

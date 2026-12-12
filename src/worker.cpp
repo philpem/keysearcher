@@ -650,6 +650,7 @@ private:
 struct Options {
     std::string server;
     std::filesystem::path state_path;
+    std::string backend = "cpu";
     bool register_only = false;
 };
 
@@ -658,12 +659,16 @@ Options parse_options(int argc, char** argv)
     Options options;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
-        if ((argument == "--server" || argument == "--state") && index + 1 < argc) {
+        if ((argument == "--server" || argument == "--state" ||
+             argument == "--backend") &&
+            index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
                 options.server = value;
-            } else {
+            } else if (argument == "--state") {
                 options.state_path = value;
+            } else {
+                options.backend = value;
             }
         } else if (argument == "--register-only") {
             options.register_only = true;
@@ -673,9 +678,28 @@ Options parse_options(int argc, char** argv)
     }
     if (options.server.empty() || options.state_path.empty()) {
         throw std::invalid_argument(
-            "usage: keysearcher_worker --server URL --state FILE [--register-only]");
+            "usage: keysearcher_worker --server URL --state FILE "
+            "[--backend cpu|cuda] [--register-only]");
+    }
+    if (options.backend != "cpu" && options.backend != "cuda") {
+        throw std::invalid_argument("backend must be cpu or cuda");
     }
     return options;
+}
+
+std::unique_ptr<keysearcher::SearchBackend> make_backend(
+    std::string_view backend_kind)
+{
+    if (backend_kind == "cpu") {
+        return keysearcher::make_cpu_backend();
+    }
+#ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
+    if (backend_kind == "cuda") {
+        return keysearcher::make_cuda_backend();
+    }
+#endif
+    throw std::runtime_error(
+        "CUDA backend was selected but this worker was built without CUDA support");
 }
 
 }  // namespace
@@ -685,7 +709,7 @@ int main(int argc, char** argv)
     try {
         const Options options = parse_options(argc, argv);
         const std::unique_ptr<keysearcher::SearchBackend> backend =
-            keysearcher::make_cpu_backend();
+            make_backend(options.backend);
         keysearcher::WorkerState state(options.state_path);
         const keysearcher::WorkerIdentity identity =
             load_or_create_identity(state, backend->kind());

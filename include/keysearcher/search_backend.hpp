@@ -40,6 +40,7 @@ public:
 };
 
 std::unique_ptr<SearchBackend> make_cpu_backend();
+std::unique_ptr<SearchBackend> make_cuda_backend();
 
 }  // namespace keysearcher
 

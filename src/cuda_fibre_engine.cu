@@ -59,6 +59,8 @@
 #include <vector>
 #include <cuda_runtime.h>
 
+#include <keysearcher/search_backend.hpp>
+
 #define POLY_A      0x100D4E63u
 #define POLY_B      0x04C11DB7u
 #define POLY_B_ALT  0x0FC22F87u
@@ -463,6 +465,36 @@ struct FibreWork {
 };
 
 static_assert(sizeof(FibreWork) == 40, "unexpected FibreWork layout");
+
+/* Matches are rare, but a target can have more than one valid seven-byte key.
+ * Search kernels therefore retain every match in a bounded per-launch buffer
+ * instead of stopping at the first candidate. The host fails explicitly if a
+ * pathological target exceeds the buffer rather than silently losing keys. */
+struct FibreMatch {
+    uint64_t group;
+    uint32_t candidate;
+    uint8_t key[7];
+    uint8_t reserved[5];
+};
+
+static_assert(sizeof(FibreMatch) == 24, "unexpected FibreMatch layout");
+
+constexpr uint64_t fibre_match_capacity = 4096;
+
+__device__ __forceinline__ void record_fibre_match(
+        uint64_t group, uint32_t candidate, const uint8_t key[7],
+        uint64_t *match_count, FibreMatch *matches)
+{
+    unsigned long long slot = atomicAdd(
+        reinterpret_cast<unsigned long long *>(match_count), 1ULL);
+    if (slot >= fibre_match_capacity)
+        return;
+    matches[slot].group = group;
+    matches[slot].candidate = candidate;
+#pragma unroll
+    for (unsigned byte = 0; byte < 7; byte++)
+        matches[slot].key[byte] = key[byte];
+}
 
 __device__ __forceinline__ void unpack_pair(uint16_t pair, uint8_t *low,
                                              uint8_t *high)
@@ -967,7 +999,7 @@ __device__ __forceinline__ uint32_t bitslice_finish_after_first_round(
 __global__ __launch_bounds__(128, 2)
 void fibre_bitslice_search_kernel(
         const FibreWork *work, const uint16_t *pair_choices, uint64_t *match,
-        uint64_t *found_group, uint32_t *found_candidate, uint8_t *found_key)
+        FibreMatch *matches)
 {
     __shared__ FibreWork item;
     __shared__ uint32_t key_planes[128][56];
@@ -988,14 +1020,9 @@ void fibre_bitslice_search_kernel(
     if (active == 0)
         return;
 
-    unsigned match_count = __popc(active);
-    unsigned long long slot = atomicAdd(
-        reinterpret_cast<unsigned long long *>(match),
-        static_cast<unsigned long long>(match_count));
-    if (slot == 0) {
+    while (active != 0) {
         unsigned lane = __ffs(active) - 1;
-        *found_group = item.group;
-        *found_candidate = item.first_candidate + first_local + lane;
+        uint8_t key[7];
 #pragma unroll
         for (unsigned byte = 0; byte < 7; byte++) {
             uint8_t value = 0;
@@ -1005,8 +1032,11 @@ void fibre_bitslice_search_kernel(
                     ((key_planes[threadIdx.x][byte * 8 + bit] >> lane) & 1u)
                     << bit);
             }
-            found_key[byte] = value;
+            key[byte] = value;
         }
+        record_fibre_match(item.group,
+            item.first_candidate + first_local + lane, key, match, matches);
+        active &= active - 1;
     }
 }
 
@@ -1074,9 +1104,7 @@ void fibre_bitslice_validate_kernel(const FibreWork *work,
  * produced by fibre_prepare_kernel(). */
 __global__ __launch_bounds__(256, 4)
 void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
-                         uint64_t *match,
-                         uint64_t *found_group, uint32_t *found_candidate,
-                         uint8_t *found_key)
+                         uint64_t *match, FibreMatch *matches)
 {
     __shared__ uint8_t sbox[6 * 64];
     __shared__ FibreWork item;
@@ -1107,14 +1135,8 @@ void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
 
         if (cmd05_after_first_round<true>(key, item.first_round_output,
                                            NULL, sbox)) {
-            unsigned long long slot =
-                atomicAdd((unsigned long long *)match, 1ULL);
-            if (slot == 0) {
-                *found_group = item.group;
-                *found_candidate = item.first_candidate + local;
-                for (int i = 0; i < 7; i++)
-                    found_key[i] = key[i];
-            }
+            record_fibre_match(item.group, item.first_candidate + local, key,
+                               match, matches);
         }
     }
 }
@@ -1165,10 +1187,9 @@ __global__ void fibre_validate_kernel(uint64_t start, uint64_t count,
 
 static void die(cudaError_t e, const char *what)
 {
-    if (e != cudaSuccess) {
-        fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e));
-        exit(1);
-    }
+    if (e != cudaSuccess)
+        throw std::runtime_error(std::string(what) + ": " +
+                                 cudaGetErrorString(e));
 }
 
 /* Upload the process-level campaign target before launching a search kernel.
@@ -1561,12 +1582,18 @@ class FibreWorkSource {
 public:
     FibreWorkSource(const FibreDomain &domain, uint64_t first_group,
                     uint64_t group_count)
-        : domain_(domain), group_(first_group), end_group_(0)
+        : domain_(domain), first_group_(first_group), group_(first_group),
+          end_group_(0)
     {
         if (first_group > domain.group_count ||
             group_count > domain.group_count - first_group)
             throw std::runtime_error("fibre group range is outside the domain");
         end_group_ = first_group + group_count;
+    }
+
+    uint64_t completed_groups() const
+    {
+        return group_ - first_group_;
     }
 
     bool next(FibreWork *work, uint32_t maximum_candidates)
@@ -1618,6 +1645,7 @@ private:
     enum : uint32_t { candidates_per_work = 4096 };
 
     const FibreDomain &domain_;
+    uint64_t first_group_;
     uint64_t group_;
     uint64_t end_group_;
     uint32_t offset_ = 0;
@@ -1785,7 +1813,10 @@ enum class FibreKernel {
 static int search_fibres(const FibreDomain &domain, uint64_t first_group,
                          uint64_t group_count, uint64_t limit,
                          const char *label, bool benchmark,
-                         FibreKernel kernel)
+                         FibreKernel kernel,
+                         const keysearcher::CandidateCallback *candidate_callback = NULL,
+                         const keysearcher::ProgressCallback *progress_callback = NULL,
+                         keysearcher::SearchResult *search_result = NULL)
 {
     const size_t work_capacity = 8192;
     const uint64_t candidates_per_launch = UINT64_C(1) << 22;
@@ -1796,9 +1827,8 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
     FibreWork *device_work = NULL;
     uint16_t *device_pair_choices = NULL;
     uint64_t *device_match = NULL;
-    uint64_t *device_found_group = NULL;
-    uint32_t *device_found_candidate = NULL;
-    uint8_t *device_found_key = NULL;
+    FibreMatch *device_matches = NULL;
+    std::vector<FibreMatch> host_matches(fibre_match_capacity);
 
     upload_expected_target();
 
@@ -1809,17 +1839,13 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
         "cudaMalloc fibre pairs");
     die(cudaMalloc(&device_match, sizeof(uint64_t)),
         "cudaMalloc fibre match");
-    die(cudaMalloc(&device_found_group, sizeof(uint64_t)),
-        "cudaMalloc fibre group");
-    die(cudaMalloc(&device_found_candidate, sizeof(uint32_t)),
-        "cudaMalloc fibre candidate");
-    die(cudaMalloc(&device_found_key, 7), "cudaMalloc fibre key");
+    die(cudaMalloc(&device_matches,
+                   fibre_match_capacity * sizeof(FibreMatch)),
+        "cudaMalloc fibre matches");
 
     die(cudaMemcpy(device_pair_choices, domain.pair_choices.data(),
                    domain.pair_choices.size() * sizeof(uint16_t),
                    cudaMemcpyHostToDevice), "copy fibre pairs");
-    die(cudaMemset(device_match, 0, sizeof(uint64_t)), "clear fibre match");
-
     if (limit) {
         printf("%s: %llu groups, at most %llu candidates\n", label,
                (unsigned long long)group_count,
@@ -1834,7 +1860,7 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
     }
 
     uint64_t tested = 0;
-    uint64_t match = 0;
+    uint64_t total_matches = 0;
     auto start_time = std::chrono::steady_clock::now();
 
     while (limit == 0 || tested < limit) {
@@ -1863,6 +1889,8 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
         die(cudaMemcpy(device_work, host_work.data(),
                        host_work.size() * sizeof(FibreWork),
                        cudaMemcpyHostToDevice), "copy fibre work");
+        die(cudaMemset(device_match, 0, sizeof(uint64_t)),
+            "clear fibre match count");
 
         const int prepare_threads = 256;
         uint64_t prepare_blocks =
@@ -1874,28 +1902,54 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
         if (kernel == FibreKernel::word_bitsliced) {
             fibre_bitslice_search_kernel<<<
                 (unsigned)host_work.size(), 128>>>(
-                device_work, device_pair_choices, device_match,
-                device_found_group, device_found_candidate, device_found_key);
+                device_work, device_pair_choices, device_match, device_matches);
             die(cudaGetLastError(), "fibre_bitslice_search_kernel");
         } else {
             fibre_search_kernel<<<(unsigned)host_work.size(), 256>>>(
-                device_work, device_pair_choices, device_match,
-                device_found_group, device_found_candidate, device_found_key);
+                device_work, device_pair_choices, device_match, device_matches);
             die(cudaGetLastError(), "fibre_search_kernel");
         }
         die(cudaDeviceSynchronize(), "sync fibre search");
 
         tested += launch_candidates;
-        die(cudaMemcpy(&match, device_match, sizeof(match),
+        uint64_t launch_matches = 0;
+        die(cudaMemcpy(&launch_matches, device_match, sizeof(launch_matches),
                        cudaMemcpyDeviceToHost), "copy fibre match");
+        if (launch_matches > fibre_match_capacity)
+            throw std::runtime_error(
+                "CUDA match buffer exhausted; no candidate result is complete");
+        if (launch_matches != 0) {
+            die(cudaMemcpy(host_matches.data(), device_matches,
+                           launch_matches * sizeof(FibreMatch),
+                           cudaMemcpyDeviceToHost), "copy fibre matches");
+            for (uint64_t index = 0; index < launch_matches; index++) {
+                const FibreMatch &found = host_matches[index];
+                printf("MATCH at group %llu, candidate %u: ",
+                       (unsigned long long)found.group, found.candidate);
+                print_key(found.key);
+                printf("\n");
+                if (candidate_callback != NULL) {
+                    keysearcher::cmd05::Key key{};
+                    keysearcher::cmd05::Output target{};
+                    std::copy(found.key, found.key + key.size(), key.begin());
+                    std::copy(host_expected, host_expected + target.size(),
+                              target.begin());
+                    if (!keysearcher::cmd05::verifies(key, target))
+                        throw std::runtime_error(
+                            "CUDA backend disagrees with reference verifier");
+                    (*candidate_callback)(key);
+                }
+            }
+            total_matches += launch_matches;
+        }
+        if (progress_callback != NULL)
+            (*progress_callback)(source.completed_groups());
 
         auto now = std::chrono::steady_clock::now();
         double seconds = std::chrono::duration<double>(now - start_time).count();
         fprintf(stderr, "\rtested %llu, %.0f candidates/s",
                 (unsigned long long)tested,
                 seconds > 0 ? (double)tested / seconds : 0.0);
-        if (match)
-            break;
     }
     fprintf(stderr, "\n");
 
@@ -1905,32 +1959,17 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
            (unsigned long long)tested, seconds,
            seconds > 0 ? (double)tested / seconds : 0.0);
 
-    if (match) {
-        uint64_t found_group;
-        uint32_t found_candidate;
-        uint8_t found_key[7];
-        die(cudaMemcpy(&found_group, device_found_group, sizeof(found_group),
-                       cudaMemcpyDeviceToHost), "copy found fibre group");
-        die(cudaMemcpy(&found_candidate, device_found_candidate,
-                       sizeof(found_candidate), cudaMemcpyDeviceToHost),
-            "copy found fibre candidate");
-        die(cudaMemcpy(found_key, device_found_key, sizeof(found_key),
-                       cudaMemcpyDeviceToHost), "copy found fibre key");
-        printf("MATCH at group %llu, candidate %u: ",
-               (unsigned long long)found_group, found_candidate);
-        print_key(found_key);
-        printf("\n");
-    } else {
+    if (total_matches == 0) {
         printf("no match\n");
     }
 
     cudaFree(device_work);
     cudaFree(device_pair_choices);
     cudaFree(device_match);
-    cudaFree(device_found_group);
-    cudaFree(device_found_candidate);
-    cudaFree(device_found_key);
-    return benchmark ? 0 : (match ? 0 : 1);
+    cudaFree(device_matches);
+    if (search_result != NULL)
+        *search_result = {tested, total_matches};
+    return benchmark ? 0 : (total_matches != 0 ? 0 : 1);
 }
 
 static int validate_fibres(uint64_t start, uint64_t count)
@@ -2097,7 +2136,9 @@ static void parse_limit_show(int argc, char **argv, int first,
     }
 }
 
-int main(int argc, char **argv)
+#ifndef KEYSEARCHER_CUDA_LIBRARY
+
+static int run_cli(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
@@ -2351,3 +2392,83 @@ int main(int argc, char **argv)
     fprintf(stderr, "bad arguments\n");
     return 2;
 }
+
+int main(int argc, char **argv)
+{
+    try {
+        return run_cli(argc, argv);
+    } catch (const std::exception &error) {
+        fprintf(stderr, "keysearcher_cuda_fibre: %s\n", error.what());
+        return 1;
+    }
+}
+
+#else
+
+namespace keysearcher {
+namespace {
+
+class CudaBackend final : public SearchBackend {
+public:
+    CudaBackend() : domain_(build_fibre_domain(full_byte_positions()))
+    {
+    }
+
+    std::string_view kind() const noexcept override
+    {
+        return "cuda";
+    }
+
+    std::uint64_t benchmark() const override
+    {
+        constexpr std::uint64_t benchmark_candidates = UINT64_C(1) << 22;
+        const cmd05::Output impossible_target = {
+            0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        };
+        std::copy(impossible_target.begin(), impossible_target.end(), host_expected);
+        const std::uint64_t first_group = canonical_group_number(255, 255, 255, 0);
+        SearchResult result{};
+        const auto start = std::chrono::steady_clock::now();
+        search_fibres(domain_, first_group, domain_.group_count - first_group,
+                      benchmark_candidates, "cuda-benchmark", true,
+                      FibreKernel::word_bitsliced, NULL, NULL, &result);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto nanoseconds =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+        if (nanoseconds <= 0)
+            throw std::runtime_error("CUDA benchmark clock did not advance");
+        const std::uint64_t rate =
+            result.candidates_tested * UINT64_C(1000000000) /
+            static_cast<std::uint64_t>(nanoseconds);
+        return rate == 0 ? 1 : rate;
+    }
+
+    SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
+                        const cmd05::Output& target,
+                        const CandidateCallback& candidate_callback,
+                        const ProgressCallback& progress_callback) const override
+    {
+        if (end_group < first_group || end_group > domain_.group_count)
+            throw std::out_of_range("CUDA search fibre interval is invalid");
+        std::copy(target.begin(), target.end(), host_expected);
+        SearchResult result{};
+        search_fibres(domain_, first_group, end_group - first_group, 0,
+                      "cuda-search", false, FibreKernel::word_bitsliced,
+                      &candidate_callback, &progress_callback, &result);
+        return result;
+    }
+
+private:
+    FibreDomain domain_;
+};
+
+}  // namespace
+
+std::unique_ptr<SearchBackend> make_cuda_backend()
+{
+    return std::make_unique<CudaBackend>();
+}
+
+}  // namespace keysearcher
+
+#endif

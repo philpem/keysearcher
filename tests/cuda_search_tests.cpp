@@ -1,0 +1,49 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * CUDA backend contract test. Hosts without a working CUDA device skip at
+ * runtime, while CUDA-capable CI and release hardware compare boundary-group
+ * enumeration and candidate reporting against the shared reference model.
+ */
+#include <keysearcher/search_backend.hpp>
+
+#include <cuda_runtime.h>
+
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <vector>
+
+int main()
+{
+    int device_count = 0;
+    if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count == 0) {
+        std::cout << "CUDA search test skipped: no usable CUDA device\n";
+        return 77;
+    }
+
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        keysearcher::make_cuda_backend();
+    if (backend->kind() != "cuda") {
+        std::cerr << "CUDA backend exposes the wrong protocol kind\n";
+        return EXIT_FAILURE;
+    }
+
+    const keysearcher::cmd05::Key expected_key{};
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(expected_key);
+    std::vector<keysearcher::cmd05::Key> matches;
+    std::uint64_t completed_groups = 0;
+    const keysearcher::SearchResult result = backend->search(
+        0U, 1U, target,
+        [&matches](const keysearcher::cmd05::Key& key) { matches.push_back(key); },
+        [&completed_groups](std::uint64_t groups) { completed_groups = groups; });
+
+    if (result.candidates_tested != keysearcher::cmd05::fibre_size(0U) ||
+        result.candidates_found != matches.size() || matches.size() != 1U ||
+        matches.front() != expected_key || completed_groups != 1U) {
+        std::cerr << "CUDA boundary-fibre result disagrees with reference model\n";
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
