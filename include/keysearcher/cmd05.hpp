@@ -44,6 +44,14 @@ std::uint32_t fibre_size(std::uint64_t group);
 std::uint32_t ordinal_for_key(const Key& key);
 Key key_for_ordinal(std::uint64_t group, std::uint32_t ordinal);
 
+// Return the exact number of candidates in canonical groups [0, group). The
+// endpoint form accepts kCanonicalGroupCount and therefore also represents 2^56.
+std::uint64_t candidate_prefix(std::uint64_t group);
+
+// Return the exact candidate count in the half-open canonical group interval.
+std::uint64_t candidate_count(std::uint64_t first_group,
+                              std::uint64_t end_group);
+
 }  // namespace keysearcher::cmd05
 
 #endif

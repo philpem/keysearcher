@@ -6,6 +6,7 @@
  * third-party test framework so the reference target remains easy to embed.
  */
 #include <keysearcher/cmd05.hpp>
+#include <keysearcher/cmd05_c.h>
 
 #include <array>
 #include <cstdint>
@@ -130,12 +131,93 @@ bool test_fibre_boundaries()
     return true;
 }
 
+bool test_candidate_prefix()
+{
+    using keysearcher::cmd05::candidate_count;
+    using keysearcher::cmd05::candidate_prefix;
+    using keysearcher::cmd05::fibre_size;
+
+    if (candidate_prefix(0) != 0U) {
+        std::cerr << "candidate prefix before group zero must be zero\n";
+        return false;
+    }
+    if (candidate_prefix(keysearcher::cmd05::kCanonicalGroupCount) !=
+        (1ULL << 56U)) {
+        std::cerr << "full canonical range must contain exactly 2^56 keys\n";
+        return false;
+    }
+
+    const std::array<std::uint64_t, 5> groups = {
+        0U,
+        1U,
+        0x12F684C26ULL,
+        keysearcher::cmd05::kCanonicalGroupCount / 2U,
+        keysearcher::cmd05::kCanonicalGroupCount - 1U,
+    };
+    for (const std::uint64_t group : groups) {
+        const std::uint64_t difference =
+            candidate_prefix(group + 1U) - candidate_prefix(group);
+        if (difference != fibre_size(group)) {
+            std::cerr << "candidate prefix difference does not equal fibre size at "
+                      << group << '\n';
+            return false;
+        }
+    }
+    if (candidate_count(0x12F684C26ULL, 0x12F684C27ULL) != 456533U) {
+        std::cerr << "known fibre interval has the wrong candidate count\n";
+        return false;
+    }
+    if (candidate_count(0x12F684BA6ULL, 0x12F684CA6ULL) != 116338838U) {
+        std::cerr << "known bounded campaign has the wrong candidate count\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_c_interface()
+{
+    const keysearcher_cmd05_key key = {
+        {0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29}};
+    const keysearcher_cmd05_output target = {
+        {0xD7, 0x9F, 0x84, 0x4A, 0x03, 0x69, 0xD0, 0x48}};
+    int matches = 0;
+    if (keysearcher_cmd05_verifies(&key, &target, &matches) !=
+            KEYSEARCHER_STATUS_OK ||
+        matches != 1) {
+        std::cerr << "C interface rejected the known CMD05 vector\n";
+        return false;
+    }
+
+    std::uint64_t group = 0;
+    if (keysearcher_cmd05_encode_fibre_group(&key, &group) !=
+            KEYSEARCHER_STATUS_OK ||
+        group != 0x12F684C26ULL) {
+        std::cerr << "C interface returned the wrong fibre group\n";
+        return false;
+    }
+    std::uint64_t candidates = 0;
+    if (keysearcher_cmd05_candidate_prefix(
+            keysearcher::cmd05::kCanonicalGroupCount, &candidates) !=
+            KEYSEARCHER_STATUS_OK ||
+        candidates != (1ULL << 56U)) {
+        std::cerr << "C interface returned the wrong keyspace size\n";
+        return false;
+    }
+    if (keysearcher_cmd05_transform(nullptr, nullptr) !=
+        KEYSEARCHER_STATUS_NULL_ARGUMENT) {
+        std::cerr << "C interface did not reject null arguments\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
 {
     if (!test_known_vector() || !test_fibre_round_trip() ||
-        !test_fibre_boundaries()) {
+        !test_fibre_boundaries() || !test_candidate_prefix() ||
+        !test_c_interface()) {
         return 1;
     }
     std::cout << "keysearcher reference tests passed\n";

@@ -38,6 +38,15 @@ std::uint16_t pair_base(std::uint16_t sum)
     return sum > 255U ? static_cast<std::uint16_t>(sum - 255U) : 0U;
 }
 
+std::uint64_t pair_prefix(std::uint16_t sum)
+{
+    if (sum <= 256U) {
+        return static_cast<std::uint64_t>(sum) * (sum + 1U) / 2U;
+    }
+    const std::uint64_t tail_length = 511U - sum;
+    return 65536U - tail_length * (tail_length + 1U) / 2U;
+}
+
 std::uint8_t run_round(const Key& key, Output& state, unsigned round)
 {
     std::array<std::uint8_t, 8> nlf_input{};
@@ -160,6 +169,42 @@ Key key_for_ordinal(std::uint64_t group, std::uint32_t ordinal)
     }
     key[3] = coordinates.centre_byte;
     return key;
+}
+
+std::uint64_t candidate_prefix(std::uint64_t group)
+{
+    if (group > kCanonicalGroupCount) {
+        throw std::out_of_range("CMD05 fibre endpoint is outside canonical range");
+    }
+    if (group == kCanonicalGroupCount) {
+        return 1ULL << 56U;
+    }
+
+    const FibreCoordinates coordinates = decode_fibre_group(group);
+    const std::uint64_t outer_count = pair_count(coordinates.outer_sum);
+    const std::uint64_t middle_count = pair_count(coordinates.middle_sum);
+    const std::uint64_t inner_count = pair_count(coordinates.inner_sum);
+
+    constexpr std::uint64_t kAllBytePairs = 65536U;
+    std::uint64_t candidates =
+        pair_prefix(coordinates.outer_sum) * kAllBytePairs * kAllBytePairs *
+        kMiddleByteCount;
+    candidates += outer_count * pair_prefix(coordinates.middle_sum) *
+                  kAllBytePairs * kMiddleByteCount;
+    candidates += outer_count * middle_count *
+                  pair_prefix(coordinates.inner_sum) * kMiddleByteCount;
+    candidates += outer_count * middle_count * inner_count *
+                  coordinates.centre_byte;
+    return candidates;
+}
+
+std::uint64_t candidate_count(std::uint64_t first_group,
+                              std::uint64_t end_group)
+{
+    if (end_group < first_group) {
+        throw std::out_of_range("CMD05 fibre interval has reversed endpoints");
+    }
+    return candidate_prefix(end_group) - candidate_prefix(first_group);
 }
 
 }  // namespace keysearcher::cmd05
