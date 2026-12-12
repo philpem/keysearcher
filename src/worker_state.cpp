@@ -96,6 +96,23 @@ std::uint64_t column_u64(sqlite3_stmt* statement, int column)
     return static_cast<std::uint64_t>(value);
 }
 
+bool table_has_column(sqlite3* database, const char* table, const char* column)
+{
+    const std::string sql = "PRAGMA table_info(" + std::string(table) + ")";
+    Statement query(database, sql.c_str());
+    int status = SQLITE_OK;
+    while ((status = sqlite3_step(query.get())) == SQLITE_ROW) {
+        if (column_text(query.get(), 1) == column) {
+            return true;
+        }
+    }
+    if (status != SQLITE_DONE) {
+        throw std::runtime_error(std::string("cannot inspect worker-state schema: ") +
+                                 sqlite3_errmsg(database));
+    }
+    return false;
+}
+
 void verify_existing_file(const std::filesystem::path& path)
 {
     struct stat metadata {};
@@ -157,8 +174,16 @@ WorkerState::WorkerState(const std::filesystem::path& path)
         execute(
             "CREATE TABLE IF NOT EXISTS identity ("
             "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
-            "node_id TEXT NOT NULL, executor_id TEXT NOT NULL, credential TEXT NOT NULL)"
+            "node_id TEXT NOT NULL, executor_id TEXT NOT NULL, credential TEXT NOT NULL,"
+            "backend_kind TEXT NOT NULL)"
         );
+        if (!table_has_column(database_, "identity", "backend_kind")) {
+            // Milestone-2 databases predate heterogeneous executors. Every
+            // released worker at that point was a CPU worker, so the migration
+            // has one unambiguous value and preserves its executor identity.
+            execute("ALTER TABLE identity ADD COLUMN backend_kind TEXT NOT NULL "
+                    "DEFAULT 'cpu'");
+        }
         execute(
             "CREATE TABLE IF NOT EXISTS assignment ("
             "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
@@ -209,7 +234,8 @@ void WorkerState::execute(std::string_view sql) const
 std::optional<WorkerIdentity> WorkerState::identity() const
 {
     Statement query(database_,
-                    "SELECT node_id, executor_id, credential FROM identity "
+                    "SELECT node_id, executor_id, credential, backend_kind "
+                    "FROM identity "
                     "WHERE singleton = 1");
     const int status = sqlite3_step(query.get());
     if (status == SQLITE_DONE) {
@@ -223,17 +249,19 @@ std::optional<WorkerIdentity> WorkerState::identity() const
         column_text(query.get(), 0),
         column_text(query.get(), 1),
         column_text(query.get(), 2),
+        column_text(query.get(), 3),
     };
 }
 
 void WorkerState::store_identity(const WorkerIdentity& identity)
 {
     Statement insert(database_,
-                     "INSERT INTO identity(singleton, node_id, executor_id, credential) "
-                     "VALUES(1, ?, ?, ?)");
+                     "INSERT INTO identity(singleton, node_id, executor_id, credential, "
+                     "backend_kind) VALUES(1, ?, ?, ?, ?)");
     bind_text(insert.get(), 1, identity.node_id);
     bind_text(insert.get(), 2, identity.executor_id);
     bind_text(insert.get(), 3, identity.credential);
+    bind_text(insert.get(), 4, identity.backend_kind);
     insert.expect_done();
 }
 

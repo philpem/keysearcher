@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 
 namespace {
 
@@ -16,6 +17,12 @@ void ignore_candidate(const keysearcher::cmd05::Key&)
 
 int main()
 {
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        keysearcher::make_cpu_backend();
+    if (backend->kind() != "cpu") {
+        std::cerr << "CPU backend exposes the wrong protocol kind\n";
+        return EXIT_FAILURE;
+    }
     const keysearcher::cmd05::Key zero_key{};
     const keysearcher::cmd05::Output zero_target =
         keysearcher::cmd05::transform(zero_key);
@@ -24,6 +31,13 @@ int main()
     if (small_search.candidates_tested != 1U ||
         small_search.candidates_found != 1U) {
         std::cerr << "CPU search did not exhaust the one-candidate fibre\n";
+        return EXIT_FAILURE;
+    }
+    const keysearcher::SearchResult backend_search = backend->search(
+        0U, 1U, zero_target, ignore_candidate);
+    if (backend_search.candidates_tested != small_search.candidates_tested ||
+        backend_search.candidates_found != small_search.candidates_found) {
+        std::cerr << "CPU backend contract disagrees with the CPU search API\n";
         return EXIT_FAILURE;
     }
 

@@ -51,10 +51,11 @@ currently a verification boundary, not the final worker interface:
 
 ## Run a worker
 
-The state database contains the node UUID, executor UUID, bearer credential,
-current assignment checkpoint and pending idempotency keys. It and its SQLite
-sidecars are created for owner-only access and must remain private. Plain HTTP is
-rejected except for localhost development.
+The state database contains the node UUID, executor UUID, backend kind, bearer
+credential, current assignment checkpoint and pending idempotency keys. Keep one
+state file per executor; a CPU identity cannot be reused for a CUDA or FPGA
+backend. The database and its SQLite sidecars are created for owner-only access
+and must remain private. Plain HTTP is rejected except for localhost development.
 
 ```sh
 ./build/keysearcher_worker \

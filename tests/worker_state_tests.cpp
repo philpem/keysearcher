@@ -7,6 +7,7 @@
  */
 #include "worker_state.hpp"
 
+#include <sqlite3.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -64,6 +65,7 @@ bool test_recovery_and_idempotency()
         "00000000-0000-4000-8000-000000000001",
         "00000000-0000-4000-8000-000000000002",
         "credential",
+        "cpu",
     };
     const keysearcher::StoredAssignment assignment{
         "00000000-0000-4000-8000-000000000003",
@@ -99,6 +101,7 @@ bool test_recovery_and_idempotency()
     const auto recovered_identity = reopened.identity();
     const auto recovered_assignment = reopened.assignment();
     if (!recovered_identity || recovered_identity->credential != identity.credential ||
+        recovered_identity->backend_kind != identity.backend_kind ||
         !recovered_assignment || recovered_assignment->groups_completed != 1U ||
         recovered_assignment->candidates_tested != 1U) {
         std::cerr << "worker identity or checkpoint did not survive database reopen\n";
@@ -148,12 +151,47 @@ bool test_symbolic_link_rejected()
     }
 }
 
+bool test_legacy_cpu_identity_migrated()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path database = temporary.path() / "legacy.db";
+    sqlite3* handle = nullptr;
+    if (sqlite3_open(database.c_str(), &handle) != SQLITE_OK) {
+        throw std::runtime_error("cannot create legacy worker-state database");
+    }
+    const char* setup =
+        "CREATE TABLE identity ("
+        "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
+        "node_id TEXT NOT NULL, executor_id TEXT NOT NULL, credential TEXT NOT NULL);"
+        "INSERT INTO identity VALUES(1, 'node', 'executor', 'credential');";
+    char* message = nullptr;
+    const int status = sqlite3_exec(handle, setup, nullptr, nullptr, &message);
+    const std::string detail = message == nullptr ? "" : message;
+    sqlite3_free(message);
+    sqlite3_close(handle);
+    if (status != SQLITE_OK) {
+        throw std::runtime_error("cannot prepare legacy worker state: " + detail);
+    }
+    if (chmod(database.c_str(), S_IRUSR | S_IWUSR) != 0) {
+        throw std::runtime_error("cannot protect legacy worker-state database");
+    }
+
+    const keysearcher::WorkerState state(database);
+    const std::optional<keysearcher::WorkerIdentity> identity = state.identity();
+    if (!identity || identity->backend_kind != "cpu") {
+        std::cerr << "legacy worker identity was not migrated to the CPU backend\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
 {
     try {
-        if (!test_recovery_and_idempotency() || !test_symbolic_link_rejected()) {
+        if (!test_recovery_and_idempotency() || !test_symbolic_link_rejected() ||
+            !test_legacy_cpu_identity_migrated()) {
             return EXIT_FAILURE;
         }
         std::cout << "keysearcher worker-state tests passed\n";

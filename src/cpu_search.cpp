@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
+#include <string_view>
 
 namespace keysearcher {
 namespace {
@@ -130,6 +132,37 @@ std::uint64_t benchmark_cpu()
         result.candidates_tested * 1000000000ULL /
         static_cast<std::uint64_t>(nanoseconds);
     return rate == 0U ? 1U : rate;
+}
+
+namespace {
+
+class CpuBackend final : public SearchBackend {
+public:
+    std::string_view kind() const noexcept override
+    {
+        return "cpu";
+    }
+
+    std::uint64_t benchmark() const override
+    {
+        return benchmark_cpu();
+    }
+
+    SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
+                        const cmd05::Output& target,
+                        const CandidateCallback& candidate_callback,
+                        const ProgressCallback& progress_callback) const override
+    {
+        return search_cpu(first_group, end_group, target, candidate_callback,
+                          progress_callback);
+    }
+};
+
+}  // namespace
+
+std::unique_ptr<SearchBackend> make_cpu_backend()
+{
+    return std::make_unique<CpuBackend>();
 }
 
 }  // namespace keysearcher

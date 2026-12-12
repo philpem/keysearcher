@@ -26,6 +26,7 @@ struct WorkerIdentity {
     std::string node_id;
     std::string executor_id;
     std::string credential;
+    std::string backend_kind;
 };
 
 struct StoredAssignment {

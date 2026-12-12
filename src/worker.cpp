@@ -1,13 +1,13 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Linux CPU worker for the CMD05 control plane. It owns a durable anonymous
+ * Linux worker for the CMD05 control plane. It owns a durable anonymous
  * identity, performs a representative benchmark, leases one work unit at a time,
  * reports candidates immediately and submits immutable completion evidence.
  * Network requests are outbound HTTPS (or local HTTP for development) and use
  * bounded response buffers with strict status and response-field checks.
  */
-#include <keysearcher/cpu_search.hpp>
+#include <keysearcher/search_backend.hpp>
 
 #include "worker_state.hpp"
 
@@ -24,6 +24,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -112,21 +113,29 @@ bool looks_like_uuid(std::string_view value)
     return true;
 }
 
-keysearcher::WorkerIdentity load_or_create_identity(keysearcher::WorkerState& state)
+keysearcher::WorkerIdentity load_or_create_identity(
+    keysearcher::WorkerState& state, std::string_view backend_kind)
 {
     const std::optional<keysearcher::WorkerIdentity> existing = state.identity();
     if (existing) {
         const keysearcher::WorkerIdentity& identity = *existing;
         if (!looks_like_uuid(identity.node_id) ||
             !looks_like_uuid(identity.executor_id) ||
-            identity.credential.size() != 43U) {
+            identity.credential.size() != 43U || identity.backend_kind.empty()) {
             throw std::runtime_error("worker state contains an invalid identity");
+        }
+        if (identity.backend_kind != backend_kind) {
+            throw std::runtime_error(
+                "worker state belongs to a " + identity.backend_kind +
+                " executor, not the selected " + std::string(backend_kind) +
+                " backend; use a separate state file for each executor");
         }
         return identity;
     }
 
-    const keysearcher::WorkerIdentity identity{
-        uuid_v4(), uuid_v4(), base64url_credential()};
+    const keysearcher::WorkerIdentity identity{uuid_v4(), uuid_v4(),
+                                                base64url_credential(),
+                                                std::string(backend_kind)};
     state.store_identity(identity);
     return identity;
 }
@@ -427,9 +436,9 @@ void require_status(const HttpResponse& response, long first, long second = -1)
 class Worker {
 public:
     Worker(std::string server, keysearcher::WorkerIdentity identity,
-           keysearcher::WorkerState& state)
+           keysearcher::WorkerState& state, const keysearcher::SearchBackend& backend)
         : identity_(std::move(identity)), http_(std::move(server), identity_, state),
-          state_(state)
+          state_(state), backend_(backend)
     {
     }
 
@@ -444,14 +453,15 @@ public:
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
         require_status(http_.put("register-executor", executor_path,
-                                 "{\"backend_kind\":\"cpu\","
+                                 "{\"backend_kind\":\"" +
+                                     std::string(backend_.kind()) + "\","
                                  "\"worker_version\":\"0.1.0\"}"),
                        200, 201);
     }
 
     bool run_once()
     {
-        const std::uint64_t rate = keysearcher::benchmark_cpu();
+        const std::uint64_t rate = backend_.benchmark();
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
         require_status(http_.post("benchmark:" + std::to_string(rate),
@@ -477,7 +487,7 @@ public:
         active_candidates_found_ = assignment->candidates_found;
         next_heartbeat_ = std::chrono::steady_clock::now();
         const auto start = std::chrono::steady_clock::now();
-        const keysearcher::SearchResult result = keysearcher::search_cpu(
+        const keysearcher::SearchResult result = backend_.search(
             assignment->first_group + resume_groups_, assignment->end_group,
             assignment->target,
             std::bind(&Worker::report_candidate, this, std::placeholders::_1),
@@ -491,7 +501,8 @@ public:
         const std::uint64_t total_candidates = resume_candidates_ +
                                                result.candidates_tested;
         if (total_candidates != assignment->candidate_count) {
-            throw std::runtime_error("CPU backend did not search the complete work unit");
+            throw std::runtime_error(std::string(backend_.kind()) +
+                                     " backend did not search the complete work unit");
         }
         const std::string outcome = active_candidates_found_ == 0U
                                         ? "not_found"
@@ -628,6 +639,7 @@ private:
     keysearcher::WorkerIdentity identity_;
     HttpClient http_;
     keysearcher::WorkerState& state_;
+    const keysearcher::SearchBackend& backend_;
     const keysearcher::StoredAssignment* current_assignment_ = nullptr;
     std::uint64_t resume_groups_ = 0;
     std::uint64_t resume_candidates_ = 0;
@@ -672,10 +684,13 @@ int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
+        const std::unique_ptr<keysearcher::SearchBackend> backend =
+            keysearcher::make_cpu_backend();
         keysearcher::WorkerState state(options.state_path);
-        const keysearcher::WorkerIdentity identity = load_or_create_identity(state);
+        const keysearcher::WorkerIdentity identity =
+            load_or_create_identity(state, backend->kind());
         const CurlRuntime curl_runtime;
-        Worker worker(options.server, identity, state);
+        Worker worker(options.server, identity, state, *backend);
         worker.register_worker();
         std::cout << "Node " << identity.node_id << ", executor " << identity.executor_id
                   << " registered.\n";

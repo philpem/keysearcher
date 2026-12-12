@@ -8,20 +8,11 @@
 #ifndef KEYSEARCHER_CPU_SEARCH_HPP
 #define KEYSEARCHER_CPU_SEARCH_HPP
 
-#include <keysearcher/cmd05.hpp>
+#include <keysearcher/search_backend.hpp>
 
 #include <cstdint>
-#include <functional>
 
 namespace keysearcher {
-
-using CandidateCallback = std::function<void(const cmd05::Key&)>;
-using ProgressCallback = std::function<void(std::uint64_t groups_completed)>;
-
-struct SearchResult {
-    std::uint64_t candidates_tested;
-    std::uint64_t candidates_found;
-};
 
 // Search every candidate in [first_group, end_group) exactly once.
 SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
