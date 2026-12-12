@@ -19,6 +19,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux worker dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libcurl4-openssl-dev
       - name: Configure
         run: >-
           cmake -S . -B build
@@ -33,6 +36,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install worker dependencies
+        run: sudo apt-get update && sudo apt-get install --yes libcurl4-openssl-dev
       - name: Configure
         run: >-
           cmake -S . -B build-sanitize

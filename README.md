@@ -14,6 +14,12 @@ The Linux worker requires AVX2 and libcurl development headers. The portable
 reference library continues to build on Windows; the network worker is disabled
 there until the platform identity and credential-storage boundary is implemented.
 
+On Debian or Ubuntu, install the worker dependency with:
+
+```sh
+sudo apt-get install libcurl4-openssl-dev
+```
+
 ```sh
 cmake -S . -B build -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
 cmake --build build
