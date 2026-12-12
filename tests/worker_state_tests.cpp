@@ -1,0 +1,165 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Recovery and security-boundary tests for the worker's SQLite state. These
+ * tests reopen the database to distinguish durable state from values retained
+ * accidentally in process memory, and verify that unsafe file types are refused.
+ */
+#include "worker_state.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+class TemporaryDirectory {
+public:
+    TemporaryDirectory()
+    {
+        std::array<char, 64> path{};
+        const std::string pattern =
+            (std::filesystem::temp_directory_path() / "keysearcher-state-XXXXXX")
+                .string();
+        if (pattern.size() + 1U > path.size()) {
+            throw std::runtime_error("temporary path template is too long");
+        }
+        std::copy(pattern.begin(), pattern.end(), path.begin());
+        char* created = mkdtemp(path.data());
+        if (created == nullptr) {
+            throw std::runtime_error("cannot create worker-state test directory");
+        }
+        path_ = created;
+    }
+
+    ~TemporaryDirectory()
+    {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+
+    const std::filesystem::path& path() const
+    {
+        return path_;
+    }
+
+    TemporaryDirectory(const TemporaryDirectory&) = delete;
+    TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
+
+private:
+    std::filesystem::path path_;
+};
+
+bool test_recovery_and_idempotency()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path database = temporary.path() / "worker.db";
+    const keysearcher::WorkerIdentity identity{
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "credential",
+    };
+    const keysearcher::StoredAssignment assignment{
+        "00000000-0000-4000-8000-000000000003",
+        "00000000-0000-4000-8000-000000000004",
+        0U,
+        1U,
+        1U,
+        60U,
+        {0xEEU, 0xF6U, 0xB0U, 0x57U, 0xF9U, 0x2CU, 0x76U, 0x92U},
+    };
+
+    {
+        keysearcher::WorkerState state(database);
+        state.store_identity(identity);
+        state.store_assignment(assignment);
+        state.checkpoint(1U, 1U, 0U);
+        const std::string key = state.idempotency_key(
+            "completion", "POST", "/completion", "{}", "generated-key");
+        if (key != "generated-key") {
+            std::cerr << "new outbox operation returned the wrong key\n";
+            return false;
+        }
+    }
+
+    struct stat metadata {};
+    if (stat(database.c_str(), &metadata) != 0 ||
+        (metadata.st_mode & 0077) != 0) {
+        std::cerr << "worker database is not restricted to its owner\n";
+        return false;
+    }
+
+    keysearcher::WorkerState reopened(database);
+    const auto recovered_identity = reopened.identity();
+    const auto recovered_assignment = reopened.assignment();
+    if (!recovered_identity || recovered_identity->credential != identity.credential ||
+        !recovered_assignment || recovered_assignment->groups_completed != 1U ||
+        recovered_assignment->candidates_tested != 1U) {
+        std::cerr << "worker identity or checkpoint did not survive database reopen\n";
+        return false;
+    }
+    if (reopened.idempotency_key("completion", "POST", "/completion", "{}",
+                                 "replacement-key") != "generated-key") {
+        std::cerr << "pending operation did not retain its idempotency key\n";
+        return false;
+    }
+    try {
+        static_cast<void>(reopened.idempotency_key(
+            "completion", "POST", "/completion", "{\"changed\":true}",
+            "replacement-key"));
+        std::cerr << "outbox operation accepted conflicting request content\n";
+        return false;
+    } catch (const std::runtime_error&) {
+    }
+    reopened.complete_operation("completion");
+    if (reopened.idempotency_key("completion", "POST", "/completion", "{}",
+                                 "replacement-key") != "replacement-key") {
+        std::cerr << "completed outbox operation was not removed\n";
+        return false;
+    }
+    reopened.clear_assignment();
+    if (reopened.assignment()) {
+        std::cerr << "cleared assignment remains recoverable\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_symbolic_link_rejected()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path target = temporary.path() / "target";
+    const std::filesystem::path link = temporary.path() / "worker.db";
+    if (symlink(target.c_str(), link.c_str()) != 0) {
+        throw std::runtime_error("cannot create worker-state test symbolic link");
+    }
+    try {
+        const keysearcher::WorkerState state(link);
+        std::cerr << "worker state accepted a symbolic link\n";
+        return false;
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+}
+
+}  // namespace
+
+int main()
+{
+    try {
+        if (!test_recovery_and_idempotency() || !test_symbolic_link_rejected()) {
+            return EXIT_FAILURE;
+        }
+        std::cout << "keysearcher worker-state tests passed\n";
+        return EXIT_SUCCESS;
+    } catch (const std::exception& error) {
+        std::cerr << "worker-state test setup failed: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

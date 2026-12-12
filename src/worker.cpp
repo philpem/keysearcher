@@ -9,11 +9,10 @@
  */
 #include <keysearcher/cpu_search.hpp>
 
+#include "worker_state.hpp"
+
 #include <curl/curl.h>
-#include <fcntl.h>
 #include <sys/random.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include <array>
 #include <chrono>
@@ -21,7 +20,6 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -35,24 +33,9 @@ namespace {
 
 constexpr std::size_t kMaximumResponseBytes = 64U * 1024U;
 
-struct Identity {
-    std::string node_id;
-    std::string executor_id;
-    std::string credential;
-};
-
 struct HttpResponse {
     long status;
     std::string body;
-};
-
-struct Assignment {
-    std::string id;
-    std::uint64_t first_group;
-    std::uint64_t end_group;
-    std::uint64_t candidate_count;
-    std::uint64_t heartbeat_interval_seconds;
-    keysearcher::cmd05::Output target;
 };
 
 void secure_random(void* destination, std::size_t size)
@@ -129,60 +112,22 @@ bool looks_like_uuid(std::string_view value)
     return true;
 }
 
-Identity load_or_create_identity(const std::filesystem::path& path)
+keysearcher::WorkerIdentity load_or_create_identity(keysearcher::WorkerState& state)
 {
-    if (std::filesystem::exists(path)) {
-        struct stat metadata {};
-        if (lstat(path.c_str(), &metadata) != 0) {
-            throw std::runtime_error("cannot inspect identity file " +
-                                     path.string() + ": " + std::strerror(errno));
-        }
-        if (!S_ISREG(metadata.st_mode) || (metadata.st_mode & 0077) != 0) {
-            throw std::runtime_error(
-                "identity file must be a regular file accessible only by its owner: " +
-                path.string());
-        }
-        std::ifstream input(path);
-        Identity identity;
-        if (!std::getline(input, identity.node_id) ||
-            !std::getline(input, identity.executor_id) ||
-            !std::getline(input, identity.credential)) {
-            throw std::runtime_error("identity file is incomplete: " + path.string());
-        }
+    const std::optional<keysearcher::WorkerIdentity> existing = state.identity();
+    if (existing) {
+        const keysearcher::WorkerIdentity& identity = *existing;
         if (!looks_like_uuid(identity.node_id) ||
             !looks_like_uuid(identity.executor_id) ||
             identity.credential.size() != 43U) {
-            throw std::runtime_error("identity file contains invalid fields: " +
-                                     path.string());
+            throw std::runtime_error("worker state contains an invalid identity");
         }
         return identity;
     }
 
-    const Identity identity{uuid_v4(), uuid_v4(), base64url_credential()};
-    const std::string serialized = identity.node_id + "\n" + identity.executor_id +
-                                   "\n" + identity.credential + "\n";
-    const int descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
-                                S_IRUSR | S_IWUSR);
-    if (descriptor < 0) {
-        throw std::runtime_error("cannot create identity file " + path.string() +
-                                 ": " + std::strerror(errno));
-    }
-    std::size_t offset = 0;
-    while (offset < serialized.size()) {
-        const ssize_t written =
-            write(descriptor, serialized.data() + offset, serialized.size() - offset);
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-        if (written <= 0) {
-            close(descriptor);
-            throw std::runtime_error("cannot write identity file " + path.string());
-        }
-        offset += static_cast<std::size_t>(written);
-    }
-    if (close(descriptor) != 0) {
-        throw std::runtime_error("cannot close identity file " + path.string());
-    }
+    const keysearcher::WorkerIdentity identity{
+        uuid_v4(), uuid_v4(), base64url_credential()};
+    state.store_identity(identity);
     return identity;
 }
 
@@ -278,8 +223,9 @@ private:
 
 class HttpClient {
 public:
-    HttpClient(std::string server, Identity identity)
-        : server_(std::move(server)), identity_(std::move(identity))
+    HttpClient(std::string server, keysearcher::WorkerIdentity identity,
+               keysearcher::WorkerState& state)
+        : server_(std::move(server)), identity_(std::move(identity)), state_(state)
     {
         while (!server_.empty() && server_.back() == '/') {
             server_.pop_back();
@@ -293,27 +239,63 @@ public:
         }
     }
 
-    HttpResponse post(std::string_view path, std::string_view body,
+    HttpResponse post(std::string_view operation, std::string_view path,
+                      std::string_view body,
                       bool authenticate = true) const
     {
-        return request(path, body, "POST", authenticate);
+        return request(operation, path, body, "POST", authenticate);
     }
 
-    HttpResponse put(std::string_view path, std::string_view body) const
+    HttpResponse put(std::string_view operation, std::string_view path,
+                     std::string_view body) const
     {
-        return request(path, body, "PUT", true);
+        return request(operation, path, body, "PUT", true);
+    }
+
+    HttpResponse get(std::string_view path) const
+    {
+        CurlHandle handle;
+        CURL* native_handle = handle.get();
+        HeaderList headers;
+        headers.append("Authorization: Bearer " + identity_.credential);
+        std::string response_body;
+        const std::string url = server_ + std::string(path);
+        curl_easy_setopt(native_handle, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(native_handle, CURLOPT_HTTPHEADER, headers.get());
+        configure_common(native_handle, response_body);
+        const CURLcode result = curl_easy_perform(native_handle);
+        long status = 0;
+        curl_easy_getinfo(native_handle, CURLINFO_RESPONSE_CODE, &status);
+        if (result != CURLE_OK) {
+            throw std::runtime_error(std::string("HTTP request failed: ") +
+                                     curl_easy_strerror(result));
+        }
+        return {status, std::move(response_body)};
     }
 
 private:
-    HttpResponse request(std::string_view path, std::string_view body,
-                         const char* method, bool authenticate) const
+    static void configure_common(CURL* handle, std::string& response_body)
+    {
+        curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, append_response);
+        curl_easy_setopt(handle, CURLOPT_WRITEDATA, &response_body);
+        curl_easy_setopt(handle, CURLOPT_USERAGENT, "keysearcher/0.1");
+        curl_easy_setopt(handle, CURLOPT_TIMEOUT, 30L);
+        curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
+    }
+
+    HttpResponse request(std::string_view operation, std::string_view path,
+                         std::string_view body, const char* method,
+                         bool authenticate) const
     {
         CurlHandle handle;
         CURL* native_handle = handle.get();
         std::string response_body;
         HeaderList headers;
         headers.append("Content-Type: application/json");
-        const std::string idempotency = "Idempotency-Key: " + uuid_v4();
+        const std::string key = state_.idempotency_key(
+            operation, method, path, body, uuid_v4());
+        const std::string idempotency = "Idempotency-Key: " + key;
         headers.append(idempotency);
         std::string authorization;
         if (authenticate) {
@@ -327,12 +309,7 @@ private:
         curl_easy_setopt(native_handle, CURLOPT_POSTFIELDS, body.data());
         curl_easy_setopt(native_handle, CURLOPT_POSTFIELDSIZE_LARGE,
                          static_cast<curl_off_t>(body.size()));
-        curl_easy_setopt(native_handle, CURLOPT_WRITEFUNCTION, append_response);
-        curl_easy_setopt(native_handle, CURLOPT_WRITEDATA, &response_body);
-        curl_easy_setopt(native_handle, CURLOPT_USERAGENT, "keysearcher/0.1");
-        curl_easy_setopt(native_handle, CURLOPT_TIMEOUT, 30L);
-        curl_easy_setopt(native_handle, CURLOPT_CONNECTTIMEOUT, 10L);
-        curl_easy_setopt(native_handle, CURLOPT_NOSIGNAL, 1L);
+        configure_common(native_handle, response_body);
         const CURLcode result = curl_easy_perform(native_handle);
         long status = 0;
         curl_easy_getinfo(native_handle, CURLINFO_RESPONSE_CODE, &status);
@@ -340,11 +317,15 @@ private:
             throw std::runtime_error(std::string("HTTP request failed: ") +
                                      curl_easy_strerror(result));
         }
+        if (status < 500) {
+            state_.complete_operation(operation);
+        }
         return {status, std::move(response_body)};
     }
 
     std::string server_;
-    Identity identity_;
+    keysearcher::WorkerIdentity identity_;
+    keysearcher::WorkerState& state_;
 };
 
 std::size_t json_value_position(const std::string& json, std::string_view field)
@@ -445,8 +426,10 @@ void require_status(const HttpResponse& response, long first, long second = -1)
 
 class Worker {
 public:
-    Worker(std::string server, Identity identity)
-        : identity_(std::move(identity)), http_(std::move(server), identity_)
+    Worker(std::string server, keysearcher::WorkerIdentity identity,
+           keysearcher::WorkerState& state)
+        : identity_(std::move(identity)), http_(std::move(server), identity_, state),
+          state_(state)
     {
     }
 
@@ -455,11 +438,12 @@ public:
         const std::string registration = "{\"node_id\":\"" + identity_.node_id +
                                          "\",\"credential\":\"" +
                                          identity_.credential + "\"}";
-        require_status(http_.post("/api/worker/v1/nodes", registration, false), 200,
-                       201);
+        require_status(http_.post("register-node", "/api/worker/v1/nodes",
+                                  registration, false),
+                       200, 201);
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
-        require_status(http_.put(executor_path,
+        require_status(http_.put("register-executor", executor_path,
                                  "{\"backend_kind\":\"cpu\","
                                  "\"worker_version\":\"0.1.0\"}"),
                        200, 201);
@@ -470,97 +454,187 @@ public:
         const std::uint64_t rate = keysearcher::benchmark_cpu();
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
-        require_status(http_.post(executor_path + "/benchmark",
+        require_status(http_.post("benchmark:" + std::to_string(rate),
+                                  executor_path + "/benchmark",
                                   "{\"candidates_per_second\":" +
                                       std::to_string(rate) + "}"),
                        200);
-        const HttpResponse work = http_.post(executor_path + "/work", "{}");
-        require_status(work, 200, 201);
-        if (work.status == 200) {
+
+        std::optional<keysearcher::StoredAssignment> assignment =
+            recover_assignment();
+        if (!assignment) {
+            assignment = request_assignment(executor_path);
+        }
+        if (!assignment) {
             std::cout << "No work is currently available.\n";
             return false;
         }
-        Assignment assignment{
+        validate_assignment(*assignment);
+
+        current_assignment_ = &*assignment;
+        resume_groups_ = assignment->groups_completed;
+        resume_candidates_ = assignment->candidates_tested;
+        active_candidates_found_ = assignment->candidates_found;
+        next_heartbeat_ = std::chrono::steady_clock::now();
+        const auto start = std::chrono::steady_clock::now();
+        const keysearcher::SearchResult result = keysearcher::search_cpu(
+            assignment->first_group + resume_groups_, assignment->end_group,
+            assignment->target,
+            std::bind(&Worker::report_candidate, this, std::placeholders::_1),
+            std::bind(&Worker::report_progress, this, std::placeholders::_1));
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        current_assignment_ = nullptr;
+
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    elapsed)
+                                    .count();
+        const std::uint64_t total_candidates = resume_candidates_ +
+                                               result.candidates_tested;
+        if (total_candidates != assignment->candidate_count) {
+            throw std::runtime_error("CPU backend did not search the complete work unit");
+        }
+        const std::string outcome = active_candidates_found_ == 0U
+                                        ? "not_found"
+                                        : "candidate_reported";
+        const std::uint64_t reported_elapsed =
+            elapsed_ms == 0 ? 1U : static_cast<std::uint64_t>(elapsed_ms);
+        const std::string completion =
+            "{\"outcome\":\"" + outcome + "\",\"candidates_tested\":" +
+            std::to_string(total_candidates) + ",\"elapsed_ms\":" +
+            std::to_string(reported_elapsed) + "}";
+        require_status(http_.post(
+                           "completion:" + assignment->assignment_id + ":" +
+                               std::to_string(reported_elapsed),
+                           assignment_path(*assignment) + "/completion", completion),
+                       200, 201);
+        state_.clear_assignment();
+        std::cout << "Completed " << total_candidates << " candidates and found "
+                  << active_candidates_found_ << ".\n";
+        return true;
+    }
+
+private:
+    std::string assignment_path(
+        const keysearcher::StoredAssignment& assignment) const
+    {
+        return "/api/worker/v1/nodes/" + identity_.node_id + "/assignments/" +
+               assignment.assignment_id;
+    }
+
+    std::optional<keysearcher::StoredAssignment> recover_assignment()
+    {
+        std::optional<keysearcher::StoredAssignment> assignment = state_.assignment();
+        if (!assignment) {
+            return std::nullopt;
+        }
+        const HttpResponse response = http_.get(assignment_path(*assignment));
+        require_status(response, 200);
+        const std::string remote_state = json_string(response.body, "state");
+        if (remote_state == "completed" || remote_state == "cancelled") {
+            state_.clear_assignment();
+            return std::nullopt;
+        }
+        if (remote_state != "leased" && remote_state != "expired") {
+            throw std::runtime_error("server returned unsupported assignment state: " +
+                                     remote_state);
+        }
+        std::cout << "Resuming assignment " << assignment->assignment_id << " after "
+                  << assignment->groups_completed << " completed fibre groups.\n";
+        return assignment;
+    }
+
+    std::optional<keysearcher::StoredAssignment> request_assignment(
+        const std::string& executor_path)
+    {
+        const HttpResponse work = http_.post("request-work", executor_path + "/work",
+                                             "{}");
+        require_status(work, 200, 201);
+        if (work.status == 200) {
+            return std::nullopt;
+        }
+        keysearcher::StoredAssignment assignment{
             json_string(work.body, "assignment_id"),
+            json_string(work.body, "work_unit_id"),
             json_unsigned(work.body, "first_group"),
             json_unsigned(work.body, "end_group"),
             json_unsigned(work.body, "candidate_count"),
             json_unsigned(work.body, "heartbeat_interval_seconds"),
             parse_target(json_string(work.body, "target")),
         };
-        if (assignment.first_group >= assignment.end_group ||
-            keysearcher::cmd05::candidate_count(assignment.first_group,
-                                                assignment.end_group) !=
-                assignment.candidate_count) {
-            throw std::runtime_error("server supplied an inconsistent work unit");
-        }
-
-        current_assignment_ = &assignment;
-        next_heartbeat_ = std::chrono::steady_clock::now();
-        const auto start = std::chrono::steady_clock::now();
-        const keysearcher::SearchResult result = keysearcher::search_cpu(
-            assignment.first_group, assignment.end_group, assignment.target,
-            std::bind(&Worker::report_candidate, this, std::placeholders::_1),
-            std::bind(&Worker::report_progress, this, std::placeholders::_1));
-        const auto elapsed = std::chrono::steady_clock::now() - start;
-        current_assignment_ = nullptr;
-        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    elapsed)
-                                    .count();
-        const std::string outcome =
-            result.candidates_found == 0U ? "not_found" : "candidate_reported";
-        const std::string completion =
-            "{\"outcome\":\"" + outcome + "\",\"candidates_tested\":" +
-            std::to_string(result.candidates_tested) + ",\"elapsed_ms\":" +
-            std::to_string(elapsed_ms == 0 ? 1 : elapsed_ms) + "}";
-        require_status(http_.post(assignment_path(assignment) + "/completion",
-                                  completion),
-                       200, 201);
-        std::cout << "Completed " << result.candidates_tested << " candidates and found "
-                  << result.candidates_found << ".\n";
-        return true;
+        validate_assignment(assignment);
+        state_.store_assignment(assignment);
+        return assignment;
     }
 
-private:
-    std::string assignment_path(const Assignment& assignment) const
+    static void validate_assignment(
+        const keysearcher::StoredAssignment& assignment)
     {
-        return "/api/worker/v1/nodes/" + identity_.node_id + "/assignments/" +
-               assignment.id;
+        if (assignment.first_group >= assignment.end_group) {
+            throw std::runtime_error("stored assignment has an empty group range");
+        }
+        const std::uint64_t group_count = assignment.end_group -
+                                          assignment.first_group;
+        if (assignment.groups_completed > group_count ||
+            keysearcher::cmd05::candidate_count(assignment.first_group,
+                                                assignment.end_group) !=
+                assignment.candidate_count ||
+            keysearcher::cmd05::candidate_count(
+                assignment.first_group,
+                assignment.first_group + assignment.groups_completed) !=
+                assignment.candidates_tested) {
+            throw std::runtime_error("stored assignment is internally inconsistent");
+        }
     }
 
     void report_candidate(const keysearcher::cmd05::Key& key)
     {
-        const HttpResponse response =
-            http_.post(assignment_path(*current_assignment_) + "/candidates",
-                       "{\"candidate\":\"" + hex_key(key) + "\"}");
+        const std::string candidate = hex_key(key);
+        const HttpResponse response = http_.post(
+            "candidate:" + current_assignment_->assignment_id + ":" + candidate,
+            assignment_path(*current_assignment_) + "/candidates",
+            "{\"candidate\":\"" + candidate + "\"}");
         require_status(response, 201);
-        std::cout << "Reported candidate " << hex_key(key) << ".\n";
+        ++active_candidates_found_;
+        std::cout << "Reported candidate " << candidate << ".\n";
     }
 
-    void report_progress(std::uint64_t groups_completed)
+    void report_progress(std::uint64_t newly_completed_groups)
     {
+        const std::uint64_t total_groups = resume_groups_ + newly_completed_groups;
+        const std::uint64_t newly_tested = keysearcher::cmd05::candidate_count(
+            current_assignment_->first_group + resume_groups_,
+            current_assignment_->first_group + total_groups);
+        state_.checkpoint(total_groups, resume_candidates_ + newly_tested,
+                          active_candidates_found_);
+
         const auto now = std::chrono::steady_clock::now();
         if (now < next_heartbeat_) {
             return;
         }
         const std::string body = "{\"groups_completed\":" +
-                                 std::to_string(groups_completed) + "}";
-        require_status(http_.post(assignment_path(*current_assignment_) + "/heartbeat",
-                                  body),
+                                 std::to_string(total_groups) + "}";
+        require_status(http_.post(
+                           "heartbeat:" + current_assignment_->assignment_id + ":" +
+                               std::to_string(total_groups),
+                           assignment_path(*current_assignment_) + "/heartbeat", body),
                        200);
         next_heartbeat_ = now + std::chrono::seconds(
                                     current_assignment_->heartbeat_interval_seconds);
     }
 
-    Identity identity_;
+    keysearcher::WorkerIdentity identity_;
     HttpClient http_;
-    const Assignment* current_assignment_ = nullptr;
+    keysearcher::WorkerState& state_;
+    const keysearcher::StoredAssignment* current_assignment_ = nullptr;
+    std::uint64_t resume_groups_ = 0;
+    std::uint64_t resume_candidates_ = 0;
+    std::uint64_t active_candidates_found_ = 0;
     std::chrono::steady_clock::time_point next_heartbeat_{};
 };
 
 struct Options {
     std::string server;
-    std::filesystem::path identity_path;
+    std::filesystem::path state_path;
     bool register_only = false;
 };
 
@@ -569,12 +643,12 @@ Options parse_options(int argc, char** argv)
     Options options;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
-        if ((argument == "--server" || argument == "--identity") && index + 1 < argc) {
+        if ((argument == "--server" || argument == "--state") && index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
                 options.server = value;
             } else {
-                options.identity_path = value;
+                options.state_path = value;
             }
         } else if (argument == "--register-only") {
             options.register_only = true;
@@ -582,9 +656,9 @@ Options parse_options(int argc, char** argv)
             throw std::invalid_argument("unknown or incomplete argument: " + argument);
         }
     }
-    if (options.server.empty() || options.identity_path.empty()) {
+    if (options.server.empty() || options.state_path.empty()) {
         throw std::invalid_argument(
-            "usage: keysearcher_worker --server URL --identity FILE [--register-only]");
+            "usage: keysearcher_worker --server URL --state FILE [--register-only]");
     }
     return options;
 }
@@ -595,9 +669,10 @@ int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
-        const Identity identity = load_or_create_identity(options.identity_path);
+        keysearcher::WorkerState state(options.state_path);
+        const keysearcher::WorkerIdentity identity = load_or_create_identity(state);
         const CurlRuntime curl_runtime;
-        Worker worker(options.server, identity);
+        Worker worker(options.server, identity, state);
         worker.register_worker();
         std::cout << "Node " << identity.node_id << ", executor " << identity.executor_id
                   << " registered.\n";

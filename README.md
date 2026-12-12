@@ -10,14 +10,14 @@ commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-lat
 
 ## Build and test
 
-The Linux worker requires AVX2 and libcurl development headers. The portable
+The Linux worker requires AVX2, libcurl and SQLite development headers. The portable
 reference library continues to build on Windows; the network worker is disabled
 there until the platform identity and credential-storage boundary is implemented.
 
 On Debian or Ubuntu, install the worker dependency with:
 
 ```sh
-sudo apt-get install libcurl4-openssl-dev
+sudo apt-get install libcurl4-openssl-dev libsqlite3-dev
 ```
 
 ```sh
@@ -28,17 +28,19 @@ ctest --test-dir build --output-on-failure
 
 ## Run a worker
 
-The identity file contains a node UUID, executor UUID and bearer credential. It is
-created mode `0600` and must remain private. Plain HTTP is rejected except for
-localhost development.
+The state database contains the node UUID, executor UUID, bearer credential,
+current assignment checkpoint and pending idempotency keys. It and its SQLite
+sidecars are created for owner-only access and must remain private. Plain HTTP is
+rejected except for localhost development.
 
 ```sh
 ./build/keysearcher_worker \
   --server https://search.example.org \
-  --identity "$HOME/.local/state/keysearcher/identity"
+  --state "$HOME/.local/state/keysearcher/worker.db"
 ```
 
 Use `--register-only` when an administrator needs to mark a project-controlled
-executor as trusted before it begins work. This milestone performs one benchmark
-and at most one assignment per invocation; durable assignment checkpoints and the
-continuous daemon loop belong to the recovery milestone.
+executor as trusted before it begins work. Each invocation performs one benchmark
+and at most one assignment. If interrupted, the next invocation checks the server
+and resumes the stored assignment at the next complete fibre boundary. Expired
+assignments are still completed as useful late evidence.
