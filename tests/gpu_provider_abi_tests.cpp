@@ -9,6 +9,7 @@
 
 #include "gpu_provider_adapter.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -17,6 +18,16 @@
 #include <string_view>
 
 namespace {
+
+bool copy_abi_string(char* destination, size_t capacity, std::string_view value)
+{
+    if (destination == nullptr || value.size() >= capacity) {
+        return false;
+    }
+    std::copy(value.begin(), value.end(), destination);
+    destination[value.size()] = '\0';
+    return true;
+}
 
 struct MockDevice {
     uint32_t index;
@@ -66,8 +77,12 @@ keysearcher_gpu_status enumerate_device(
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
     device->provider_device_index = 7U;
-    std::strcpy(device->stable_id, "mock-device-7");
-    std::strcpy(device->display_name, "Mock GPU");
+    if (!copy_abi_string(device->stable_id, sizeof(device->stable_id),
+                         "mock-device-7") ||
+        !copy_abi_string(device->display_name, sizeof(device->display_name),
+                         "Mock GPU")) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
     device->compute_major = 1U;
     device->compute_minor = 2U;
     return KEYSEARCHER_GPU_STATUS_OK;
@@ -94,7 +109,9 @@ keysearcher_gpu_status configuration_fingerprint(
     if (handle == nullptr || fingerprint == nullptr || capacity < 8U) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    std::strcpy(fingerprint, "mock-v1");
+    if (!copy_abi_string(fingerprint, capacity, "mock-v1")) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
