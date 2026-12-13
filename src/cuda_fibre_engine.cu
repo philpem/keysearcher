@@ -61,6 +61,7 @@
 
 #include <keysearcher/cuda_backend.hpp>
 
+#include "cuda_fibre_cli.hpp"
 #include "cuda_native_backend.hpp"
 
 #define POLY_A      0x100D4E63u
@@ -2138,9 +2139,7 @@ static void parse_limit_show(int argc, char **argv, int first,
     }
 }
 
-#ifndef KEYSEARCHER_CUDA_LIBRARY
-
-static int run_cli(int argc, char **argv)
+int keysearcher::run_cuda_fibre_cli(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
@@ -2395,18 +2394,6 @@ static int run_cli(int argc, char **argv)
     return 2;
 }
 
-int main(int argc, char **argv)
-{
-    try {
-        return run_cli(argc, argv);
-    } catch (const std::exception &error) {
-        fprintf(stderr, "keysearcher_cuda_fibre: %s\n", error.what());
-        return 1;
-    }
-}
-
-#else
-
 namespace keysearcher {
 namespace {
 
@@ -2550,5 +2537,3 @@ std::unique_ptr<SearchBackend> make_cuda_backend_native(unsigned device_index)
 }
 
 }  // namespace keysearcher
-
-#endif
