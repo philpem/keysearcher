@@ -2,8 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Validate and adapt provider-owned GPU devices. All buffers passed to a
- * provider are bounded and caller-owned. Callback exceptions are captured on
- * the host side and rethrown only after control returns across the C boundary.
+ * provider are bounded and caller-owned. Candidate bytes, result counts and
+ * checkpoint progress are independently checked before crossing into worker
+ * state. Callback exceptions are captured on the host side and rethrown only
+ * after control returns across the C boundary.
  */
 #include "gpu_provider_adapter.hpp"
 
@@ -14,6 +16,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace keysearcher {
 namespace {
@@ -48,6 +51,11 @@ std::string provider_error(const std::array<char, kErrorCapacity>& error,
 struct CallbackContext {
     const CandidateCallback* candidate;
     const ProgressCallback* progress;
+    const cmd05::Output* target;
+    std::uint64_t maximum_candidates;
+    std::uint64_t maximum_groups;
+    std::vector<cmd05::Key> validated_candidates;
+    std::uint64_t last_progress = 0U;
     std::exception_ptr exception;
 };
 
@@ -56,8 +64,30 @@ keysearcher_gpu_status forward_candidate(
 {
     auto& context = *static_cast<CallbackContext*>(opaque);
     try {
+        if (context.exception) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+        if (candidate_bytes == nullptr) {
+            throw std::runtime_error("GPU provider returned a null candidate");
+        }
         cmd05::Key candidate{};
         std::copy_n(candidate_bytes, candidate.size(), candidate.begin());
+        if (!cmd05::verifies(candidate, *context.target)) {
+            throw std::runtime_error(
+                "GPU provider returned a candidate rejected by the reference verifier");
+        }
+        if (static_cast<std::uint64_t>(context.validated_candidates.size()) >=
+            context.maximum_candidates) {
+            throw std::runtime_error(
+                "GPU provider returned more candidates than the search interval contains");
+        }
+        if (std::find(context.validated_candidates.begin(),
+                      context.validated_candidates.end(), candidate) !=
+            context.validated_candidates.end()) {
+            throw std::runtime_error(
+                "GPU provider returned a duplicate candidate");
+        }
+        context.validated_candidates.push_back(candidate);
         (*context.candidate)(candidate);
         return KEYSEARCHER_GPU_STATUS_OK;
     } catch (...) {
@@ -71,7 +101,16 @@ keysearcher_gpu_status forward_progress(
 {
     auto& context = *static_cast<CallbackContext*>(opaque);
     try {
+        if (context.exception) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+        if (groups_completed < context.last_progress ||
+            groups_completed > context.maximum_groups) {
+            throw std::runtime_error(
+                "GPU provider reported progress outside the search interval");
+        }
         (*context.progress)(groups_completed);
+        context.last_progress = groups_completed;
         return KEYSEARCHER_GPU_STATUS_OK;
     } catch (...) {
         context.exception = std::current_exception();
@@ -153,6 +192,8 @@ public:
         const CandidateCallback& candidate_callback,
         const ProgressCallback& progress_callback) const override
     {
+        const std::uint64_t expected_candidates =
+            cmd05::candidate_count(first_group, end_group);
         keysearcher_gpu_search_request_v1 request{};
         request.struct_size = sizeof(request);
         request.first_group = first_group;
@@ -161,6 +202,11 @@ public:
         CallbackContext context{
             &candidate_callback,
             &progress_callback,
+            &target,
+            expected_candidates,
+            end_group - first_group,
+            {},
+            0U,
             nullptr,
         };
         keysearcher_gpu_callbacks_v1 callbacks{};
@@ -178,6 +224,15 @@ public:
         }
         if (status != KEYSEARCHER_GPU_STATUS_OK) {
             throw std::runtime_error(provider_error(error, "search GPU interval"));
+        }
+        if (result.candidates_tested != expected_candidates) {
+            throw std::runtime_error(
+                "GPU provider candidate count disagrees with canonical arithmetic");
+        }
+        if (result.candidates_found != static_cast<std::uint64_t>(
+                                           context.validated_candidates.size())) {
+            throw std::runtime_error(
+                "GPU provider match count disagrees with validated callbacks");
         }
         return SearchResult{result.candidates_tested, result.candidates_found};
     }
