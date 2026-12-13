@@ -3,9 +3,10 @@
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
  * seven-tile protocol-v2 peer advertises its geometry and reports the fibre
- * containing the all-zero key. The backend must size the request from the
- * capability response, recover and independently verify the exact key, account
- * for every active fibre and publish progress.
+ * containing the all-zero key. The backend must hold exclusive UART ownership,
+ * retry a damaged response without changing its sequence, recheck capabilities
+ * between batches, recover and independently verify the exact key, account for
+ * every active fibre and publish progress.
  */
 #include <keysearcher/cmd05.hpp>
 #include <keysearcher/fpga_backend.hpp>
@@ -34,8 +35,6 @@ namespace {
 constexpr std::chrono::seconds kIoTimeout{5};
 constexpr std::size_t kMockTileCount = 7U;
 constexpr std::size_t kMockSearchRequestSize = 18U + kMockTileCount * 12U;
-constexpr std::uint8_t kMockActiveMask =
-    static_cast<std::uint8_t>((1U << kMockTileCount) - 1U);
 
 class FileDescriptor {
 public:
@@ -125,43 +124,39 @@ void answer_information_request(int descriptor)
     write_all(descriptor, response);
 }
 
-void answer_matching_search(int descriptor,
-                            const keysearcher::cmd05::Output& expected_target)
+std::vector<std::uint8_t> search_response(
+    const std::vector<std::uint8_t>& request, std::uint8_t match_bitmap)
 {
-    const std::vector<std::uint8_t> request =
-        read_exact(descriptor, kMockSearchRequestSize);
-    const std::uint16_t expected_crc =
-        keysearcher::fpga_protocol::crc16(request.data(), request.size() - 2U);
-    const std::uint16_t received_crc =
-        static_cast<std::uint16_t>(request[kMockSearchRequestSize - 2U]) |
-        static_cast<std::uint16_t>(
-            static_cast<unsigned>(request[kMockSearchRequestSize - 1U]) << 8U);
-    if (request[0] != 0xA5U || request[1] != 0x02U || request[2] != 0x01U ||
-        request[15] != kMockActiveMask || received_crc != expected_crc ||
-        !std::equal(expected_target.begin(), expected_target.end(),
-                    request.begin() + 7U)) {
-        throw std::runtime_error("backend sent an invalid search request");
-    }
-    for (std::size_t tile = 0U; tile < kMockTileCount; ++tile) {
-        const std::size_t descriptor_offset = 16U + tile * 12U;
-        if (request[descriptor_offset + 7U] != tile ||
-            request[descriptor_offset + 8U] != 0U ||
-            request[descriptor_offset + 9U] != 0U ||
-            request[descriptor_offset + 10U] != 0U ||
-            request[descriptor_offset + 11U] != 0U) {
-            throw std::runtime_error(
-                "backend encoded the wrong group for a seven-tile request");
-        }
-    }
-
     std::vector<std::uint8_t> response{
         0xA5U, 0x5AU, 0x02U, 0x01U,
         request[3], request[4], request[5], request[6],
-        kMockActiveMask, 0x01U,
+        request[15], match_bitmap,
         0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
     };
     append_crc(response);
+    return response;
+}
+
+void expect_search_request(int descriptor,
+                           const std::vector<std::uint64_t>& groups,
+                           std::uint32_t sequence,
+                           const keysearcher::cmd05::Output& target,
+                           std::uint8_t match_bitmap,
+                           bool damage_response)
+{
+    const std::vector<std::uint8_t> request =
+        read_exact(descriptor, kMockSearchRequestSize);
+    const std::vector<std::uint8_t> expected =
+        keysearcher::fpga_protocol::make_search_request(
+            groups, kMockTileCount, sequence, target);
+    if (request != expected) {
+        throw std::runtime_error("backend sent an invalid search request");
+    }
+    std::vector<std::uint8_t> response = search_response(request, match_bitmap);
+    if (damage_response) {
+        response.back() ^= 1U;
+    }
     write_all(descriptor, response);
 }
 
@@ -197,7 +192,15 @@ int main()
         try {
             answer_information_request(master.get());
             answer_information_request(master.get());
-            answer_matching_search(master.get(), target);
+            const std::vector<std::uint64_t> first_batch{0U, 1U, 2U, 3U,
+                                                         4U, 5U, 6U};
+            expect_search_request(
+                master.get(), first_batch, 1U, target, 0x01U, true);
+            expect_search_request(
+                master.get(), first_batch, 1U, target, 0x01U, false);
+            answer_information_request(master.get());
+            expect_search_request(
+                master.get(), {7U}, 2U, target, 0x00U, false);
         } catch (...) {
             emulator_failure = std::current_exception();
             try {
@@ -213,21 +216,31 @@ int main()
     std::uint64_t completed_groups = 0U;
     int status = EXIT_SUCCESS;
     try {
-        const std::unique_ptr<keysearcher::SearchBackend> backend =
+        std::unique_ptr<keysearcher::SearchBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
+        errno = 0;
+        const int competing_descriptor =
+            open(slave_name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+        if (competing_descriptor >= 0 || errno != EBUSY) {
+            if (competing_descriptor >= 0) {
+                close(competing_descriptor);
+            }
+            throw std::runtime_error(
+                "FPGA backend did not retain exclusive UART ownership");
+        }
         const keysearcher::SearchResult result = backend->search(
-            0U, kMockTileCount, target,
+            0U, kMockTileCount + 1U, target,
             [&](const keysearcher::cmd05::Key& candidate) {
                 candidate_reported = candidate == expected_key;
             },
             [&](std::uint64_t groups) { completed_groups = groups; });
         std::uint64_t expected_candidates = 0U;
-        for (std::uint64_t group = 0U; group < kMockTileCount; ++group) {
+        for (std::uint64_t group = 0U; group < kMockTileCount + 1U; ++group) {
             expected_candidates += keysearcher::cmd05::fibre_size(group);
         }
         if (result.candidates_tested != expected_candidates ||
             result.candidates_found != 1U || !candidate_reported ||
-            completed_groups != kMockTileCount) {
+            completed_groups != kMockTileCount + 1U) {
             std::cerr << "FPGA backend did not recover the mock match\n";
             status = EXIT_FAILURE;
         }

@@ -2,10 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * FPGA SearchBackend implementation for the version-2 UART image. The backend
- * validates capabilities before use, sizes each request from the reported tile
- * count and retries only idempotent sequence-numbered requests. A tile match
- * identifies a fibre rather than an exact key, so software independently
- * enumerates and verifies that fibre before reporting keys.
+ * owns one UART exclusively for its lifetime, validates capabilities before
+ * each batch, sizes requests from the reported tile count and retries only
+ * idempotent sequence-numbered requests. A tile match identifies a fibre rather
+ * than an exact key, so software independently enumerates and verifies that
+ * fibre before reporting keys.
  */
 #include <keysearcher/fpga_backend.hpp>
 #include <keysearcher/cpu_search.hpp>
@@ -14,6 +15,8 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -55,6 +58,7 @@ public:
             throw system_error("cannot open FPGA UART", path_);
         }
         try {
+            claim_exclusive_ownership();
             configure();
         } catch (...) {
             close(descriptor_);
@@ -124,7 +128,27 @@ public:
         }
     }
 
+    void discard_input()
+    {
+        if (tcflush(descriptor_, TCIFLUSH) != 0) {
+            throw system_error("cannot discard stale FPGA UART input from", path_);
+        }
+    }
+
 private:
+    void claim_exclusive_ownership()
+    {
+        /* flock prevents another cooperating client from using the same open
+         * device. TIOCEXCL additionally makes later opens fail with EBUSY until
+         * this backend releases the UART. Keeping the descriptor open for the
+         * backend lifetime closes the ownership gaps between benchmark,
+         * diagnostics and campaign work. */
+        if (flock(descriptor_, LOCK_EX | LOCK_NB) != 0 ||
+            ioctl(descriptor_, TIOCEXCL) != 0) {
+            throw system_error("cannot claim exclusive FPGA UART", path_);
+        }
+    }
+
     void configure()
     {
         termios attributes{};
@@ -212,10 +236,12 @@ fpga_protocol::DeviceInformation query_information(SerialPort& port)
             if (attempt == kMaximumAttempts) {
                 throw;
             }
+            port.discard_input();
         } catch (const std::runtime_error&) {
             if (attempt == kMaximumAttempts) {
                 throw;
             }
+            port.discard_input();
         }
     }
     throw std::runtime_error("FPGA information request exhausted retries");
@@ -299,10 +325,12 @@ fpga_protocol::SearchResponse exchange_search(
             if (attempt == kMaximumAttempts) {
                 throw;
             }
+            port.discard_input();
         } catch (const std::runtime_error&) {
             if (attempt == kMaximumAttempts) {
                 throw;
             }
+            port.discard_input();
         }
     }
     throw std::runtime_error("FPGA search request exhausted retries");
@@ -337,10 +365,9 @@ std::string hexadecimal(std::uint32_t value)
 class FpgaUartBackend final : public SearchBackend {
 public:
     explicit FpgaUartBackend(std::string device_path)
-        : device_path_(std::move(device_path))
+        : port_(device_path)
     {
-        SerialPort port(device_path_);
-        information_ = query_information(port);
+        information_ = query_information(port_);
         validate_information(information_);
         backend_version_ = "fpga-uart-v2.build-" +
                            hexadecimal(information_.build_id);
@@ -398,18 +425,13 @@ public:
         if (end_group < first_group || end_group > cmd05::kCanonicalGroupCount) {
             throw std::out_of_range("FPGA search fibre interval is invalid");
         }
-        SerialPort port(device_path_);
-        const fpga_protocol::DeviceInformation current_information =
-            query_information(port);
-        validate_information(current_information);
-        if (!has_same_capabilities(current_information, information_)) {
-            throw std::runtime_error(
-                "FPGA capabilities changed after executor registration");
-        }
+        validate_current_information();
 
         SearchResult result{};
-        std::uint32_t sequence = 1U;
         for (std::uint64_t batch_first = first_group; batch_first < end_group;) {
+            if (batch_first != first_group) {
+                validate_current_information();
+            }
             const std::size_t group_count = static_cast<std::size_t>(
                 std::min<std::uint64_t>(end_group - batch_first,
                                         information_.tile_count));
@@ -417,13 +439,14 @@ public:
             for (std::size_t tile = 0U; tile < group_count; ++tile) {
                 groups[tile] = batch_first + tile;
             }
+            const std::uint32_t sequence = take_sequence();
             const std::vector<std::uint8_t> request =
                 fpga_protocol::make_search_request(
                     groups, information_.tile_count, sequence, target);
             const std::uint8_t active_mask =
                 static_cast<std::uint8_t>((1U << group_count) - 1U);
             const fpga_protocol::SearchResponse response = exchange_search(
-                port, request, sequence, active_mask);
+                port_, request, sequence, active_mask);
 
             for (std::size_t tile = 0U; tile < group_count; ++tile) {
                 const std::uint64_t group = groups[tile];
@@ -437,13 +460,36 @@ public:
             if (progress_callback) {
                 progress_callback(batch_first - first_group);
             }
-            ++sequence;
         }
         return result;
     }
 
 private:
-    std::string device_path_;
+    void validate_current_information() const
+    {
+        const fpga_protocol::DeviceInformation current_information =
+            query_information(port_);
+        validate_information(current_information);
+        if (!has_same_capabilities(current_information, information_)) {
+            throw std::runtime_error(
+                "FPGA capabilities changed after executor registration");
+        }
+    }
+
+    std::uint32_t take_sequence() const noexcept
+    {
+        const std::uint32_t sequence = next_sequence_;
+        ++next_sequence_;
+        if (next_sequence_ == 0U) {
+            next_sequence_ = 1U;
+        }
+        return sequence;
+    }
+
+    // SearchBackend exposes const operations, while this backend owns one
+    // stateful serial session. Worker orchestration calls it sequentially.
+    mutable SerialPort port_;
+    mutable std::uint32_t next_sequence_ = 1U;
     fpga_protocol::DeviceInformation information_{};
     std::string backend_version_;
     std::string configuration_fingerprint_;

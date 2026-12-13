@@ -154,6 +154,12 @@ FPGAs are never probed or inferred from generic serial devices. Each repeated
 executor named by the operator; stable `/dev/serial/by-id` paths are strongly
 preferred over `/dev/ttyUSBN`. The client requires protocol version 2 and checks
 the image geometry, feature flags, CRC and sequence echo before accepting work.
+It keeps each UART exclusively open for the executor lifetime, uses monotonic
+session sequence numbers and rechecks image capabilities between search batches.
+Malformed or timed-out exchanges are retried with the same sequence number;
+valid negative responses are never retried or converted into errors. Bitstream
+build IDs must change when logic changes because protocol v2 cannot distinguish
+a same-ID image reloaded through a separate programming interface.
 It accepts one to eight reported tiles with 64 lanes per tile and sizes each
 search request from the capability response, preserving compatibility with the
 four-tile image while supporting the seven-tile image without a separate build.
