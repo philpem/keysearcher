@@ -248,8 +248,10 @@ The first CI run for a new Windows dependency graph compiles the pinned vcpkg
 packages and saves their binary archives. Later runs restore those archives by
 operating system, architecture and static triplet; an exact manifest match is a
 full cache hit, while the restore prefix lets unchanged packages survive a
-manifest update. CI verifies that installation populated the cache. No removed
-or experimental GitHub Actions vcpkg backend is used.
+manifest update. CI verifies that installation populated the cache, then saves
+it before compiling the project so a later project failure does not discard the
+completed dependency work. No removed or experimental GitHub Actions vcpkg
+backend is used.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
 executor as trusted before it begins work. Each invocation performs one benchmark
