@@ -13,10 +13,36 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 
 namespace keysearcher {
 namespace {
+
+std::mutex umask_mutex;
+unsigned umask_users = 0;
+mode_t saved_umask = 0;
+
+void acquire_restrictive_umask()
+{
+    const std::lock_guard<std::mutex> lock(umask_mutex);
+    if (umask_users == 0U) {
+        saved_umask = umask(0077);
+    }
+    ++umask_users;
+}
+
+void release_restrictive_umask() noexcept
+{
+    const std::lock_guard<std::mutex> lock(umask_mutex);
+    if (umask_users == 0U) {
+        return;
+    }
+    --umask_users;
+    if (umask_users == 0U) {
+        umask(saved_umask);
+    }
+}
 
 class Statement {
 public:
@@ -144,10 +170,10 @@ WorkerState::WorkerState(const std::filesystem::path& path)
 {
     verify_existing_file(path);
     // SQLite may create journal and shared-memory sidecars during any later
-    // transaction, not only while opening the main file. This worker is a
-    // dedicated process, so retain the restrictive mask for the state object's
-    // lifetime and restore it when the database closes.
-    previous_umask_ = umask(0077);
+    // transaction, not only while opening the main file. Retain the restrictive
+    // process mask while any executor database is open. The reference-counted
+    // guard prevents concurrent executor destructors from restoring it early.
+    acquire_restrictive_umask();
     umask_active_ = true;
     const int status = sqlite3_open_v2(
         path.c_str(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
@@ -158,7 +184,7 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             sqlite3_close(database_);
             database_ = nullptr;
         }
-        umask(previous_umask_);
+        release_restrictive_umask();
         umask_active_ = false;
         throw std::runtime_error("cannot open worker state " + path.string() + ": " +
                                  detail);
@@ -202,7 +228,7 @@ WorkerState::WorkerState(const std::filesystem::path& path)
     } catch (...) {
         sqlite3_close(database_);
         database_ = nullptr;
-        umask(previous_umask_);
+        release_restrictive_umask();
         umask_active_ = false;
         throw;
     }
@@ -214,7 +240,7 @@ WorkerState::~WorkerState()
         sqlite3_close(database_);
     }
     if (umask_active_) {
-        umask(previous_umask_);
+        release_restrictive_umask();
     }
 }
 

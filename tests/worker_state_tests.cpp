@@ -1,13 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Recovery and security-boundary tests for the worker's SQLite state. These
- * tests reopen the database to distinguish durable state from values retained
- * accidentally in process memory, and verify that unsafe file types are refused.
+ * Recovery and security-boundary tests for shared node identity and executor
+ * SQLite state. These tests reopen files to distinguish durable state from
+ * values retained accidentally in process memory, and verify that unsafe file
+ * types are refused.
  */
+#include "node_state.hpp"
 #include "worker_state.hpp"
 
 #include <sqlite3.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -55,6 +58,24 @@ public:
 
 private:
     std::filesystem::path path_;
+};
+
+class UmaskRestore {
+public:
+    explicit UmaskRestore(mode_t mode) : mode_(mode)
+    {
+    }
+
+    ~UmaskRestore()
+    {
+        umask(mode_);
+    }
+
+    UmaskRestore(const UmaskRestore&) = delete;
+    UmaskRestore& operator=(const UmaskRestore&) = delete;
+
+private:
+    mode_t mode_;
 };
 
 bool test_recovery_and_idempotency()
@@ -134,6 +155,53 @@ bool test_recovery_and_idempotency()
     return true;
 }
 
+bool test_shared_node_identity()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path path = temporary.path() / "node.identity";
+    const keysearcher::NodeIdentity identity{
+        "00000000-0000-4000-8000-000000000001",
+        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+    };
+    keysearcher::create_node_identity(path, identity);
+    const std::optional<keysearcher::NodeIdentity> recovered =
+        keysearcher::load_node_identity(path);
+    if (!recovered || recovered->node_id != identity.node_id ||
+        recovered->credential != identity.credential) {
+        std::cerr << "shared node identity did not survive file reopen\n";
+        return false;
+    }
+    struct stat metadata {};
+    if (stat(path.c_str(), &metadata) != 0 || (metadata.st_mode & 0077) != 0) {
+        std::cerr << "shared node identity is not restricted to its owner\n";
+        return false;
+    }
+    try {
+        keysearcher::create_node_identity(path, identity);
+        std::cerr << "shared node identity allowed replacement\n";
+        return false;
+    } catch (const std::runtime_error&) {
+    }
+    return true;
+}
+
+bool test_node_identity_symbolic_link_rejected()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path target = temporary.path() / "target";
+    const std::filesystem::path link = temporary.path() / "node.identity";
+    if (symlink(target.c_str(), link.c_str()) != 0) {
+        throw std::runtime_error("cannot create node-identity test symbolic link");
+    }
+    try {
+        static_cast<void>(keysearcher::load_node_identity(link));
+        std::cerr << "shared node identity accepted a symbolic link\n";
+        return false;
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+}
+
 bool test_symbolic_link_rejected()
 {
     const TemporaryDirectory temporary;
@@ -149,6 +217,48 @@ bool test_symbolic_link_rejected()
     } catch (const std::runtime_error&) {
         return true;
     }
+}
+
+bool test_concurrent_state_umask_guard()
+{
+    const TemporaryDirectory temporary;
+    const mode_t original_umask = umask(0022);
+    const UmaskRestore restore(original_umask);
+    const std::filesystem::path first_database = temporary.path() / "first.db";
+    const std::filesystem::path second_database = temporary.path() / "second.db";
+    const std::filesystem::path protected_probe = temporary.path() / "protected";
+    const std::filesystem::path restored_probe = temporary.path() / "restored";
+
+    {
+        const keysearcher::WorkerState first(first_database);
+        {
+            const keysearcher::WorkerState second(second_database);
+        }
+        const int descriptor =
+            open(protected_probe.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (descriptor < 0 || close(descriptor) != 0) {
+            throw std::runtime_error("cannot create protected umask probe");
+        }
+        struct stat metadata {};
+        if (stat(protected_probe.c_str(), &metadata) != 0 ||
+            (metadata.st_mode & 0777) != 0600) {
+            std::cerr << "closing one executor restored the shared umask early\n";
+            return false;
+        }
+    }
+
+    const int descriptor =
+        open(restored_probe.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (descriptor < 0 || close(descriptor) != 0) {
+        throw std::runtime_error("cannot create restored umask probe");
+    }
+    struct stat metadata {};
+    if (stat(restored_probe.c_str(), &metadata) != 0 ||
+        (metadata.st_mode & 0777) != 0644) {
+        std::cerr << "last executor did not restore the original umask\n";
+        return false;
+    }
+    return true;
 }
 
 bool test_legacy_cpu_identity_migrated()
@@ -190,7 +300,10 @@ bool test_legacy_cpu_identity_migrated()
 int main()
 {
     try {
-        if (!test_recovery_and_idempotency() || !test_symbolic_link_rejected() ||
+        if (!test_shared_node_identity() ||
+            !test_node_identity_symbolic_link_rejected() ||
+            !test_recovery_and_idempotency() || !test_symbolic_link_rejected() ||
+            !test_concurrent_state_umask_guard() ||
             !test_legacy_cpu_identity_migrated()) {
             return EXIT_FAILURE;
         }

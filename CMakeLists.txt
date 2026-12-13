@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.3.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.4.0 LANGUAGES CXX)
 
 find_package(Threads REQUIRED)
 
@@ -107,7 +107,10 @@ if(KEYSEARCHER_BUILD_WORKER)
     endif()
     find_package(CURL REQUIRED)
     find_package(SQLite3 REQUIRED)
-    add_library(keysearcher_worker_state STATIC src/worker_state.cpp)
+    add_library(keysearcher_worker_state STATIC
+        src/node_state.cpp
+        src/worker_state.cpp
+    )
     target_compile_features(keysearcher_worker_state PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_state PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src

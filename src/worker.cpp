@@ -10,12 +10,15 @@
  */
 #include <keysearcher/search_backend.hpp>
 
+#include "node_state.hpp"
 #include "worker_state.hpp"
 
 #include <curl/curl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -23,6 +26,7 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -32,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -117,8 +122,16 @@ bool looks_like_uuid(std::string_view value)
     return true;
 }
 
+void validate_node_identity(const keysearcher::NodeIdentity& identity)
+{
+    if (!looks_like_uuid(identity.node_id) || identity.credential.size() != 43U) {
+        throw std::runtime_error("shared node state contains an invalid identity");
+    }
+}
+
 keysearcher::WorkerIdentity load_or_create_identity(
-    keysearcher::WorkerState& state, std::string_view backend_kind)
+    keysearcher::WorkerState& state, std::string_view backend_kind,
+    const std::optional<keysearcher::NodeIdentity>& shared_node = std::nullopt)
 {
     const std::optional<keysearcher::WorkerIdentity> existing = state.identity();
     if (existing) {
@@ -134,12 +147,20 @@ keysearcher::WorkerIdentity load_or_create_identity(
                 " executor, not the selected " + std::string(backend_kind) +
                 " backend; use a separate state file for each executor");
         }
+        if (shared_node &&
+            (identity.node_id != shared_node->node_id ||
+             identity.credential != shared_node->credential)) {
+            throw std::runtime_error(
+                "executor state belongs to a different shared node identity");
+        }
         return identity;
     }
 
-    const keysearcher::WorkerIdentity identity{uuid_v4(), uuid_v4(),
-                                                base64url_credential(),
-                                                std::string(backend_kind)};
+    const std::string node_id = shared_node ? shared_node->node_id : uuid_v4();
+    const std::string credential =
+        shared_node ? shared_node->credential : base64url_credential();
+    const keysearcher::WorkerIdentity identity{
+        node_id, uuid_v4(), credential, std::string(backend_kind)};
     state.store_identity(identity);
     return identity;
 }
@@ -731,12 +752,37 @@ private:
 struct Options {
     std::string server;
     std::filesystem::path state_path;
-    std::string backend = "cpu";
+    std::filesystem::path state_directory;
+    std::vector<std::string> backends{"cpu"};
     unsigned cpu_threads = 1U;
     bool cpu_idle_priority = false;
     bool cpu_options_set = false;
     bool register_only = false;
 };
+
+std::vector<std::string> parse_backend_list(std::string_view value)
+{
+    std::vector<std::string> backends;
+    std::size_t first = 0;
+    while (first <= value.size()) {
+        const std::size_t comma = value.find(',', first);
+        const std::size_t end = comma == std::string_view::npos ? value.size() : comma;
+        const std::string backend(value.substr(first, end - first));
+        if (backend != "cpu" && backend != "cuda") {
+            throw std::invalid_argument("backend list accepts cpu and cuda");
+        }
+        if (std::find(backends.begin(), backends.end(), backend) != backends.end()) {
+            throw std::invalid_argument("backend list contains a duplicate: " +
+                                        backend);
+        }
+        backends.push_back(backend);
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        first = comma + 1U;
+    }
+    return backends;
+}
 
 unsigned parse_cpu_thread_count(std::string_view value)
 {
@@ -758,6 +804,7 @@ Options parse_options(int argc, char** argv)
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if ((argument == "--server" || argument == "--state" ||
+             argument == "--state-dir" ||
              argument == "--backend" || argument == "--cpu-threads" ||
              argument == "--cpu-priority") &&
             index + 1 < argc) {
@@ -766,8 +813,10 @@ Options parse_options(int argc, char** argv)
                 options.server = value;
             } else if (argument == "--state") {
                 options.state_path = value;
+            } else if (argument == "--state-dir") {
+                options.state_directory = value;
             } else if (argument == "--backend") {
-                options.backend = value;
+                options.backends = parse_backend_list(value);
             } else if (argument == "--cpu-threads") {
                 options.cpu_threads = parse_cpu_thread_count(value);
                 options.cpu_options_set = true;
@@ -785,18 +834,25 @@ Options parse_options(int argc, char** argv)
             throw std::invalid_argument("unknown or incomplete argument: " + argument);
         }
     }
-    if (options.server.empty() || options.state_path.empty()) {
+    const bool has_state_file = !options.state_path.empty();
+    const bool has_state_directory = !options.state_directory.empty();
+    if (options.server.empty() || has_state_file == has_state_directory) {
         throw std::invalid_argument(
-            "usage: keysearcher_worker --server URL --state FILE "
-            "[--backend cpu|cuda] [--cpu-threads N] "
+            "usage: keysearcher_worker --server URL "
+            "(--state FILE | --state-dir DIRECTORY) "
+            "[--backend cpu|cuda|cpu,cuda] [--cpu-threads N] "
             "[--cpu-priority normal|idle] [--register-only]");
     }
-    if (options.backend != "cpu" && options.backend != "cuda") {
-        throw std::invalid_argument("backend must be cpu or cuda");
-    }
-    if (options.backend != "cpu" && options.cpu_options_set) {
+    if (has_state_file && options.backends.size() != 1U) {
         throw std::invalid_argument(
-            "--cpu-threads and --cpu-priority require --backend cpu");
+            "multiple backends require --state-dir instead of --state");
+    }
+    const bool has_cpu =
+        std::find(options.backends.begin(), options.backends.end(), "cpu") !=
+        options.backends.end();
+    if (!has_cpu && options.cpu_options_set) {
+        throw std::invalid_argument(
+            "--cpu-threads and --cpu-priority require the CPU backend");
     }
     return options;
 }
@@ -816,9 +872,9 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
         "CUDA backend was selected but this worker was built without CUDA support");
 }
 
-void apply_cpu_priority(const Options& options)
+void apply_cpu_priority(bool idle_priority)
 {
-    if (options.backend != "cpu" || !options.cpu_idle_priority) {
+    if (!idle_priority) {
         return;
     }
     /* Linux threads inherit their creator's nice value. Apply it before the
@@ -830,27 +886,130 @@ void apply_cpu_priority(const Options& options)
     }
 }
 
+void prepare_state_directory(const std::filesystem::path& path)
+{
+    struct stat metadata {};
+    if (lstat(path.c_str(), &metadata) != 0) {
+        if (errno != ENOENT) {
+            throw std::runtime_error("cannot inspect worker state directory " +
+                                     path.string() + ": " + std::strerror(errno));
+        }
+        if (mkdir(path.c_str(), S_IRWXU) != 0) {
+            throw std::runtime_error("cannot create worker state directory " +
+                                     path.string() + ": " + std::strerror(errno));
+        }
+        return;
+    }
+    if (!S_ISDIR(metadata.st_mode) || (metadata.st_mode & 0077) != 0) {
+        throw std::runtime_error(
+            "worker state directory must be accessible only by its owner: " +
+            path.string());
+    }
+}
+
+keysearcher::NodeIdentity load_or_create_shared_node(
+    const std::filesystem::path& path)
+{
+    std::optional<keysearcher::NodeIdentity> identity =
+        keysearcher::load_node_identity(path);
+    if (!identity) {
+        const keysearcher::NodeIdentity generated{uuid_v4(), base64url_credential()};
+        try {
+            keysearcher::create_node_identity(path, generated);
+            identity = generated;
+        } catch (...) {
+            /* Another worker process may have won the atomic create. Preserve
+             * other creation errors unless a complete identity now exists. */
+            identity = keysearcher::load_node_identity(path);
+            if (!identity) {
+                throw;
+            }
+        }
+    }
+    validate_node_identity(*identity);
+    return *identity;
+}
+
+struct ExecutorRun {
+    std::string server;
+    std::filesystem::path state_path;
+    std::string backend;
+    std::optional<keysearcher::NodeIdentity> shared_node;
+    unsigned cpu_threads;
+    bool cpu_idle_priority;
+    bool register_only;
+};
+
+void run_executor(const ExecutorRun& run)
+{
+    if (run.backend == "cpu") {
+        apply_cpu_priority(run.cpu_idle_priority);
+    }
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        make_backend(run.backend, run.cpu_threads);
+    keysearcher::WorkerState state(run.state_path);
+    const keysearcher::WorkerIdentity identity =
+        load_or_create_identity(state, backend->kind(), run.shared_node);
+    Worker worker(run.server, identity, state, *backend);
+    worker.register_worker();
+    std::cout << "Node " << identity.node_id << ", " << backend->kind()
+              << " executor " << identity.executor_id << " registered.\n";
+    if (!run.register_only) {
+        worker.run_once();
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
-        apply_cpu_priority(options);
-        const std::unique_ptr<keysearcher::SearchBackend> backend =
-            make_backend(options.backend, options.cpu_threads);
-        keysearcher::WorkerState state(options.state_path);
-        const keysearcher::WorkerIdentity identity =
-            load_or_create_identity(state, backend->kind());
         const CurlRuntime curl_runtime;
-        Worker worker(options.server, identity, state, *backend);
-        worker.register_worker();
-        std::cout << "Node " << identity.node_id << ", executor " << identity.executor_id
-                  << " registered.\n";
-        if (!options.register_only) {
-            worker.run_once();
+
+        if (!options.state_path.empty()) {
+            run_executor(ExecutorRun{
+                options.server,
+                options.state_path,
+                options.backends.front(),
+                std::nullopt,
+                options.cpu_threads,
+                options.cpu_idle_priority,
+                options.register_only,
+            });
+            return EXIT_SUCCESS;
         }
-        return EXIT_SUCCESS;
+
+        prepare_state_directory(options.state_directory);
+        const keysearcher::NodeIdentity node = load_or_create_shared_node(
+            options.state_directory / "node.identity");
+        std::vector<std::future<void>> executors;
+        executors.reserve(options.backends.size());
+        for (const std::string& backend : options.backends) {
+            const ExecutorRun run{
+                options.server,
+                options.state_directory / ("executor-" + backend + ".db"),
+                backend,
+                node,
+                options.cpu_threads,
+                options.cpu_idle_priority,
+                options.register_only,
+            };
+            executors.push_back(
+                std::async(std::launch::async, run_executor, run));
+        }
+
+        bool failed = false;
+        for (std::size_t index = 0; index < executors.size(); ++index) {
+            try {
+                executors[index].get();
+            } catch (const std::exception& error) {
+                failed = true;
+                std::cerr << "keysearcher_worker (" << options.backends[index]
+                          << "): " << error.what() << '\n';
+            }
+        }
+        return failed ? EXIT_FAILURE : EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "keysearcher_worker: " << error.what() << '\n';
         return EXIT_FAILURE;

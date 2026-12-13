@@ -53,11 +53,11 @@ continue through the complete work unit; they do not stop after the first key.
 
 ## Run a worker
 
-The state database contains the node UUID, executor UUID, backend kind, bearer
-credential, current assignment checkpoint and pending idempotency keys. Keep one
-state file per executor; a CPU identity cannot be reused for a CUDA or FPGA
-backend. The database and its SQLite sidecars are created for owner-only access
-and must remain private. Plain HTTP is rejected except for localhost development.
+In single-executor mode the state database contains the node UUID, executor UUID,
+backend kind, bearer credential, current assignment checkpoint and pending
+idempotency keys. A CPU identity cannot be reused for a CUDA or FPGA backend.
+The database and its SQLite sidecars are created for owner-only access and must
+remain private. Plain HTTP is rejected except for localhost development.
 
 ```sh
 ./build/keysearcher_worker \
@@ -72,6 +72,22 @@ and durable checkpoints remain ordered and single-threaded after each batch.
 so the worker yields CPU time to normal-priority applications. Both options are
 valid only with the CPU backend; their defaults are one thread and normal
 priority.
+
+To run CPU and CUDA concurrently as executors belonging to the same node, use an
+owner-only state directory and a comma-separated backend list:
+
+```sh
+mkdir -m 700 "$HOME/.local/state/keysearcher/node"
+./build-cuda/keysearcher_worker \
+  --server https://search.example.org \
+  --state-dir "$HOME/.local/state/keysearcher/node" \
+  --backend cpu,cuda --cpu-threads 4 --cpu-priority idle
+```
+
+The directory contains one fixed-format `node.identity` file and an independent
+SQLite database for each executor. This lets executors run concurrently and
+recover assignments independently without registering separate node UUIDs.
+The legacy `--state FILE` form remains available for one executor.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
 executor as trusted before it begins work. Each invocation performs one benchmark

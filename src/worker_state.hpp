@@ -10,8 +10,6 @@
 
 #include <keysearcher/cmd05.hpp>
 
-#include <sys/types.h>
-
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -71,7 +69,6 @@ private:
     void execute(std::string_view sql) const;
 
     sqlite3* database_ = nullptr;
-    mode_t previous_umask_ = 0;
     bool umask_active_ = false;
 };
 

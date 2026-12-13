@@ -2421,13 +2421,17 @@ public:
 
     std::uint64_t benchmark() const override
     {
-        constexpr std::uint64_t benchmark_candidates = UINT64_C(1) << 22;
+        /* Qualify sustained assignment throughput rather than CUDA context
+         * startup. The 100-million-candidate interval matches the optimization
+         * report methodology and amortizes per-search allocation overhead. */
+        constexpr std::uint64_t benchmark_candidates = UINT64_C(100000000);
         const cmd05::Output impossible_target = {
             0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
         };
         std::copy(impossible_target.begin(), impossible_target.end(), host_expected);
         const std::uint64_t first_group = canonical_group_number(255, 255, 255, 0);
         SearchResult result{};
+        die(cudaFree(NULL), "initialize CUDA context");
         const auto start = std::chrono::steady_clock::now();
         search_fibres(domain_, first_group, domain_.group_count - first_group,
                       benchmark_candidates, "cuda-benchmark", true,
