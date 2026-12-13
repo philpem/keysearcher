@@ -24,9 +24,10 @@ bool rejects_selection(std::string_view value)
     return false;
 }
 
-bool rejects_gpu_selection(const keysearcher::ExecutorSelection& selection,
-                           const std::vector<keysearcher::DiscoveredGpu>& devices,
-                           unsigned cpu_threads = 1U)
+bool rejects_executor_selection(
+    const keysearcher::ExecutorSelection& selection,
+    const std::vector<keysearcher::DiscoveredGpu>& devices,
+    unsigned cpu_threads = 1U)
 {
     try {
         (void)keysearcher::resolve_executor_specs(
@@ -55,12 +56,12 @@ int main()
     if (executors.size() != 1U || executors[0].instance_name != "cpu" ||
         executors[0].backend_kind != keysearcher::BackendKind::cpu ||
         executors[0].cpu_threads != 6U || !executors[0].cpu_idle_priority ||
-        executors[0].device_index) {
+        executors[0].device_index || executors[0].fpga) {
         std::cerr << "executor selection did not produce stable instance specs\n";
         return EXIT_FAILURE;
     }
     if (!rejects_selection("") || !rejects_selection("cpu,cpu") ||
-        !rejects_selection("fpga")) {
+        !rejects_selection("bogus")) {
         std::cerr << "executor selection accepted an invalid backend list\n";
         return EXIT_FAILURE;
     }
@@ -87,13 +88,38 @@ int main()
         gpus[0], gpus[0]};
     keysearcher::ExecutorSelection duplicate_selection;
     duplicate_selection.gpu_ids = {"cuda-aaaa", "cuda-aaaa"};
-    if (!rejects_gpu_selection(missing_gpu, gpus) ||
-        !rejects_gpu_selection(required_gpu, {}) ||
-        !rejects_gpu_selection(keysearcher::ExecutorSelection{}, duplicate_gpus) ||
-        !rejects_gpu_selection(duplicate_selection, gpus) ||
-        !rejects_gpu_selection(cpu_selection, {}, 0U) ||
-        !rejects_gpu_selection(cpu_selection, {}, 257U)) {
+    if (!rejects_executor_selection(missing_gpu, gpus) ||
+        !rejects_executor_selection(required_gpu, {}) ||
+        !rejects_executor_selection(keysearcher::ExecutorSelection{},
+                                    duplicate_gpus) ||
+        !rejects_executor_selection(duplicate_selection, gpus) ||
+        !rejects_executor_selection(cpu_selection, {}, 0U) ||
+        !rejects_executor_selection(cpu_selection, {}, 257U)) {
         std::cerr << "GPU selection accepted missing or duplicate devices\n";
+        return EXIT_FAILURE;
+    }
+    const keysearcher::ConfiguredFpga parsed_fpga =
+        keysearcher::parse_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example");
+    keysearcher::ExecutorSelection fpga_selection;
+    fpga_selection.enable_cpu = false;
+    fpga_selection.enable_gpus = false;
+    fpga_selection.fpgas.push_back(parsed_fpga);
+    const std::vector<keysearcher::ExecutorSpec> fpga_executors =
+        keysearcher::resolve_executor_specs(fpga_selection, {}, 1U, false);
+    if (fpga_executors.size() != 1U ||
+        fpga_executors[0].instance_name != "fpga-fpga-a" ||
+        fpga_executors[0].backend_kind != keysearcher::BackendKind::fpga ||
+        !fpga_executors[0].fpga ||
+        fpga_executors[0].fpga->endpoint != "/dev/serial/by-id/example") {
+        std::cerr << "FPGA configuration did not produce a stable executor\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection duplicate_fpga = fpga_selection;
+    duplicate_fpga.fpgas.push_back(parsed_fpga);
+    if (!rejects_executor_selection(duplicate_fpga, {}) ||
+        !rejects_selection("cpu,fpga,fpga")) {
+        std::cerr << "FPGA selection accepted duplicate configuration\n";
         return EXIT_FAILURE;
     }
     std::cout << "keysearcher executor-configuration tests passed\n";

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.6.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.7.0 LANGUAGES CXX)
 
 find_package(Threads REQUIRED)
 
@@ -8,6 +8,9 @@ option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
 option(KEYSEARCHER_BUILD_WORKER "Build the Linux HTTP worker executable" ON)
 option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
+option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend" ON)
+option(KEYSEARCHER_STATIC_RUNTIME_DEPS
+    "Prefer static worker dependencies for the core release ELF" OFF)
 
 if(KEYSEARCHER_BUILD_CUDA)
     find_package(CUDAToolkit REQUIRED)
@@ -134,6 +137,9 @@ if(KEYSEARCHER_BUILD_WORKER)
     endif()
     find_package(CURL REQUIRED)
     find_package(SQLite3 REQUIRED)
+    if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
+        find_package(OpenSSL REQUIRED)
+    endif()
     add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
     target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC
@@ -169,6 +175,41 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_worker_state
         CURL::libcurl
     )
+    if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
+        # The release container supplies static curl and SQLite archives. Curl's
+        # imported target does not consistently propagate static TLS libraries
+        # across supported CMake versions, so keep that dependency explicit.
+        target_link_libraries(keysearcher_worker PRIVATE
+            OpenSSL::SSL
+            OpenSSL::Crypto
+        )
+        target_link_options(keysearcher_worker PRIVATE
+            -static-libgcc
+            -static-libstdc++
+        )
+    endif()
+    if(KEYSEARCHER_BUILD_FPGA)
+        add_library(keysearcher_fpga STATIC
+            src/fpga_backend.cpp
+            src/fpga_protocol.cpp
+        )
+        target_compile_features(keysearcher_fpga PUBLIC cxx_std_17)
+        target_include_directories(keysearcher_fpga
+            PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_fpga PUBLIC keysearcher::reference)
+        target_compile_options(keysearcher_fpga PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_fpga PRIVATE -Werror)
+        endif()
+        target_link_libraries(keysearcher_worker PRIVATE keysearcher_fpga)
+        target_compile_definitions(keysearcher_worker PRIVATE
+            KEYSEARCHER_HAVE_FPGA_BACKEND=1
+        )
+    endif()
     if(KEYSEARCHER_BUILD_CUDA)
         target_link_libraries(keysearcher_worker PRIVATE keysearcher_cuda)
         target_compile_definitions(keysearcher_worker PRIVATE
@@ -317,6 +358,14 @@ if(BUILD_TESTING)
             target_link_options(keysearcher_worker PRIVATE
                 -fsanitize=address,undefined
             )
+            if(TARGET keysearcher_fpga)
+                target_compile_options(keysearcher_fpga PRIVATE
+                    -fsanitize=address,undefined -fno-omit-frame-pointer
+                )
+                target_link_options(keysearcher_fpga PRIVATE
+                    -fsanitize=address,undefined
+                )
+            endif()
         endif()
     endif()
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
@@ -379,6 +428,58 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_executor_config
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
+    endif()
+
+    if(TARGET keysearcher_fpga)
+        add_executable(keysearcher_fpga_protocol_tests
+            tests/fpga_protocol_tests.cpp
+        )
+        add_executable(keysearcher_fpga_backend_tests
+            tests/fpga_backend_tests.cpp
+        )
+        target_compile_features(keysearcher_fpga_protocol_tests PRIVATE cxx_std_17)
+        target_compile_features(keysearcher_fpga_backend_tests PRIVATE cxx_std_17)
+        target_include_directories(keysearcher_fpga_protocol_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_include_directories(keysearcher_fpga_backend_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_fpga_protocol_tests PRIVATE
+            keysearcher_fpga
+        )
+        target_link_libraries(keysearcher_fpga_backend_tests PRIVATE
+            keysearcher_fpga
+            Threads::Threads
+        )
+        target_compile_options(keysearcher_fpga_protocol_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        target_compile_options(keysearcher_fpga_backend_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_fpga_protocol_tests PRIVATE -Werror)
+            target_compile_options(keysearcher_fpga_backend_tests PRIVATE -Werror)
+        endif()
+        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+            target_compile_options(keysearcher_fpga_protocol_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_fpga_protocol_tests PRIVATE
+                -fsanitize=address,undefined
+            )
+            target_compile_options(keysearcher_fpga_backend_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_fpga_backend_tests PRIVATE
+                -fsanitize=address,undefined
+            )
+        endif()
+        add_test(NAME keysearcher_fpga_protocol
+            COMMAND keysearcher_fpga_protocol_tests)
+        add_test(NAME keysearcher_fpga_backend
+            COMMAND keysearcher_fpga_backend_tests)
     endif()
 
     if(TARGET keysearcher_cuda)

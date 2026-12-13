@@ -21,9 +21,17 @@ inline constexpr unsigned kMaximumCpuThreads = 256U;
 enum class BackendKind {
     cpu,
     cuda,
+    fpga,
 };
 
 std::string_view backend_kind_name(BackendKind kind);
+
+struct ConfiguredFpga {
+    // Operator-controlled stable name used in the executor state filename.
+    std::string name;
+    std::string transport;
+    std::string endpoint;
+};
 
 struct ExecutorSpec {
     // Stable local name used in state filenames and operator diagnostics.
@@ -34,6 +42,8 @@ struct ExecutorSpec {
     bool cpu_idle_priority;
     // Provider-local ordinal selected only after matching a stable device ID.
     std::optional<unsigned> device_index;
+    // Present only for explicitly configured FPGA executor instances.
+    std::optional<ConfiguredFpga> fpga;
 };
 
 struct DiscoveredGpu {
@@ -46,11 +56,14 @@ struct DiscoveredGpu {
 struct ExecutorSelection {
     bool enable_cpu = true;
     bool enable_gpus = true;
+    bool enable_fpgas = true;
     bool require_gpu = false;
     std::vector<std::string> gpu_ids;
+    std::vector<ConfiguredFpga> fpgas;
 };
 
 std::vector<BackendKind> parse_backend_selection(std::string_view value);
+ConfiguredFpga parse_fpga_configuration(std::string_view value);
 
 std::vector<ExecutorSpec> resolve_executor_specs(
     const ExecutorSelection& selection,

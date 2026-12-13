@@ -9,6 +9,9 @@
  * bounded response buffers with strict status and response-field checks.
  */
 #include <keysearcher/search_backend.hpp>
+#ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
+#include <keysearcher/fpga_backend.hpp>
+#endif
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
 #include <keysearcher/cuda_backend.hpp>
 #endif
@@ -800,7 +803,7 @@ Options parse_options(int argc, char** argv)
         const std::string argument = argv[index];
         if ((argument == "--server" || argument == "--state" ||
              argument == "--state-dir" || argument == "--gpus" ||
-             argument == "--gpu" ||
+             argument == "--gpu" || argument == "--fpga" ||
              argument == "--backend" || argument == "--cpu-threads" ||
              argument == "--cpu-priority") &&
             index + 1 < argc) {
@@ -833,6 +836,9 @@ Options parse_options(int argc, char** argv)
                 options.executor_selection.enable_gpus = true;
                 options.executor_selection.require_gpu = true;
                 options.gpu_option_mode = GpuOptionMode::enabled;
+            } else if (argument == "--fpga") {
+                options.executor_selection.fpgas.push_back(
+                    keysearcher::parse_fpga_configuration(value));
             } else if (argument == "--cpu-threads") {
                 options.cpu_threads = parse_cpu_thread_count(value);
                 options.cpu_options_set = true;
@@ -873,9 +879,10 @@ Options parse_options(int argc, char** argv)
         throw std::invalid_argument(
             "usage: keysearcher_worker --server URL "
             "(--state FILE | --state-dir DIRECTORY) "
-            "[--backend cpu|cuda|cpu,cuda] [--cpu-threads N] "
+            "[--backend cpu|cuda|fpga|LIST] [--cpu-threads N] "
             "[--cpu-priority normal|idle] [--gpus auto | --no-gpus] "
-            "[--gpu DEVICE-ID] [--require-gpu] [--list-devices] "
+            "[--gpu DEVICE-ID] [--require-gpu] "
+            "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
             "[--register-only]");
     }
     if (options.backend_option_set &&
@@ -890,9 +897,21 @@ Options parse_options(int argc, char** argv)
         const bool has_cuda =
             std::find(options.backends.begin(), options.backends.end(),
                       keysearcher::BackendKind::cuda) != options.backends.end();
+        const bool has_fpga =
+            std::find(options.backends.begin(), options.backends.end(),
+                      keysearcher::BackendKind::fpga) != options.backends.end();
         options.executor_selection.enable_cpu = has_cpu;
         options.executor_selection.enable_gpus = has_cuda;
+        options.executor_selection.enable_fpgas = has_fpga;
         options.executor_selection.require_gpu = has_cuda;
+        if (has_fpga && options.executor_selection.fpgas.empty()) {
+            throw std::invalid_argument(
+                "--backend fpga requires at least one --fpga configuration");
+        }
+        if (!has_fpga && !options.executor_selection.fpgas.empty()) {
+            throw std::invalid_argument(
+                "--fpga was configured but the backend list excludes fpga");
+        }
     } else if (has_state_file &&
                options.gpu_option_mode == GpuOptionMode::unspecified) {
         // Preserve the original single-file default as CPU-only. Automatic
@@ -935,6 +954,15 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
         return keysearcher::make_cpu_backend(executor.cpu_threads);
     }
+#ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
+    if (executor.backend_kind == keysearcher::BackendKind::fpga) {
+        if (!executor.fpga || executor.fpga->transport != "uart") {
+            throw std::runtime_error("FPGA executor has no UART configuration");
+        }
+        return keysearcher::make_fpga_uart_backend(
+            executor.fpga->name, executor.fpga->endpoint);
+    }
+#endif
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
     if (executor.backend_kind == keysearcher::BackendKind::cuda) {
         if (!executor.device_index) {
@@ -943,8 +971,7 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
         return keysearcher::make_cuda_backend(*executor.device_index);
     }
 #endif
-    throw std::runtime_error(
-        "CUDA backend was selected but this worker was built without CUDA support");
+    throw std::runtime_error("selected backend is not present in this worker build");
 }
 
 void apply_cpu_priority(bool idle_priority)
@@ -1047,6 +1074,11 @@ int main(int argc, char** argv)
                 std::cout << device.stable_id << '\t'
                           << keysearcher::backend_kind_name(device.backend_kind)
                           << '\t' << device.display_name << '\n';
+            }
+            for (const keysearcher::ConfiguredFpga& fpga :
+                 options.executor_selection.fpgas) {
+                std::cout << "fpga-" << fpga.name << "\tfpga\t"
+                          << fpga.transport << ':' << fpga.endpoint << '\n';
             }
             return EXIT_SUCCESS;
         }

@@ -2,8 +2,9 @@
 
 Portable worker and reference code for the distributed CMD05 key search. It
 contains the independent canonical transform, a runtime-target AVX2 CPU backend,
-and the Linux worker that registers, benchmarks, leases work, reports candidates
-and completes work through worker API v1.
+the CUDA backend, the version-2 FPGA UART backend, and the Linux worker that
+registers, benchmarks, leases work, reports candidates and completes work
+through worker API v1.
 
 The planned automatic GPU discovery, multiple-FPGA configuration, provider ABI
 and ELF/AppImage distribution model are maintained in the control-plane
@@ -30,7 +31,36 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-### CUDA engine
+### Core Linux release
+
+The canonical `keysearcher-linux-x86_64` release contains CPU, FPGA UART and
+NVIDIA CUDA execution in one ELF. Build it locally with Docker; the host does
+not need a CUDA toolkit, compiler, CMake or development headers:
+
+```sh
+./scripts/build-core-release.sh dist/core
+```
+
+The first build downloads the pinned CUDA development image and therefore uses
+several gigabytes of network traffic and Docker storage. Later builds reuse its
+layers. The build compiles checksum-pinned curl 8.24.0, OpenSSL 3.5.10 LTS and
+SQLite 3.55.0 as static libraries, runs the complete test suite, strips the ELF,
+checks its runtime-library boundary, starts it without loader overrides, and
+emits a SHA-256 checksum, third-party licences and an SPDX software bill of
+materials.
+
+The release targets glibc 2.35 or later and NVIDIA compute capabilities 7.5,
+8.6 and 8.9. CUDA absence or driver incompatibility is a warning rather than a
+startup failure. TLS certificate validation uses the host CA bundle at
+`/etc/ssl/certs/ca-certificates.crt`.
+
+Pull requests build and verify the same release recipe. A push or merge to
+`master` additionally uploads `keysearcher-core-linux-x86_64` as a GitHub Actions
+artifact. The core job's `DT_NEEDED` allow-list deliberately permits only the
+Linux/glibc boundary; it fails if curl, SQLite, OpenSSL, the CUDA runtime or the
+C++ support libraries accidentally become dynamic runtime dependencies.
+
+### CUDA engine from source
 
 The optimized CUDA fibre engine and worker backend are an off-by-default build.
 Configure the target architecture explicitly for release hardware; for example,
@@ -87,14 +117,17 @@ valid only with the CPU backend; their defaults are one thread and normal
 priority.
 
 To run CPU and every discovered CUDA device concurrently as executors belonging
-to the same node, use an owner-only state directory:
+to the same node, use an owner-only state directory. One or more FPGAs can be
+added explicitly to the same invocation:
 
 ```sh
 mkdir -m 700 "$HOME/.local/state/keysearcher/node"
 ./build-cuda/keysearcher_worker \
   --server https://search.example.org \
   --state-dir "$HOME/.local/state/keysearcher/node" \
-  --cpu-threads 4 --cpu-priority idle
+  --cpu-threads 4 --cpu-priority idle \
+  --fpga fpga-a=uart:/dev/serial/by-id/usb-example-a \
+  --fpga fpga-b=uart:/dev/serial/by-id/usb-example-b
 ```
 
 The directory contains one fixed-format `node.identity` file and an independent
@@ -107,6 +140,16 @@ empty selection fatal. `--list-devices` prints stable IDs without registering a
 node and does not require server or state arguments. The legacy `--backend`
 option remains available for compatibility and treats selecting CUDA as an
 explicit requirement.
+
+FPGAs are never probed or inferred from generic serial devices. Each repeated
+`--fpga NAME=uart:/absolute/path` option creates an independently recoverable
+executor named by the operator; stable `/dev/serial/by-id` paths are strongly
+preferred over `/dev/ttyUSBN`. The client requires protocol version 2 and checks
+the image geometry, feature flags, CRC and sequence echo before accepting work.
+The FPGA returns a matching fibre bitmap rather than an exact key, so the client
+independently enumerates and verifies each reported fibre in software before it
+submits candidates. A failed board does not stop CPU, GPU or other FPGA
+executors.
 
 The legacy `--state FILE` form remains CPU-only by default. On a single-GPU host,
 `--backend cuda` retains the old one-GPU state-file mode. Multiple executors
