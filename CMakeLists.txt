@@ -57,14 +57,16 @@ if(WIN32)
         src/windows_security.cpp
     )
     target_link_libraries(keysearcher_platform PUBLIC bcrypt advapi32)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(keysearcher_platform STATIC src/platform_posix.cpp)
 endif()
-target_compile_features(keysearcher_platform PUBLIC cxx_std_17)
-target_include_directories(keysearcher_platform PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-)
-keysearcher_enable_warnings(keysearcher_platform)
+if(TARGET keysearcher_platform)
+    target_compile_features(keysearcher_platform PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_platform PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    keysearcher_enable_warnings(keysearcher_platform)
+endif()
 
 add_library(keysearcher_reference STATIC
     src/cmd05.cpp
@@ -107,9 +109,11 @@ target_include_directories(keysearcher_cpu PUBLIC
 )
 target_link_libraries(keysearcher_cpu PUBLIC
     keysearcher::reference
-    keysearcher_platform
     Threads::Threads
 )
+if(TARGET keysearcher_platform)
+    target_link_libraries(keysearcher_cpu PUBLIC keysearcher_platform)
+endif()
 
 add_library(keysearcher_gpu_provider_adapter STATIC
     src/gpu_provider_adapter.cpp
@@ -154,7 +158,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     keysearcher_enable_warnings(keysearcher_gpu_provider_loader)
 endif()
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+        CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_library(keysearcher_cpu_bitslice_avx2 OBJECT
         src/cpu_cmd05_bitslice.cpp
     )
@@ -619,7 +624,8 @@ if(BUILD_TESTING)
         )
     endif()
 
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+            CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_executable(keysearcher_cpu_tests tests/cpu_search_tests.cpp)
         target_link_libraries(keysearcher_cpu_tests PRIVATE keysearcher::cpu)
         target_include_directories(keysearcher_cpu_tests PRIVATE

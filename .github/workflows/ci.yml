@@ -26,6 +26,19 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install --yes
           libcurl4-openssl-dev libsqlite3-dev
+      - name: Configure portable reference CPU
+        if: runner.os == 'Linux'
+        run: >-
+          cmake -S . -B build-portable
+          -DCMAKE_SYSTEM_NAME=Generic
+          -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          -DKEYSEARCHER_BUILD_WORKER=OFF
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DBUILD_TESTING=OFF
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+      - name: Build portable reference CPU
+        if: runner.os == 'Linux'
+        run: cmake --build build-portable --target keysearcher_cpu
       - name: Install pinned Windows worker dependencies
         if: runner.os == 'Windows'
         run: vcpkg install --triplet x64-windows-static
