@@ -14,9 +14,8 @@
 #include <stdexcept>
 
 namespace keysearcher {
-namespace {
 
-keysearcher_gpu_provider_v1 cuda_provider()
+keysearcher_gpu_provider_v1 builtin_cuda_provider()
 {
     keysearcher_gpu_provider_v1 provider{};
     std::array<char, 512U> error{};
@@ -30,14 +29,12 @@ keysearcher_gpu_provider_v1 cuda_provider()
     return provider;
 }
 
-}  // namespace
-
 CudaDiscoveryResult discover_cuda_devices()
 {
     CudaDiscoveryResult result;
     try {
         const ProviderDiscoveryResult provider_result =
-            discover_provider_devices(cuda_provider());
+            discover_provider_devices(builtin_cuda_provider());
         result.warnings = provider_result.warnings;
         result.devices.reserve(provider_result.devices.size());
         for (const ProviderDeviceInfo& device : provider_result.devices) {
@@ -57,7 +54,7 @@ CudaDiscoveryResult discover_cuda_devices()
 
 std::unique_ptr<SearchBackend> make_cuda_backend(unsigned device_index)
 {
-    return make_provider_backend(cuda_provider(), device_index);
+    return make_provider_backend(builtin_cuda_provider(), device_index);
 }
 
 }  // namespace keysearcher

@@ -8,6 +8,7 @@
 #ifndef KEYSEARCHER_CUDA_BACKEND_HPP
 #define KEYSEARCHER_CUDA_BACKEND_HPP
 
+#include <keysearcher/gpu_provider.h>
 #include <keysearcher/search_backend.hpp>
 
 #include <memory>
@@ -31,6 +32,10 @@ struct CudaDiscoveryResult {
 
 CudaDiscoveryResult discover_cuda_devices();
 std::unique_ptr<SearchBackend> make_cuda_backend(unsigned device_index = 0U);
+
+/* Return the statically linked CUDA provider table for registration in the
+ * common GPU provider registry. The function pointers have process lifetime. */
+keysearcher_gpu_provider_v1 builtin_cuda_provider();
 
 }  // namespace keysearcher
 

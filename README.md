@@ -6,9 +6,8 @@ backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux and
 Windows CPU worker that registers, benchmarks, leases work, reports candidates
 and completes work through worker API v1.
 
-The planned automatic GPU discovery, multiple-FPGA configuration, provider ABI
-and ELF/AppImage distribution model are maintained in the control-plane
-repository's [worker execution specification](https://github.com/philpem/keysearcher-dash/blob/master/docs/worker-execution.md).
+The worker execution and ELF/AppImage distribution model are maintained in the
+control-plane repository's [worker execution specification](https://github.com/philpem/keysearcher-dash/blob/master/docs/worker-execution.md).
 
 The recovered nonlinear function is derived from `hacktv/src/eurocypher.c` at
 commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-later.
@@ -86,9 +85,13 @@ The standalone diagnostic accepts campaign targets at runtime:
 The versioned C GPU-provider contract is declared in
 `include/keysearcher/gpu_provider.h`. Its conformance test covers ABI
 negotiation, enumeration, handle ownership, benchmarking, search callbacks and
-bounded caller-owned results. CUDA is statically linked in this revision but is
-accessed through the same ABI query and generic host adapter that dynamically
-loaded HIP and SYCL providers will use.
+bounded caller-owned results. CUDA is statically linked but is registered
+through the same provider registry as optional shared libraries. On Linux the
+registry checks only adjacent `keysearcher-providers/libkeysearcher_gpu_hip.so`
+and `keysearcher-providers/libkeysearcher_gpu_sycl.so` files. Missing files are
+silent; rejected providers produce a warning without preventing CPU, FPGA or
+another GPU provider from starting. HIP and SYCL kernels are not included in
+this revision.
 
 The review-ready design and qualification gates for the Intel implementation
 are documented in
@@ -96,10 +99,11 @@ are documented in
 not implemented or hardware-qualified in this revision.
 
 Use the same build's durable network worker with a state directory. It discovers
-each usable CUDA device, identifies it by the CUDA UUID rather than enumeration
-order, and gives it an independent executor database. CUDA searches report every
-candidate and continue through the complete work unit; they do not stop after
-the first key.
+each usable registered GPU, retains the provider's stable identity rather than
+an enumeration ordinal, and gives it an independent executor database. CUDA
+UUIDs and existing `--gpu cuda-UUID` selections remain unchanged. GPU searches
+report every candidate and continue through the complete work unit; they do not
+stop after the first key.
 
 ## Run a worker
 
@@ -136,9 +140,9 @@ total throughput. Explicit CPU selection and CPU-specific options make the CPU
 required, so a below-threshold result is a clear startup error rather than a
 silent omission.
 
-To run CPU and every discovered CUDA device concurrently as executors belonging
-to the same node, use an owner-only state directory. One or more FPGAs can be
-added explicitly to the same invocation:
+To run CPU and every discovered GPU concurrently as executors belonging to the
+same node, use an owner-only state directory. One or more FPGAs can be added
+explicitly to the same invocation:
 
 ```sh
 mkdir -m 700 "$HOME/.local/state/keysearcher/node"
@@ -153,12 +157,13 @@ mkdir -m 700 "$HOME/.local/state/keysearcher/node"
 The directory contains one fixed-format `node.identity` file and an independent
 SQLite database for each executor. This lets executors run concurrently and
 recover assignments independently without registering separate node UUIDs.
-GPU discovery is permissive: a missing driver or a host with no CUDA device does
-not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
-`--gpu cuda-UUID` options to select named devices, or `--require-gpu` to make an
-empty selection fatal. `--list-devices` prints stable IDs without registering a
-node and does not require server or state arguments. The legacy `--backend`
-option remains available for compatibility and treats selecting CUDA as an
+GPU discovery is permissive: a missing runtime or a host with no supported GPU
+does not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
+`--gpu STABLE-ID` options to select named devices (including stable IDs issued
+by HIP and SYCL providers), or `--require-gpu` to make an empty selection fatal.
+`--list-devices` prints provider kinds and stable IDs without registering a node
+and does not require server or state arguments. The legacy `--backend cuda`
+option remains available and selects only the built-in CUDA provider as an
 explicit requirement.
 
 Every selected executor runs two immutable one-candidate self-test vectors

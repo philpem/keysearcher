@@ -57,7 +57,7 @@ int main()
     const std::vector<keysearcher::BackendKind> selected =
         keysearcher::parse_backend_selection("cpu,cuda");
     if (selected.size() != 2U || selected[0] != keysearcher::BackendKind::cpu ||
-        selected[1] != keysearcher::BackendKind::cuda) {
+        selected[1] != keysearcher::BackendKind::gpu) {
         std::cerr << "backend selection did not preserve requested order\n";
         return EXIT_FAILURE;
     }
@@ -70,7 +70,7 @@ int main()
         executors[0].cpu_threads != 6U || !executors[0].cpu_idle_priority ||
         executors[0].minimum_rate != keysearcher::kDefaultMinimumCpuRate ||
         executors[0].required ||
-        executors[0].device_index || executors[0].fpga) {
+        executors[0].gpu_device || executors[0].fpga) {
         std::cerr << "executor selection did not produce stable instance specs\n";
         return EXIT_FAILURE;
     }
@@ -91,8 +91,9 @@ int main()
         return EXIT_FAILURE;
     }
     const std::vector<keysearcher::DiscoveredGpu> gpus{
-        {keysearcher::BackendKind::cuda, 0U, "cuda-aaaa", "GPU A"},
-        {keysearcher::BackendKind::cuda, 2U, "cuda-bbbb", "GPU B"},
+        {{"cuda", 0U}, "cuda-aaaa", "GPU A"},
+        {{"cuda", 2U}, "cuda-bbbb", "GPU B"},
+        {{"hip", 7U}, "hip-cccc", "GPU C"},
     };
     keysearcher::ExecutorSelection gpu_selection;
     gpu_selection.gpu_ids.push_back("cuda-bbbb");
@@ -100,8 +101,22 @@ int main()
         keysearcher::resolve_executor_specs(gpu_selection, gpus, 4U, false);
     if (selected_gpu.size() != 2U ||
         selected_gpu[1].instance_name != "gpu-cuda-bbbb" ||
-        selected_gpu[1].device_index != 2U) {
+        !selected_gpu[1].gpu_device ||
+        selected_gpu[1].gpu_device->provider_name != "cuda" ||
+        selected_gpu[1].gpu_device->provider_device_index != 2U) {
         std::cerr << "stable GPU selection did not preserve its provider index\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection cuda_only;
+    cuda_only.enable_cpu = false;
+    cuda_only.gpu_provider_names.push_back("cuda");
+    const std::vector<keysearcher::ExecutorSpec> selected_cuda =
+        keysearcher::resolve_executor_specs(cuda_only, gpus, 1U, false);
+    if (selected_cuda.size() != 2U || !selected_cuda[0].gpu_device ||
+        selected_cuda[0].gpu_device->provider_name != "cuda" ||
+        !selected_cuda[1].gpu_device ||
+        selected_cuda[1].gpu_device->provider_name != "cuda") {
+        std::cerr << "provider filter did not preserve legacy CUDA selection\n";
         return EXIT_FAILURE;
     }
     keysearcher::ExecutorSelection missing_gpu;
