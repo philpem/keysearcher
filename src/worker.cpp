@@ -10,6 +10,7 @@
  */
 #include <keysearcher/search_backend.hpp>
 
+#include "executor_config.hpp"
 #include "node_state.hpp"
 #include "worker_state.hpp"
 
@@ -758,45 +759,21 @@ struct Options {
     std::string server;
     std::filesystem::path state_path;
     std::filesystem::path state_directory;
-    std::vector<std::string> backends{"cpu"};
+    std::vector<keysearcher::BackendKind> backends{
+        keysearcher::BackendKind::cpu};
     unsigned cpu_threads = 1U;
     bool cpu_idle_priority = false;
     bool cpu_options_set = false;
     bool register_only = false;
 };
 
-std::vector<std::string> parse_backend_list(std::string_view value)
-{
-    std::vector<std::string> backends;
-    std::size_t first = 0;
-    while (first <= value.size()) {
-        const std::size_t comma = value.find(',', first);
-        const std::size_t end = comma == std::string_view::npos ? value.size() : comma;
-        const std::string backend(value.substr(first, end - first));
-        if (backend != "cpu" && backend != "cuda") {
-            throw std::invalid_argument("backend list accepts cpu and cuda");
-        }
-        if (std::find(backends.begin(), backends.end(), backend) != backends.end()) {
-            throw std::invalid_argument("backend list contains a duplicate: " +
-                                        backend);
-        }
-        backends.push_back(backend);
-        if (comma == std::string_view::npos) {
-            break;
-        }
-        first = comma + 1U;
-    }
-    return backends;
-}
-
 unsigned parse_cpu_thread_count(std::string_view value)
 {
-    constexpr unsigned kMaximumCpuThreads = 256U;
     unsigned count = 0;
     const std::from_chars_result parsed =
         std::from_chars(value.data(), value.data() + value.size(), count);
     if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-        count == 0U || count > kMaximumCpuThreads) {
+        count == 0U || count > keysearcher::kMaximumCpuThreads) {
         throw std::invalid_argument(
             "--cpu-threads must be an integer between 1 and 256");
     }
@@ -821,7 +798,7 @@ Options parse_options(int argc, char** argv)
             } else if (argument == "--state-dir") {
                 options.state_directory = value;
             } else if (argument == "--backend") {
-                options.backends = parse_backend_list(value);
+                options.backends = keysearcher::parse_backend_selection(value);
             } else if (argument == "--cpu-threads") {
                 options.cpu_threads = parse_cpu_thread_count(value);
                 options.cpu_options_set = true;
@@ -852,9 +829,9 @@ Options parse_options(int argc, char** argv)
         throw std::invalid_argument(
             "multiple backends require --state-dir instead of --state");
     }
-    const bool has_cpu =
-        std::find(options.backends.begin(), options.backends.end(), "cpu") !=
-        options.backends.end();
+    const bool has_cpu = std::find(options.backends.begin(), options.backends.end(),
+                                   keysearcher::BackendKind::cpu) !=
+                         options.backends.end();
     if (!has_cpu && options.cpu_options_set) {
         throw std::invalid_argument(
             "--cpu-threads and --cpu-priority require the CPU backend");
@@ -863,13 +840,13 @@ Options parse_options(int argc, char** argv)
 }
 
 std::unique_ptr<keysearcher::SearchBackend> make_backend(
-    std::string_view backend_kind, unsigned cpu_threads)
+    const keysearcher::ExecutorSpec& executor)
 {
-    if (backend_kind == "cpu") {
-        return keysearcher::make_cpu_backend(cpu_threads);
+    if (executor.backend_kind == keysearcher::BackendKind::cpu) {
+        return keysearcher::make_cpu_backend(executor.cpu_threads);
     }
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
-    if (backend_kind == "cuda") {
+    if (executor.backend_kind == keysearcher::BackendKind::cuda) {
         return keysearcher::make_cuda_backend();
     }
 #endif
@@ -938,27 +915,26 @@ keysearcher::NodeIdentity load_or_create_shared_node(
 struct ExecutorRun {
     std::string server;
     std::filesystem::path state_path;
-    std::string backend;
+    keysearcher::ExecutorSpec executor;
     std::optional<keysearcher::NodeIdentity> shared_node;
-    unsigned cpu_threads;
-    bool cpu_idle_priority;
     bool register_only;
 };
 
 void run_executor(const ExecutorRun& run)
 {
-    if (run.backend == "cpu") {
-        apply_cpu_priority(run.cpu_idle_priority);
+    if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
+        apply_cpu_priority(run.executor.cpu_idle_priority);
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
-        make_backend(run.backend, run.cpu_threads);
+        make_backend(run.executor);
     keysearcher::WorkerState state(run.state_path);
     const keysearcher::WorkerIdentity identity =
         load_or_create_identity(state, backend->kind(), run.shared_node);
     Worker worker(run.server, identity, state, *backend);
     worker.register_worker();
-    std::cout << "Node " << identity.node_id << ", " << backend->kind()
-              << " executor " << identity.executor_id << " registered.\n";
+    std::cout << "Node " << identity.node_id << ", "
+              << run.executor.instance_name << " executor "
+              << identity.executor_id << " registered.\n";
     if (!run.register_only) {
         worker.run_once();
     }
@@ -971,15 +947,16 @@ int main(int argc, char** argv)
     try {
         const Options options = parse_options(argc, argv);
         const CurlRuntime curl_runtime;
+        const std::vector<keysearcher::ExecutorSpec> executor_specs =
+            keysearcher::resolve_executor_specs(
+                options.backends, options.cpu_threads, options.cpu_idle_priority);
 
         if (!options.state_path.empty()) {
             run_executor(ExecutorRun{
                 options.server,
                 options.state_path,
-                options.backends.front(),
+                executor_specs.front(),
                 std::nullopt,
-                options.cpu_threads,
-                options.cpu_idle_priority,
                 options.register_only,
             });
             return EXIT_SUCCESS;
@@ -989,15 +966,14 @@ int main(int argc, char** argv)
         const keysearcher::NodeIdentity node = load_or_create_shared_node(
             options.state_directory / "node.identity");
         std::vector<std::future<void>> executors;
-        executors.reserve(options.backends.size());
-        for (const std::string& backend : options.backends) {
+        executors.reserve(executor_specs.size());
+        for (const keysearcher::ExecutorSpec& executor : executor_specs) {
             const ExecutorRun run{
                 options.server,
-                options.state_directory / ("executor-" + backend + ".db"),
-                backend,
+                options.state_directory /
+                    ("executor-" + executor.instance_name + ".db"),
+                executor,
                 node,
-                options.cpu_threads,
-                options.cpu_idle_priority,
                 options.register_only,
             };
             executors.push_back(
@@ -1010,7 +986,8 @@ int main(int argc, char** argv)
                 executors[index].get();
             } catch (const std::exception& error) {
                 failed = true;
-                std::cerr << "keysearcher_worker (" << options.backends[index]
+                std::cerr << "keysearcher_worker ("
+                          << executor_specs[index].instance_name
                           << "): " << error.what() << '\n';
             }
         }

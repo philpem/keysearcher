@@ -107,6 +107,14 @@ if(KEYSEARCHER_BUILD_WORKER)
     endif()
     find_package(CURL REQUIRED)
     find_package(SQLite3 REQUIRED)
+    add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
+    target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_worker_config PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(keysearcher_worker_config PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
     add_library(keysearcher_worker_state STATIC
         src/node_state.cpp
         src/worker_state.cpp
@@ -130,6 +138,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::cpu
+        keysearcher_worker_config
         keysearcher_worker_state
         CURL::libcurl
     )
@@ -143,6 +152,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
     )
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_worker_config PRIVATE -Werror)
         target_compile_options(keysearcher_worker_state PRIVATE -Werror)
         target_compile_options(keysearcher_worker PRIVATE -Werror)
     endif()
@@ -219,6 +229,12 @@ if(BUILD_TESTING)
             -fsanitize=address,undefined
         )
         if(TARGET keysearcher_worker)
+            target_compile_options(keysearcher_worker_config PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_worker_config PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_worker_state PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
@@ -254,6 +270,15 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_worker_state)
+        add_executable(keysearcher_executor_config_tests
+            tests/executor_config_tests.cpp
+        )
+        target_link_libraries(keysearcher_executor_config_tests PRIVATE
+            keysearcher_worker_config
+        )
+        target_compile_options(keysearcher_executor_config_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
         add_executable(keysearcher_worker_state_tests tests/worker_state_tests.cpp)
         target_link_libraries(keysearcher_worker_state_tests PRIVATE
             keysearcher_worker_state
@@ -262,9 +287,16 @@ if(BUILD_TESTING)
             -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
         )
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_executor_config_tests PRIVATE -Werror)
             target_compile_options(keysearcher_worker_state_tests PRIVATE -Werror)
         endif()
         if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+            target_compile_options(keysearcher_executor_config_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_executor_config_tests PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_worker_state_tests PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
@@ -272,6 +304,8 @@ if(BUILD_TESTING)
                 -fsanitize=address,undefined
             )
         endif()
+        add_test(NAME keysearcher_executor_config
+            COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
     endif()
 
