@@ -55,14 +55,18 @@ int main()
 
     const std::string first =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.3", "00112233445566778899aabbccddeeff", 128U);
+            "1.2.3", "Intel Arc Pro A40", 128U);
     const std::string repeated =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.3", "00112233445566778899aabbccddeeff", 128U);
-    const std::string changed =
+            "1.2.3", "Intel Arc Pro A40", 128U);
+    const std::string changed_driver =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.4", "00112233445566778899aabbccddeeff", 128U);
-    if (first != repeated || first == changed || first.size() >= 64U ||
+            "1.2.4", "Intel Arc Pro A40", 128U);
+    const std::string changed_device_class =
+        keysearcher::sycl_provider::configuration_fingerprint(
+            "1.2.3", "Intel Arc A770", 128U);
+    if (first != repeated || first == changed_driver ||
+        first == changed_device_class || first.size() >= 64U ||
         first.rfind("sycl1-", 0U) != 0U) {
         std::cerr << "SYCL configuration fingerprint contract failed\n";
         return 1;

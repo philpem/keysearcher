@@ -46,7 +46,6 @@ constexpr std::size_t kWorkRecordsPerBatch = 1024U;
 struct NativeDevice {
     sycl::device device;
     std::array<std::uint8_t, kUuidSize> uuid;
-    std::string uuid_text;
     std::string stable_id;
     std::string display_name;
     std::string driver_version;
@@ -127,7 +126,6 @@ DiscoverySnapshot build_discovery_snapshot()
                 snapshot.devices.push_back(NativeDevice{
                     device,
                     uuid,
-                    uuid_string,
                     "sycl-" + uuid_string,
                     device.get_info<sycl::info::device::name>(),
                     device.get_info<sycl::info::device::driver_version>(),
@@ -350,7 +348,7 @@ public:
           round_rotations_(queue_, CMD05_ROUND_COUNT),
           round_modes_(queue_, CMD05_ROUND_COUNT),
           fingerprint_(sycl_provider::configuration_fingerprint(
-              device_.driver_version, device_.uuid_text, kWorkGroupSize))
+              device_.driver_version, device_.display_name, kWorkGroupSize))
     {
         const std::size_t maximum_work_group =
             device_.device.get_info<sycl::info::device::max_work_group_size>();

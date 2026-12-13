@@ -192,15 +192,17 @@ provider_version: sycl-bitslice-v1
 The configuration fingerprint is a bounded, deterministic string containing:
 
 ```text
-sycl-bitslice-v1;ze=<driver-version>;dev=<uuid>;wg=<work-group-size>
+sycl-bitslice-v1;ze=<driver-version>;class=<device-name>;wg=<work-group-size>
 ```
 
-It includes only settings that can affect kernel correctness. It excludes the
-enumeration ordinal, benchmark result, display name, and transient memory size.
-If the ABI's current 64-byte fingerprint field cannot hold the exact driver
-version and UUID, encode the fixed fields in a versioned SHA-256 digest rather
-than truncating them. Changing kernel arithmetic or launch geometry requires a
-new algorithm version or fingerprint and therefore fresh server diagnostics.
+It includes only non-unique settings that can affect kernel correctness. It
+excludes the physical device UUID, PCI address, enumeration ordinal, benchmark
+result and transient memory size. The local UUID remains available only for
+stable device selection. The server-visible values are encoded in a versioned
+SHA-256 digest because the ABI's current 64-byte fingerprint field cannot hold
+the raw class data. Hashing a UUID would not anonymize it and is prohibited.
+Changing kernel arithmetic or launch geometry requires a new algorithm version
+or fingerprint and therefore fresh server diagnostics.
 
 ## Offline self-test and pre-registration gate
 
