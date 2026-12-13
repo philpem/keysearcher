@@ -3,9 +3,10 @@
  *
  * Load optional Linux GPU providers from a trusted installation directory.
  * The loader validates path and file permissions before dlopen(), negotiates
- * the versioned C ABI immediately, and attaches dlclose() ownership to the
- * returned provider instance. A missing provider is an expected configuration;
- * every other failure is retained as an operator-visible diagnostic.
+ * the versioned C ABI immediately, and attaches the inspected descriptor plus
+ * dlclose() ownership to the returned provider instance. A missing provider is
+ * an expected configuration; every other failure is retained as an
+ * operator-visible diagnostic.
  */
 #include "gpu_provider_loader.hpp"
 
@@ -56,6 +57,40 @@ public:
 
 private:
     int descriptor_;
+};
+
+class LoadedLibrary {
+public:
+    LoadedLibrary(void* handle, FileDescriptor file)
+        : handle_(handle), file_(std::move(file))
+    {
+    }
+
+    ~LoadedLibrary()
+    {
+        if (handle_ != nullptr) {
+            (void)dlclose(handle_);
+        }
+    }
+
+    LoadedLibrary(const LoadedLibrary&) = delete;
+    LoadedLibrary& operator=(const LoadedLibrary&) = delete;
+
+private:
+    void* handle_;
+    /* Keep the inspected descriptor open for the complete dlopen lifetime.
+     * Otherwise its /proc/self/fd/N pathname can be reused for a second
+     * provider and the dynamic loader may return the first cached object. */
+    FileDescriptor file_;
+};
+
+struct ClosePendingLibrary {
+    void operator()(void* handle) const noexcept
+    {
+        if (handle != nullptr) {
+            (void)dlclose(handle);
+        }
+    }
 };
 
 std::string dynamic_loader_error(std::string_view operation)
@@ -165,7 +200,7 @@ ProviderLibraryLoadResult load_gpu_provider_library(
         return rejected(path, "provider path must be absolute");
     }
     try {
-        const FileDescriptor file = open_verified_library_file(path);
+        FileDescriptor file = open_verified_library_file(path);
 
         /* Load the descriptor that was inspected rather than reopening path.
          * This prevents a concurrent rename from replacing the file between
@@ -180,11 +215,11 @@ ProviderLibraryLoadResult load_gpu_provider_library(
         if (raw_library == nullptr) {
             return rejected(path, dynamic_loader_error("load shared library"));
         }
-        std::shared_ptr<void> library(raw_library, [](void* handle) {
-            if (handle != nullptr) {
-                (void)dlclose(handle);
-            }
-        });
+        std::unique_ptr<void, ClosePendingLibrary> pending_library(raw_library);
+        const std::shared_ptr<LoadedLibrary> owner =
+            std::make_shared<LoadedLibrary>(raw_library, std::move(file));
+        static_cast<void>(pending_library.release());
+        std::shared_ptr<void> library(owner, raw_library);
 
         const ProviderQuery query = provider_query_symbol(library.get());
         keysearcher_gpu_provider_v1 table{};

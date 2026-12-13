@@ -18,6 +18,7 @@
 #endif
 
 #include "executor_config.hpp"
+#include "gpu_provider_registry.hpp"
 #include "http_retry.hpp"
 #include "http_tls.hpp"
 #include "node_state.hpp"
@@ -969,7 +970,7 @@ Options parse_options(int argc, char** argv)
                       keysearcher::BackendKind::cpu) != options.backends.end();
         const bool has_cuda =
             std::find(options.backends.begin(), options.backends.end(),
-                      keysearcher::BackendKind::cuda) != options.backends.end();
+                      keysearcher::BackendKind::gpu) != options.backends.end();
         const bool has_fpga =
             std::find(options.backends.begin(), options.backends.end(),
                       keysearcher::BackendKind::fpga) != options.backends.end();
@@ -978,6 +979,9 @@ Options parse_options(int argc, char** argv)
         options.executor_selection.enable_gpus = has_cuda;
         options.executor_selection.enable_fpgas = has_fpga;
         options.executor_selection.require_gpu = has_cuda;
+        if (has_cuda) {
+            options.executor_selection.gpu_provider_names.push_back("cuda");
+        }
         if (has_fpga && options.executor_selection.fpgas.empty()) {
             throw std::invalid_argument(
                 "--backend fpga requires at least one --fpga configuration");
@@ -1004,30 +1008,28 @@ Options parse_options(int argc, char** argv)
     return options;
 }
 
-std::vector<keysearcher::DiscoveredGpu> discover_gpus()
+keysearcher::GpuProviderRegistry discover_gpu_providers()
 {
-    std::vector<keysearcher::DiscoveredGpu> devices;
+    std::vector<keysearcher::BuiltinGpuProvider> builtin_providers;
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
-    const keysearcher::CudaDiscoveryResult cuda =
-        keysearcher::discover_cuda_devices();
-    for (const std::string& warning : cuda.warnings) {
-        std::cerr << "keysearcher_worker: " << warning << '\n';
-    }
-    devices.reserve(cuda.devices.size());
-    for (const keysearcher::CudaDeviceInfo& device : cuda.devices) {
-        devices.push_back(keysearcher::DiscoveredGpu{
-            keysearcher::BackendKind::cuda,
-            device.device_index,
-            device.stable_id,
-            device.display_name,
-        });
-    }
+    builtin_providers.push_back(keysearcher::BuiltinGpuProvider{
+        "cuda",
+        keysearcher::GpuProviderInstance{
+            keysearcher::builtin_cuda_provider(), {}},
+    });
 #endif
-    return devices;
+#ifdef KEYSEARCHER_HAVE_DYNAMIC_GPU_PROVIDERS
+    return keysearcher::GpuProviderRegistry::discover_installed_allowlisted(
+        std::move(builtin_providers));
+#else
+    return keysearcher::GpuProviderRegistry::from_builtin(
+        std::move(builtin_providers));
+#endif
 }
 
 std::unique_ptr<keysearcher::SearchBackend> make_backend(
-    const keysearcher::ExecutorSpec& executor)
+    const keysearcher::ExecutorSpec& executor,
+    const keysearcher::GpuProviderRegistry& gpu_providers)
 {
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
         return keysearcher::make_cpu_backend(executor.cpu_threads);
@@ -1041,14 +1043,12 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
             executor.fpga->name, executor.fpga->endpoint);
     }
 #endif
-#ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
-    if (executor.backend_kind == keysearcher::BackendKind::cuda) {
-        if (!executor.device_index) {
-            throw std::runtime_error("CUDA executor has no selected device");
+    if (executor.backend_kind == keysearcher::BackendKind::gpu) {
+        if (!executor.gpu_device) {
+            throw std::runtime_error("GPU executor has no selected device");
         }
-        return keysearcher::make_cuda_backend(*executor.device_index);
+        return gpu_providers.make_backend(*executor.gpu_device);
     }
-#endif
     throw std::runtime_error("selected backend is not present in this worker build");
 }
 
@@ -1072,12 +1072,11 @@ ExecutorPresentation describe_executor(
             executor.instance_name,
             executor.fpga->transport + ':' + executor.fpga->endpoint};
     }
-    if (!executor.device_index) {
+    if (!executor.gpu_device) {
         throw std::runtime_error("GPU executor has no selected device");
     }
     for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
-        if (device.backend_kind == executor.backend_kind &&
-            device.device_index == *executor.device_index) {
+        if (device.reference == *executor.gpu_device) {
             return ExecutorPresentation{device.stable_id, device.display_name};
         }
     }
@@ -1107,7 +1106,8 @@ std::string self_test_summary(
 
 bool run_offline_self_tests(
     const std::vector<keysearcher::ExecutorSpec>& executors,
-    const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus)
+    const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
+    const keysearcher::GpuProviderRegistry& gpu_providers)
 {
     bool passed = true;
     for (const keysearcher::ExecutorSpec& executor : executors) {
@@ -1119,7 +1119,7 @@ bool run_offline_self_tests(
                 keysearcher::platform::apply_cpu_priority(
                     executor.cpu_idle_priority);
             }
-            backend = make_backend(executor);
+            backend = make_backend(executor, gpu_providers);
             const keysearcher::BackendSelfTestReport report =
                 keysearcher::run_backend_self_test(*backend);
             std::cout << self_test_summary(presentation.stable_id,
@@ -1178,6 +1178,8 @@ struct ExecutorRun {
     std::filesystem::path state_path;
     keysearcher::ExecutorSpec executor;
     ExecutorPresentation presentation;
+    // main() owns this immutable registry until every executor future joins.
+    const keysearcher::GpuProviderRegistry* gpu_providers;
     std::optional<keysearcher::NodeIdentity> shared_node;
     bool register_only;
 };
@@ -1189,7 +1191,7 @@ bool run_executor(const ExecutorRun& run)
             run.executor.cpu_idle_priority);
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
-        make_backend(run.executor);
+        make_backend(run.executor, *run.gpu_providers);
     const keysearcher::BackendSelfTestReport self_test =
         keysearcher::run_backend_self_test(*backend);
     std::cout << self_test_summary(run.presentation.stable_id,
@@ -1237,13 +1239,18 @@ int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
-        const std::vector<keysearcher::DiscoveredGpu> discovered_gpus =
-            discover_gpus();
+        const keysearcher::GpuProviderRegistry gpu_providers =
+            discover_gpu_providers();
+        for (const std::string& warning : gpu_providers.warnings()) {
+            std::cerr << "keysearcher_worker: " << warning << '\n';
+        }
+        const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus =
+            gpu_providers.devices();
         if (options.list_devices) {
             std::cout << "cpu\tcpu\tHost CPU\n";
             for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
                 std::cout << device.stable_id << '\t'
-                          << keysearcher::backend_kind_name(device.backend_kind)
+                          << device.reference.provider_name
                           << '\t' << device.display_name << '\n';
             }
             for (const keysearcher::ConfiguredFpga& fpga :
@@ -1258,7 +1265,8 @@ int main(int argc, char** argv)
                 options.executor_selection, discovered_gpus, options.cpu_threads,
                 options.cpu_idle_priority);
         if (options.self_test_only) {
-            return run_offline_self_tests(executor_specs, discovered_gpus)
+            return run_offline_self_tests(
+                       executor_specs, discovered_gpus, gpu_providers)
                        ? EXIT_SUCCESS
                        : EXIT_FAILURE;
         }
@@ -1274,6 +1282,7 @@ int main(int argc, char** argv)
                 options.state_path,
                 executor_specs.front(),
                 describe_executor(executor_specs.front(), discovered_gpus),
+                &gpu_providers,
                 std::nullopt,
                 options.register_only,
             });
@@ -1293,6 +1302,7 @@ int main(int argc, char** argv)
                     ("executor-" + executor.instance_name + ".db"),
                 executor,
                 describe_executor(executor, discovered_gpus),
+                &gpu_providers,
                 node,
                 options.register_only,
             };

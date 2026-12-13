@@ -9,6 +9,8 @@
 #ifndef KEYSEARCHER_EXECUTOR_CONFIG_HPP
 #define KEYSEARCHER_EXECUTOR_CONFIG_HPP
 
+#include "gpu_device.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,9 +22,11 @@ namespace keysearcher {
 inline constexpr unsigned kMaximumCpuThreads = 256U;
 inline constexpr std::uint64_t kDefaultMinimumCpuRate = 50000U;
 
+/* Local execution mechanism. GPU vendor kinds are provider metadata and must
+ * never be derived from this classification. */
 enum class BackendKind {
     cpu,
-    cuda,
+    gpu,
     fpga,
 };
 
@@ -52,17 +56,10 @@ struct ExecutorSpec {
     // explicitly required CPU turns the same condition into a startup error.
     std::uint64_t minimum_rate;
     bool required;
-    // Provider-local ordinal selected only after matching a stable device ID.
-    std::optional<unsigned> device_index;
+    // Present only for a GPU selected from the provider registry.
+    std::optional<GpuDeviceReference> gpu_device;
     // Present only for explicitly configured FPGA executor instances.
     std::optional<ConfiguredFpga> fpga;
-};
-
-struct DiscoveredGpu {
-    BackendKind backend_kind;
-    unsigned device_index;
-    std::string stable_id;
-    std::string display_name;
 };
 
 struct ExecutorSelection {
@@ -72,6 +69,9 @@ struct ExecutorSelection {
     bool require_cpu = false;
     bool require_gpu = false;
     std::uint64_t minimum_cpu_rate = kDefaultMinimumCpuRate;
+    // Empty selects every registered provider. Legacy --backend cuda sets
+    // this to {"cuda"} without changing provider-derived backend identity.
+    std::vector<std::string> gpu_provider_names;
     std::vector<std::string> gpu_ids;
     std::vector<ConfiguredFpga> fpgas;
 };

@@ -2,9 +2,9 @@
 
 This document records the boundary between the core worker and optional GPU
 runtimes, and the remaining work needed for AMD HIP and Intel providers. The
-current implementation provides the versioned provider ABI, its C++ adapter,
-and a safe Linux shared-library loader. It does not yet load providers from the
-worker or contain an AMD search kernel.
+current implementation provides the versioned provider ABI, its C++ adapter, a
+safe Linux shared-library loader and the worker's provider registry. It does
+not contain AMD or Intel search kernels.
 
 ## Installation and failure isolation
 
@@ -16,9 +16,10 @@ executable.
 Providers are installed beside the worker in `keysearcher-providers/`. The
 worker derives that absolute directory from `/proc/self/exe`; the current
 directory, `LD_LIBRARY_PATH`, `LD_PRELOAD`, and provider-path environment
-variables do not participate in discovery. A future provider registry will try
-an explicit allowlist of package-owned filenames. A missing allowlisted file is
-normal absence. An insecure, malformed, unloadable or ABI-incompatible file is
+variables do not participate in discovery. The registry tries only the
+package-owned `libkeysearcher_gpu_hip.so` and
+`libkeysearcher_gpu_sycl.so` filenames. A missing allowlisted file is normal
+absence. An insecure, malformed, unloadable or ABI-incompatible file is
 isolated to that provider and reported as an operator-visible diagnostic.
 
 The loader rejects symbolic links, non-regular files, files writable by group
@@ -35,19 +36,17 @@ Intel runtime is absent.
 
 ## Registry and worker integration
 
-The next shared infrastructure change should add a provider registry above the
-loader and the existing built-in CUDA provider. Executor configuration should
-represent a GPU structurally as provider name plus provider device index,
-rather than adding one closed-enum branch for every vendor. `SearchBackend`
-continues to expose the server-visible provider kind (`cuda`, `hip` or `sycl`),
-version and configuration fingerprint.
+One registry now owns the built-in CUDA provider and all successfully loaded
+optional providers. Executor configuration represents a GPU structurally as
+provider name plus provider device index rather than adding a vendor branch.
+`SearchBackend` still exposes the provider's server-visible kind (`cuda`, `hip`
+or `sycl`), version and configuration fingerprint.
 
-Automatic discovery should enumerate every available allowlisted provider,
-retain stable provider-specific device identities, and continue after one
-provider fails. Explicit selection remains useful for disabling a device or
-choosing a subset on multi-GPU hosts. Existing CUDA configuration and identity
-must remain compatible while CUDA moves from its built-in registration to the
-same registry model.
+Automatic discovery enumerates every available allowlisted provider, retains
+stable provider-specific device identities and continues after one provider
+fails. Existing `--backend cuda`, `--gpu cuda-UUID`, public stable IDs and state
+filenames remain compatible. A backend retains its provider library after the
+registry is destroyed.
 
 ## Common offline qualification
 
@@ -70,9 +69,9 @@ working local device, never evidence that a remote worker is trustworthy.
 Server-issued diagnostics, the first three duplicated canonical work units,
 ongoing audits, and trusted verification remain authoritative.
 
-The self-test belongs in a follow-up shared registry change, not in each vendor
-provider and not in the low-level loader. `GpuProviderInstance` already carries
-the library lifetime required to create and test a backend after discovery.
+The self-test and registry are shared infrastructure, not duplicated inside
+vendor providers or the low-level loader. `GpuProviderInstance` carries the
+library lifetime required to create and test a backend after discovery.
 
 ## AMD HIP implementation
 

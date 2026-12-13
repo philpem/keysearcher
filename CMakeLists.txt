@@ -175,6 +175,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     keysearcher_enable_warnings(keysearcher_gpu_provider_loader)
 endif()
+
+add_library(keysearcher_gpu_provider_registry STATIC
+    src/gpu_provider_registry.cpp
+)
+target_compile_features(keysearcher_gpu_provider_registry PUBLIC cxx_std_17)
+target_include_directories(keysearcher_gpu_provider_registry PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(keysearcher_gpu_provider_registry PUBLIC
+    keysearcher_gpu_provider_adapter
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(keysearcher_gpu_provider_registry PRIVATE
+        src/gpu_provider_registry_linux.cpp
+    )
+    target_link_libraries(keysearcher_gpu_provider_registry PUBLIC
+        keysearcher_gpu_provider_loader
+    )
+endif()
+keysearcher_enable_warnings(keysearcher_gpu_provider_registry)
 if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_library(keysearcher_cpu_bitslice_avx2 OBJECT
@@ -354,10 +374,16 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher::cpu
         keysearcher_http_retry
         keysearcher_http_tls
+        keysearcher_gpu_provider_registry
         keysearcher_worker_config
         keysearcher_worker_state
         CURL::libcurl
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(keysearcher_worker PRIVATE
+            KEYSEARCHER_HAVE_DYNAMIC_GPU_PROVIDERS=1
+        )
+    endif()
     if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
         # The release container supplies static curl and SQLite archives. Curl's
         # imported target does not consistently propagate static TLS libraries
@@ -494,6 +520,34 @@ if(BUILD_TESTING)
         add_library(keysearcher_not_gpu_provider SHARED
             tests/not_gpu_provider.cpp
         )
+        foreach(registry_provider IN ITEMS cuda hip sycl)
+            set(registry_target
+                keysearcher_mock_registry_${registry_provider}_provider)
+            add_library(${registry_target} SHARED
+                tests/mock_registry_gpu_provider.cpp
+            )
+            target_compile_features(${registry_target} PRIVATE cxx_std_17)
+            target_include_directories(${registry_target} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include
+            )
+            target_compile_definitions(${registry_target} PRIVATE
+                KEYSEARCHER_TEST_PROVIDER_NAME="${registry_provider}"
+            )
+            if(registry_provider STREQUAL "cuda")
+                target_compile_definitions(${registry_target} PRIVATE
+                    KEYSEARCHER_TEST_PROVIDER_STABLE_ID="cuda-aaaa"
+                )
+            elseif(registry_provider STREQUAL "hip")
+                target_compile_definitions(${registry_target} PRIVATE
+                    KEYSEARCHER_TEST_PROVIDER_STABLE_ID="hip-bbbb"
+                )
+            else()
+                target_compile_definitions(${registry_target} PRIVATE
+                    KEYSEARCHER_TEST_PROVIDER_STABLE_ID="sycl-cccc"
+                )
+            endif()
+            keysearcher_enable_warnings(${registry_target})
+        endforeach()
         foreach(provider_test_library IN ITEMS
                 keysearcher_mock_dynamic_gpu_provider
                 keysearcher_not_gpu_provider)
@@ -512,6 +566,9 @@ if(BUILD_TESTING)
         add_executable(keysearcher_gpu_provider_loader_tests
             tests/gpu_provider_loader_tests.cpp
         )
+        add_executable(keysearcher_gpu_provider_registry_tests
+            tests/gpu_provider_registry_tests.cpp
+        )
         target_compile_features(keysearcher_gpu_provider_loader_tests PRIVATE
             cxx_std_17
         )
@@ -521,6 +578,16 @@ if(BUILD_TESTING)
         target_link_libraries(keysearcher_gpu_provider_loader_tests PRIVATE
             keysearcher_gpu_provider_loader
         )
+        target_compile_features(keysearcher_gpu_provider_registry_tests PRIVATE
+            cxx_std_17
+        )
+        target_include_directories(keysearcher_gpu_provider_registry_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_gpu_provider_registry_tests PRIVATE
+            keysearcher_gpu_provider_registry
+            keysearcher::backend_self_test
+        )
         target_compile_options(keysearcher_gpu_provider_loader_tests PRIVATE
             -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
         )
@@ -529,6 +596,7 @@ if(BUILD_TESTING)
                 -Werror
             )
         endif()
+        keysearcher_enable_warnings(keysearcher_gpu_provider_registry_tests)
     endif()
     if(MSVC)
         target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE /W4)
@@ -601,8 +669,13 @@ if(BUILD_TESTING)
         if(TARGET keysearcher_gpu_provider_loader)
             foreach(provider_loader_target IN ITEMS
                     keysearcher_gpu_provider_loader
+                    keysearcher_gpu_provider_registry
                     keysearcher_gpu_provider_loader_tests
+                    keysearcher_gpu_provider_registry_tests
                     keysearcher_mock_dynamic_gpu_provider
+                    keysearcher_mock_registry_cuda_provider
+                    keysearcher_mock_registry_hip_provider
+                    keysearcher_mock_registry_sycl_provider
                     keysearcher_not_gpu_provider)
                 target_compile_options(${provider_loader_target} PRIVATE
                     -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -656,6 +729,13 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_gpu_provider_loader
             COMMAND keysearcher_gpu_provider_loader_tests
                 $<TARGET_FILE:keysearcher_mock_dynamic_gpu_provider>
+                $<TARGET_FILE:keysearcher_not_gpu_provider>
+        )
+        add_test(NAME keysearcher_gpu_provider_registry
+            COMMAND keysearcher_gpu_provider_registry_tests
+                $<TARGET_FILE:keysearcher_mock_registry_cuda_provider>
+                $<TARGET_FILE:keysearcher_mock_registry_hip_provider>
+                $<TARGET_FILE:keysearcher_mock_registry_sycl_provider>
                 $<TARGET_FILE:keysearcher_not_gpu_provider>
         )
     endif()

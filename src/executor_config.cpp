@@ -50,8 +50,8 @@ std::string_view backend_kind_name(BackendKind kind)
     switch (kind) {
     case BackendKind::cpu:
         return "cpu";
-    case BackendKind::cuda:
-        return "cuda";
+    case BackendKind::gpu:
+        return "gpu";
     case BackendKind::fpga:
         return "fpga";
     }
@@ -70,7 +70,9 @@ std::vector<BackendKind> parse_backend_selection(std::string_view value)
         if (name == "cpu") {
             kind = BackendKind::cpu;
         } else if (name == "cuda") {
-            kind = BackendKind::cuda;
+            /* Preserve the legacy spelling while provider metadata remains
+             * authoritative for the server-visible cuda backend kind. */
+            kind = BackendKind::gpu;
         } else if (name == "fpga") {
             kind = BackendKind::fpga;
         } else {
@@ -121,11 +123,20 @@ CpuAdmissionDecision evaluate_cpu_admission(
 
 namespace {
 
-bool selected_gpu(const ExecutorSelection& selection, std::string_view stable_id)
+bool selected_gpu(const ExecutorSelection& selection,
+                  const DiscoveredGpu& device)
 {
-    return selection.gpu_ids.empty() ||
-           std::find(selection.gpu_ids.begin(), selection.gpu_ids.end(), stable_id) !=
-               selection.gpu_ids.end();
+    const bool selected_provider =
+        selection.gpu_provider_names.empty() ||
+        std::find(selection.gpu_provider_names.begin(),
+                  selection.gpu_provider_names.end(),
+                  device.reference.provider_name) !=
+            selection.gpu_provider_names.end();
+    const bool selected_device =
+        selection.gpu_ids.empty() ||
+        std::find(selection.gpu_ids.begin(), selection.gpu_ids.end(),
+                  device.stable_id) != selection.gpu_ids.end();
+    return selected_provider && selected_device;
 }
 
 void validate_stable_id(std::string_view stable_id)
@@ -165,7 +176,7 @@ std::vector<ExecutorSpec> resolve_executor_specs(
     if (selection.enable_gpus) {
         for (const DiscoveredGpu& device : discovered_gpus) {
             validate_stable_id(device.stable_id);
-            if (!selected_gpu(selection, device.stable_id)) {
+            if (!selected_gpu(selection, device)) {
                 continue;
             }
             if (std::find(matched_ids.begin(), matched_ids.end(), device.stable_id) !=
@@ -176,12 +187,12 @@ std::vector<ExecutorSpec> resolve_executor_specs(
             matched_ids.push_back(device.stable_id);
             executors.push_back(ExecutorSpec{
                 "gpu-" + device.stable_id,
-                device.backend_kind,
+                BackendKind::gpu,
                 0U,
                 false,
                 0U,
                 false,
-                device.device_index,
+                device.reference,
                 std::nullopt,
             });
         }
