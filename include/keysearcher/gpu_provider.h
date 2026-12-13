@@ -82,6 +82,11 @@ typedef struct keysearcher_gpu_provider_v1 {
         uint32_t provider_device_index, void** device_handle,
         char* error, size_t error_capacity);
     void (*destroy_device)(void* device_handle);
+    /* Return a server-visible result-compatibility class. It may include
+     * algorithm/build version, runtime compatibility, device architecture and
+     * launch geometry. It must not include or hash a device UUID, PCI address,
+     * serial number, hostname, local stable ID or other unique hardware/host
+     * identifier. Hashing a unique identifier does not anonymize it. */
     keysearcher_gpu_status (*configuration_fingerprint)(
         void* device_handle, char* fingerprint, size_t fingerprint_capacity,
         char* error, size_t error_capacity);

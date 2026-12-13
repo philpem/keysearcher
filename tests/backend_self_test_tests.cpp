@@ -96,6 +96,57 @@ private:
     mutable std::uint64_t call_count_ = 0U;
 };
 
+class RandomChallengeBackend final : public keysearcher::SearchBackend {
+public:
+    explicit RandomChallengeBackend(keysearcher::cmd05::Key expected_key)
+        : expected_key_(expected_key),
+          expected_group_(keysearcher::cmd05::encode_fibre_group(expected_key)),
+          expected_target_(keysearcher::cmd05::transform(expected_key))
+    {
+    }
+
+    std::string_view kind() const noexcept override { return "fake"; }
+    std::string_view backend_version() const noexcept override
+    {
+        return "fake-v1";
+    }
+    std::string_view configuration_fingerprint() const noexcept override
+    {
+        return "fake-fingerprint";
+    }
+    std::uint64_t benchmark() const override { return 1U; }
+
+    keysearcher::SearchResult search(
+        std::uint64_t first_group, std::uint64_t end_group,
+        const keysearcher::cmd05::Output& target,
+        const keysearcher::CandidateCallback& candidate_callback,
+        const keysearcher::ProgressCallback& progress_callback) const override
+    {
+        if (end_group != first_group + 1U || target != expected_target_) {
+            throw std::runtime_error(
+                "randomized test received an invalid vector");
+        }
+        std::uint64_t found = 0U;
+        if (first_group == expected_group_) {
+            candidate_callback(expected_key_);
+            found = 1U;
+        } else if (keysearcher::cmd05::verifies(
+                       keysearcher::cmd05::key_for_ordinal(first_group, 0U),
+                       target)) {
+            throw std::runtime_error(
+                "negative vector was not guaranteed negative");
+        }
+        progress_callback(1U);
+        return keysearcher::SearchResult{
+            keysearcher::cmd05::fibre_size(first_group), found};
+    }
+
+private:
+    keysearcher::cmd05::Key expected_key_;
+    std::uint64_t expected_group_;
+    keysearcher::cmd05::Output expected_target_;
+};
+
 bool expect_failure(Behaviour behaviour, std::string_view expected_message)
 {
     try {
@@ -130,11 +181,31 @@ bool test_success()
     return true;
 }
 
+bool test_randomized_success()
+{
+    const keysearcher::cmd05::Key challenge = {
+        0x12U, 0x34U, 0x56U, 0x78U, 0x9AU, 0xBCU, 0xDEU,
+    };
+    const RandomChallengeBackend backend(challenge);
+    const keysearcher::BackendSelfTestReport report =
+        keysearcher::run_backend_randomized_self_test(backend, challenge);
+    const std::uint64_t expected_count = keysearcher::cmd05::fibre_size(
+        keysearcher::cmd05::encode_fibre_group(challenge));
+    if (report.positive.candidates_tested != expected_count ||
+        report.positive.candidates_found != 1U ||
+        report.negative.candidates_tested != 1U ||
+        report.negative.candidates_found != 0U) {
+        std::cerr << "randomized self-test returned incorrect vector evidence\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
 {
-    if (!test_success() ||
+    if (!test_success() || !test_randomized_success() ||
         !expect_failure(Behaviour::count_mismatch, "canonical count 1") ||
         !expect_failure(Behaviour::found_count_mismatch,
                         "candidates_found=2") ||

@@ -1,10 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Generic backend self-test implementation. Immutable one-candidate fibres
- * keep startup cost negligible while exercising runtime target handling, both
- * match outcomes, callbacks, exact canonical accounting and completed-fibre
- * progress through the production SearchBackend boundary.
+ * Generic backend self-test implementation. Immutable one-candidate vectors
+ * provide a cheap smoke test for every backend. GPU startup also searches the
+ * complete fibre containing an ephemeral random key, which exercises ordinary
+ * fibre enumeration and runtime target handling before real work is accepted.
  */
 #include <keysearcher/backend_self_test.hpp>
 
@@ -22,7 +22,9 @@ struct SelfTestVector {
     std::string_view name;
     std::uint64_t first_group;
     std::uint64_t end_group;
+    cmd05::Output target;
     std::optional<cmd05::Key> expected_candidate;
+    bool allow_additional_candidates;
 };
 
 /* These are the control-plane protocol-v2 diagnostics. Keep the target and
@@ -33,9 +35,24 @@ constexpr cmd05::Output kDiagnosticTarget = {
 };
 constexpr cmd05::Key kZeroKey{};
 constexpr std::array<SelfTestVector, 2> kSelfTestVectors = {{
-    {"positive", 0U, 1U, kZeroKey},
-    {"negative", 1U, 2U, std::nullopt},
+    {"smoke-positive", 0U, 1U, kDiagnosticTarget, kZeroKey, false},
+    {"smoke-negative", 1U, 2U, kDiagnosticTarget, std::nullopt, false},
 }};
+
+std::uint64_t find_negative_group(const cmd05::Output& target)
+{
+    /* Groups [0, 256) contain one key each: all mirrored byte pairs are zero
+     * and the group number selects the centre byte. Check the portable
+     * transform explicitly so the selected negative vector is deterministic
+     * evidence rather than a probabilistic assumption about collisions. */
+    for (std::uint64_t group = 0U; group < cmd05::kMiddleByteCount; ++group) {
+        if (!cmd05::verifies(cmd05::key_for_ordinal(group, 0U), target)) {
+            return group;
+        }
+    }
+    throw std::runtime_error(
+        "backend randomized self-test could not construct a negative vector");
+}
 
 std::string key_hex(const cmd05::Key& key)
 {
@@ -63,18 +80,22 @@ public:
 
     void record_candidate(const cmd05::Key& candidate)
     {
-        if (!cmd05::verifies(candidate, kDiagnosticTarget)) {
+        if (!cmd05::verifies(candidate, vector_.target)) {
             fail(vector_.name, "candidate " + key_hex(candidate) +
                                    " does not produce the diagnostic target");
         }
-        const std::size_t expected_size =
-            vector_.expected_candidate.has_value() ? 1U : 0U;
         ++candidate_count_;
-        if (candidate_count_ > expected_size) {
+        if (vector_.expected_candidate &&
+            candidate == *vector_.expected_candidate) {
+            expected_candidate_seen_ = true;
+        }
+        const std::size_t expected_count =
+            vector_.expected_candidate.has_value() ? 1U : 0U;
+        if (!vector_.allow_additional_candidates &&
+            candidate_count_ > expected_count) {
             fail(vector_.name,
                  "reported an extra candidate " + key_hex(candidate));
         }
-        first_candidate_ = candidate;
     }
 
     void record_progress(std::uint64_t completed)
@@ -93,9 +114,9 @@ public:
         return candidate_count_;
     }
 
-    const std::optional<cmd05::Key>& first_candidate() const noexcept
+    bool expected_candidate_seen() const noexcept
     {
-        return first_candidate_;
+        return expected_candidate_seen_;
     }
 
     std::uint64_t last_progress() const noexcept
@@ -106,7 +127,7 @@ public:
 private:
     const SelfTestVector& vector_;
     const std::uint64_t expected_groups_;
-    std::optional<cmd05::Key> first_candidate_;
+    bool expected_candidate_seen_ = false;
     std::size_t candidate_count_ = 0U;
     std::uint64_t last_progress_ = 0U;
 };
@@ -156,7 +177,7 @@ BackendSelfTestVectorReport run_vector(const SearchBackend& backend,
     SearchResult result{};
     try {
         result = backend.search(vector.first_group, vector.end_group,
-                                kDiagnosticTarget, candidate_callback,
+                                vector.target, candidate_callback,
                                 progress_callback);
     } catch (const std::exception& error) {
         throw std::runtime_error(
@@ -185,20 +206,10 @@ BackendSelfTestVectorReport run_vector(const SearchBackend& backend,
                  std::to_string(expected_groups));
     }
     if (vector.expected_candidate) {
-        if (!observation.first_candidate()) {
+        if (!observation.expected_candidate_seen()) {
             fail(vector.name, "did not report expected candidate " +
                                   key_hex(*vector.expected_candidate));
         }
-        if (*observation.first_candidate() != *vector.expected_candidate) {
-            fail(vector.name,
-                 "reported candidate " +
-                     key_hex(*observation.first_candidate()) +
-                     "; expected " + key_hex(*vector.expected_candidate));
-        }
-    } else if (observation.first_candidate()) {
-        fail(vector.name,
-             "reported unexpected candidate " +
-                 key_hex(*observation.first_candidate()));
     }
 
     return BackendSelfTestVectorReport{
@@ -213,6 +224,23 @@ BackendSelfTestReport run_backend_self_test(const SearchBackend& backend)
         run_vector(backend, kSelfTestVectors[0]),
         run_vector(backend, kSelfTestVectors[1]),
     };
+}
+
+BackendSelfTestReport run_backend_randomized_self_test(
+    const SearchBackend& backend, const cmd05::Key& challenge_key)
+{
+    const cmd05::Output target = cmd05::transform(challenge_key);
+    const std::uint64_t positive_group =
+        cmd05::encode_fibre_group(challenge_key);
+    const std::uint64_t negative_group = find_negative_group(target);
+    const SelfTestVector positive{"random-positive", positive_group,
+                                  positive_group + 1U, target, challenge_key,
+                                  true};
+    const SelfTestVector negative{"random-negative", negative_group,
+                                  negative_group + 1U, target, std::nullopt,
+                                  false};
+    return BackendSelfTestReport{
+        run_vector(backend, positive), run_vector(backend, negative)};
 }
 
 }  // namespace keysearcher
