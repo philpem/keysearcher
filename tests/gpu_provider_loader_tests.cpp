@@ -10,15 +10,43 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
 
 namespace {
+
+bool is_nonzero_byte(std::uint8_t byte)
+{
+    return byte != 0U;
+}
+
+struct CandidateEvidence {
+    unsigned count = 0U;
+
+    void operator()(const keysearcher::cmd05::Key& candidate)
+    {
+        if (std::any_of(candidate.begin(), candidate.end(), is_nonzero_byte)) {
+            throw std::runtime_error("dynamic provider changed candidate bytes");
+        }
+        ++count;
+    }
+};
+
+struct ProgressEvidence {
+    std::uint64_t groups = 0U;
+
+    void operator()(std::uint64_t completed)
+    {
+        groups = completed;
+    }
+};
 
 class TemporaryDirectory {
 public:
@@ -204,22 +232,20 @@ bool test_provider_lifetime(const std::filesystem::path& mock_provider)
             *loaded.provider, discovery.devices.front().device_index);
     loaded.provider.reset();
 
-    unsigned candidates = 0U;
-    std::uint64_t groups = 0U;
+    CandidateEvidence candidate_evidence;
+    ProgressEvidence progress_evidence;
+    keysearcher::cmd05::Key expected_key{};
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(expected_key);
     const keysearcher::SearchResult search = backend->search(
-        10U, 12U, {},
-        [&candidates](const keysearcher::cmd05::Key& candidate) {
-            if (candidate.front() != 0U || candidate.back() != 6U) {
-                throw std::runtime_error("dynamic provider changed candidate bytes");
-            }
-            ++candidates;
-        },
-        [&groups](std::uint64_t completed) { groups = completed; });
+        0U, 2U, target, std::ref(candidate_evidence),
+        std::ref(progress_evidence));
     if (backend->kind() != "dynamic-mock" ||
         backend->backend_version() != "dynamic-mock-v1" ||
         backend->configuration_fingerprint() != "dynamic-mock-v1" ||
-        backend->benchmark() != 987654U || search.candidates_tested != 17U ||
-        search.candidates_found != 1U || candidates != 1U || groups != 2U) {
+        backend->benchmark() != 987654U || search.candidates_tested != 2U ||
+        search.candidates_found != 1U || candidate_evidence.count != 1U ||
+        progress_evidence.groups != 2U) {
         std::cerr << "backend did not retain dynamic provider behavior\n";
         return false;
     }

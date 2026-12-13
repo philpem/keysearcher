@@ -38,12 +38,17 @@ struct CallbackEvidence {
     uint64_t completed_groups;
 };
 
+bool is_nonzero_byte(std::uint8_t byte)
+{
+    return byte != 0U;
+}
+
 struct CandidateCollector {
     unsigned* count;
 
     void operator()(const keysearcher::cmd05::Key& candidate) const
     {
-        if (candidate.front() != 0U || candidate.back() != 6U) {
+        if (std::any_of(candidate.begin(), candidate.end(), is_nonzero_byte)) {
             throw std::runtime_error("adapter changed provider candidate bytes");
         }
         ++*count;
@@ -65,6 +70,18 @@ struct ThrowingCandidateCollector {
         throw std::runtime_error("intentional callback failure");
     }
 };
+
+enum class SearchBehavior {
+    valid,
+    false_candidate,
+    duplicate_candidate,
+    wrong_candidate_count,
+    wrong_match_count,
+    excessive_progress,
+    regressing_progress,
+};
+
+SearchBehavior search_behavior = SearchBehavior::valid;
 
 keysearcher_gpu_status enumerate_device(
     uint32_t ordinal, keysearcher_gpu_device_info_v1* device, char*, size_t)
@@ -136,24 +153,51 @@ keysearcher_gpu_status search(
         result->struct_size != sizeof(*result)) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    const uint8_t candidate[7] = {0U, 1U, 2U, 3U, 4U, 5U, 6U};
+    uint8_t candidate[7]{};
+    if (search_behavior == SearchBehavior::false_candidate) {
+        candidate[0] = 1U;
+    }
     if (callbacks->candidate == nullptr ||
         callbacks->candidate(callbacks->context, candidate) !=
-            KEYSEARCHER_GPU_STATUS_OK ||
-        (callbacks->progress != nullptr &&
-         callbacks->progress(callbacks->context, 2U) !=
-             KEYSEARCHER_GPU_STATUS_OK)) {
+            KEYSEARCHER_GPU_STATUS_OK) {
         return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
     }
-    result->candidates_tested = 512U;
-    result->candidates_found = 1U;
+    if (search_behavior == SearchBehavior::duplicate_candidate &&
+        callbacks->candidate(callbacks->context, candidate) !=
+            KEYSEARCHER_GPU_STATUS_OK) {
+        return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+    }
+    if (callbacks->progress != nullptr) {
+        std::uint64_t progress = request->end_group - request->first_group;
+        if (search_behavior == SearchBehavior::excessive_progress) {
+            ++progress;
+        }
+        if (callbacks->progress(callbacks->context, progress) !=
+            KEYSEARCHER_GPU_STATUS_OK) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+        if (search_behavior == SearchBehavior::regressing_progress &&
+            callbacks->progress(callbacks->context, 0U) !=
+                KEYSEARCHER_GPU_STATUS_OK) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+    }
+    result->candidates_tested = keysearcher::cmd05::candidate_count(
+        request->first_group, request->end_group);
+    if (search_behavior == SearchBehavior::wrong_candidate_count) {
+        ++result->candidates_tested;
+    }
+    result->candidates_found =
+        search_behavior == SearchBehavior::wrong_match_count ||
+                search_behavior == SearchBehavior::duplicate_candidate
+            ? 2U : 1U;
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
 keysearcher_gpu_status candidate_callback(void* context, const uint8_t candidate[7])
 {
     auto& evidence = *static_cast<CallbackEvidence*>(context);
-    if (candidate[0] != 0U || candidate[6] != 6U) {
+    if (candidate[0] != 0U || candidate[6] != 0U) {
         return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
     }
     ++evidence.candidates;
@@ -186,6 +230,9 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
 
 int main()
 {
+    keysearcher::cmd05::Key expected_key{};
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(expected_key);
     char error[128]{};
     keysearcher_gpu_provider_v1 provider{};
     if (keysearcher_gpu_provider_query(
@@ -230,6 +277,7 @@ int main()
     keysearcher_gpu_search_request_v1 request{};
     request.struct_size = sizeof(request);
     request.end_group = 2U;
+    std::copy(target.begin(), target.end(), request.target);
     keysearcher_gpu_callbacks_v1 callbacks{
         sizeof(callbacks), &evidence, candidate_callback, progress_callback};
     keysearcher_gpu_search_result_v1 result{};
@@ -246,7 +294,7 @@ int main()
         fingerprint_status != KEYSEARCHER_GPU_STATUS_OK ||
         std::strcmp(fingerprint, "mock-v1") != 0 ||
         search_status != KEYSEARCHER_GPU_STATUS_OK ||
-        result.candidates_tested != 512U || result.candidates_found != 1U ||
+        result.candidates_tested != 2U || result.candidates_found != 1U ||
         evidence.candidates != 1U || evidence.completed_groups != 2U) {
         std::cerr << "provider operations did not preserve ABI data and callbacks\n";
         return EXIT_FAILURE;
@@ -264,19 +312,19 @@ int main()
     unsigned adapter_candidates = 0U;
     uint64_t adapter_groups = 0U;
     const keysearcher::SearchResult adapter_result = backend->search(
-        0U, 2U, {}, CandidateCollector{&adapter_candidates},
+        0U, 2U, target, CandidateCollector{&adapter_candidates},
         ProgressCollector{&adapter_groups});
     if (backend->kind() != "mock" || backend->backend_version() != "mock/1" ||
         backend->configuration_fingerprint() != "mock-v1" ||
         backend->benchmark() != 123456U ||
-        adapter_result.candidates_tested != 512U || adapter_candidates != 1U ||
+        adapter_result.candidates_tested != 2U || adapter_candidates != 1U ||
         adapter_groups != 2U) {
         std::cerr << "host adapter did not preserve provider operations\n";
         return EXIT_FAILURE;
     }
     bool callback_exception_preserved = false;
     try {
-        (void)backend->search(0U, 2U, {}, ThrowingCandidateCollector{});
+        (void)backend->search(0U, 2U, target, ThrowingCandidateCollector{});
     } catch (const std::runtime_error& error) {
         callback_exception_preserved =
             std::string_view(error.what()) == "intentional callback failure";
@@ -285,6 +333,39 @@ int main()
         std::cerr << "host adapter did not preserve callback exception context\n";
         return EXIT_FAILURE;
     }
+
+    struct RejectionCase {
+        SearchBehavior behavior;
+        std::string_view diagnostic;
+    };
+    const RejectionCase rejection_cases[] = {
+        {SearchBehavior::false_candidate, "reference verifier"},
+        {SearchBehavior::duplicate_candidate, "duplicate candidate"},
+        {SearchBehavior::wrong_candidate_count, "canonical arithmetic"},
+        {SearchBehavior::wrong_match_count, "validated callbacks"},
+        {SearchBehavior::excessive_progress, "outside the search interval"},
+        {SearchBehavior::regressing_progress, "outside the search interval"},
+    };
+    for (const RejectionCase& rejection : rejection_cases) {
+        search_behavior = rejection.behavior;
+        bool rejected = false;
+        try {
+            unsigned candidates = 0U;
+            std::uint64_t groups = 0U;
+            static_cast<void>(backend->search(
+                0U, 2U, target, CandidateCollector{&candidates},
+                ProgressCollector{&groups}));
+        } catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()).find(
+                           rejection.diagnostic) != std::string_view::npos;
+        }
+        if (!rejected) {
+            std::cerr << "host adapter accepted invalid provider evidence: "
+                      << rejection.diagnostic << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+    search_behavior = SearchBehavior::valid;
     std::cout << "keysearcher GPU-provider ABI tests passed\n";
     return EXIT_SUCCESS;
 }

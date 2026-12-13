@@ -95,7 +95,7 @@ keysearcher_gpu_status search(
         result->struct_size < sizeof(*result)) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    const uint8_t candidate[7]{0U, 1U, 2U, 3U, 4U, 5U, 6U};
+    const uint8_t candidate[7]{};
     if (callbacks->candidate(callbacks->context, candidate) !=
         KEYSEARCHER_GPU_STATUS_OK) {
         return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
@@ -106,7 +106,7 @@ keysearcher_gpu_status search(
             KEYSEARCHER_GPU_STATUS_OK) {
         return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
     }
-    result->candidates_tested = 17U;
+    result->candidates_tested = 2U;
     result->candidates_found = 1U;
     return KEYSEARCHER_GPU_STATUS_OK;
 }
