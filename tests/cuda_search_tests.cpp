@@ -45,5 +45,23 @@ int main()
         std::cerr << "CUDA boundary-fibre result disagrees with reference model\n";
         return EXIT_FAILURE;
     }
+
+    /* Diagnostics report matching candidates but deliberately omit progress
+     * reporting. Exercise that API shape because an empty std::function is a
+     * valid optional callback and must not be invoked. */
+    std::vector<keysearcher::cmd05::Key> diagnostic_matches;
+    const keysearcher::SearchResult diagnostic_result = backend->search(
+        0U, 1U, target,
+        [&diagnostic_matches](const keysearcher::cmd05::Key& key) {
+            diagnostic_matches.push_back(key);
+        });
+    if (diagnostic_result.candidates_tested !=
+            keysearcher::cmd05::fibre_size(0U) ||
+        diagnostic_result.candidates_found != diagnostic_matches.size() ||
+        diagnostic_matches.size() != 1U ||
+        diagnostic_matches.front() != expected_key) {
+        std::cerr << "CUDA diagnostic search disagrees with reference model\n";
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }

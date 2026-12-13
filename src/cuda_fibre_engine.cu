@@ -1928,7 +1928,7 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
                        (unsigned long long)found.group, found.candidate);
                 print_key(found.key);
                 printf("\n");
-                if (candidate_callback != NULL) {
+                if (candidate_callback != NULL && *candidate_callback) {
                     keysearcher::cmd05::Key key{};
                     keysearcher::cmd05::Output target{};
                     std::copy(found.key, found.key + key.size(), key.begin());
@@ -1942,7 +1942,7 @@ static int search_fibres(const FibreDomain &domain, uint64_t first_group,
             }
             total_matches += launch_matches;
         }
-        if (progress_callback != NULL)
+        if (progress_callback != NULL && *progress_callback)
             (*progress_callback)(source.completed_groups());
 
         auto now = std::chrono::steady_clock::now();
