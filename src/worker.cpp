@@ -179,7 +179,12 @@ public:
             throw std::runtime_error(std::string("curl initialization failed: ") +
                                      curl_easy_strerror(result));
         }
-        keysearcher::http_tls::validate_backend();
+        try {
+            keysearcher::http_tls::validate_backend();
+        } catch (...) {
+            curl_global_cleanup();
+            throw;
+        }
     }
 
     ~CurlRuntime()

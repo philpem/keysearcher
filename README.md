@@ -3,9 +3,8 @@
 Portable worker and reference code for the distributed CMD05 key search. It
 contains the independent canonical transform, runtime-selected AVX2/SSE2 CPU
 backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux and
-Windows CPU
-worker that registers, benchmarks, leases work, reports candidates and
-completes work through worker API v1.
+Windows CPU worker that registers, benchmarks, leases work, reports candidates
+and completes work through worker API v1.
 
 The planned automatic GPU discovery, multiple-FPGA configuration, provider ABI
 and ELF/AppImage distribution model are maintained in the control-plane
