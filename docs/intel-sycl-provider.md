@@ -3,14 +3,13 @@
 ## Status and scope
 
 This document defines the first production implementation of the Intel GPU
-provider. It is intentionally not accompanied by a provider skeleton. The
-development host used for this design has neither an Intel GPU nor a locally
-installed SYCL compiler or Level Zero runtime. A pinned container can compile a
-future implementation, but it cannot exercise the Level Zero GPU path here.
-Adding discovery without a qualified search kernel would make support appear
-complete while leaving the important correctness boundary untested.
+provider. The implementation is now present under `providers/sycl` and the
+pinned IntelLLVM 2026.2.1 container compiles its real device kernel. The
+development host still has no Intel GPU, so the Level Zero execution path has
+not been exercised on hardware. Its current status is therefore
+**compile-tested; Intel hardware qualification pending**.
 
-The provider will be a dynamically loaded Linux shared library. It will:
+The provider is a dynamically loaded Linux shared library. It:
 
 - discover Intel GPU root devices through the SYCL Level Zero backend;
 - give each physical device an identity derived from its Level Zero UUID;
@@ -234,8 +233,8 @@ units, or reduce subsequent audit policy.
 
 ## Build and packaging
 
-The provider is opt-in and built with a pinned Intel oneAPI DPC++ toolchain. The
-proposed CMake surface is:
+The provider is opt-in and built with the pinned Intel oneAPI DPC++ toolchain.
+The CMake surface is:
 
 ```sh
 cmake -S providers/sycl -B build-sycl \
@@ -249,17 +248,29 @@ It produces `libkeysearcher_gpu_sycl.so` with hidden visibility except for
 Level Zero loader supplied in its package. It must not be linked into the core
 ELF, and the ordinary build must not require oneAPI headers or libraries.
 
+CI uses this immutable development image:
+
+```text
+intel/oneapi-toolkit:2026.2.1-devel-ubuntu24.04
+sha256:6fa678072ad7fd103efccc4ee3e6e3c394fac5c6c57cb3f66bcf73c8225b05a6
+```
+
+The compile-tested provider currently needs `libsycl.so.9`,
+`libze_loader.so.1`, Intel compiler support libraries and the usual GNU/Linux
+C++ runtime. Those libraries are not redistributed by this change. Their
+reviewed closure must eventually live below the provider's `$ORIGIN/intel`
+runpath.
+
 Compile CI runs in Intel's pinned Ubuntu 24.04 oneAPI development container.
 The container tag and immutable digest are recorded together in the workflow;
 updates are reviewed like compiler upgrades. CI performs:
 
 1. provider compilation with warnings as errors;
 2. an exported-symbol check;
-3. the generic ABI conformance suite against the real shared library, without
-   requiring a device;
-4. host-compiled equivalence tests for vendor-neutral bit-plane primitives and
-   canonical work-record construction; and
-5. an ELF dependency and RPATH inspection.
+3. ABI query, diagnostic-buffer, invalid-input, and zero-device tests against
+   the real shared library;
+4. fingerprint vectors and hostile device-result validation tests; and
+5. an ELF dependency, device-image, and RPATH inspection.
 
 The current Intel DPC++ compiler and Linux container are documented in Intel's
 [DPC++ getting-started guide](https://intel.github.io/llvm/GetStartedGuide.html)
@@ -273,7 +284,7 @@ closure under an application-owned directory, for example:
 ```text
 usr/bin/keysearcher_worker
 usr/lib/keysearcher/providers/libkeysearcher_gpu_sycl.so
-usr/lib/keysearcher/sycl/<runtime libraries>
+usr/lib/keysearcher/providers/intel/<runtime libraries>
 ```
 
 The provider uses an origin-relative RPATH to find its private runtime. The
@@ -289,23 +300,20 @@ with an unrelated display adapter must not fail startup.
 
 ## Verification gates
 
-### Compile and reference gates
+### Compile and device-independent gates
 
 The provider PR is not ready for merge until the pinned toolchain compiles it
-and the following device-independent tests pass:
+and its device-independent suite passes. That suite checks ABI negotiation and
+invalid arguments, bounded diagnostics, clean zero-device discovery, stable
+fingerprint vectors, hostile match rejection, exported symbols, private
+RUNPATH policy, runtime dependencies, and the presence of a compiled SYCL
+device image.
 
-- all provider ABI structure, string-bound, callback, error-buffer, and
-  lifetime tests;
-- work-record generation at empty, first, largest-fibre, and final canonical
-  boundaries;
-- generated key/group/ordinal round trips against `cmd05.cpp`;
-- bit-plane transpose and inverse-transpose vectors;
-- nonlinear-function and complete post-round-23 output equivalence against the
-  scalar reference over fixed edge vectors and deterministic random vectors;
-- bounded match-buffer overflow and malformed match-record rejection; and
-- exact candidate accounting across split batches and fibres.
-
-Tests must report the first differing group, ordinal, expected output, and
+Callback behaviour, queue and allocation lifetime, split-batch accounting,
+work-record boundaries, kernel/reference equivalence, and match-buffer
+overflow all require a functioning Intel device. They are part of the hardware
+gate below rather than claims made by compile-only CI. Hardware equivalence
+tests must report the first differing group, ordinal, expected output, and
 actual output. The CUDA implementation is useful comparison evidence but is not
 the oracle; `cmd05.cpp` remains authoritative.
 

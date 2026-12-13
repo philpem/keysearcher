@@ -1,0 +1,53 @@
+name: Intel SYCL provider
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/sycl-provider.yml'
+      - 'providers/sycl/**'
+      - 'src/gpu/**'
+      - 'src/cmd05.cpp'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+  pull_request:
+    paths:
+      - '.github/workflows/sycl-provider.yml'
+      - 'providers/sycl/**'
+      - 'src/gpu/**'
+      - 'src/cmd05.cpp'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    name: Compile-tested; Intel hardware qualification pending
+    runs-on: ubuntu-24.04
+    container:
+      image: >-
+        intel/oneapi-toolkit:2026.2.1-devel-ubuntu24.04@sha256:6fa678072ad7fd103efccc4ee3e6e3c394fac5c6c57cb3f66bcf73c8225b05a6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure provider
+        shell: bash
+        run: >-
+          cmake -S providers/sycl -B build-sycl
+          -DCMAKE_CXX_COMPILER=icpx
+          -DKEYSEARCHER_SOURCE_DIR="$GITHUB_WORKSPACE"
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+      - name: Build provider and tests
+        shell: bash
+        run: cmake --build build-sycl --parallel
+      - name: Run device-independent tests
+        shell: bash
+        run: ctest --test-dir build-sycl --output-on-failure

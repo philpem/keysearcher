@@ -3,8 +3,10 @@
 This document records the boundary between the core worker and optional GPU
 runtimes, and the remaining work needed for AMD HIP and Intel providers. The
 current implementation provides the versioned provider ABI, its C++ adapter, a
-safe Linux shared-library loader and the worker's provider registry. It does
-not contain AMD or Intel search kernels.
+safe Linux shared-library loader, the worker's provider registry and an Intel
+SYCL provider. The Intel provider is compile-tested; Intel hardware
+qualification and runtime redistribution approval remain outstanding. AMD HIP
+is not included yet.
 
 ## Installation and failure isolation
 
@@ -125,3 +127,19 @@ recorded:
 On-target AMD verification has not been performed in the current development
 environment. It requires access to an AMD GPU after the portable engine and HIP
 provider are implemented.
+
+## Intel SYCL implementation status
+
+`providers/sycl` builds `libkeysearcher_gpu_sycl.so` independently of the core
+client. It consumes the shared canonical scheduler and bitsliced core, exposes
+only the provider ABI query symbol, discovers Intel Level Zero root devices by
+UUID and validates every device-reported match with the portable reference.
+Its origin-relative `$ORIGIN/intel` runpath is reserved for an eventual
+reviewed runtime package.
+
+The pinned IntelLLVM 2026.2.1 container compiles the real device kernel and
+runs the fingerprint, hostile result-record, dynamic ABI-loader and ELF-policy
+tests without an Intel GPU. That evidence is compilation and host integration
+testing only. The Intel Arc Pro hardware gate in
+[`intel-sycl-provider.md`](intel-sycl-provider.md) must pass before the provider
+is described as supported or included in a multimode release.
