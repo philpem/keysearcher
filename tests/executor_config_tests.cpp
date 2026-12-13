@@ -24,11 +24,13 @@ bool rejects_selection(std::string_view value)
     return false;
 }
 
-bool rejects_specs(const std::vector<keysearcher::BackendKind>& selected,
-                   unsigned cpu_threads)
+bool rejects_gpu_selection(const keysearcher::ExecutorSelection& selection,
+                           const std::vector<keysearcher::DiscoveredGpu>& devices,
+                           unsigned cpu_threads = 1U)
 {
     try {
-        (void)keysearcher::resolve_executor_specs(selected, cpu_threads, false);
+        (void)keysearcher::resolve_executor_specs(
+            selection, devices, cpu_threads, false);
     } catch (const std::invalid_argument&) {
         return true;
     }
@@ -41,14 +43,19 @@ int main()
 {
     const std::vector<keysearcher::BackendKind> selected =
         keysearcher::parse_backend_selection("cpu,cuda");
+    if (selected.size() != 2U || selected[0] != keysearcher::BackendKind::cpu ||
+        selected[1] != keysearcher::BackendKind::cuda) {
+        std::cerr << "backend selection did not preserve requested order\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection cpu_selection;
+    cpu_selection.enable_gpus = false;
     const std::vector<keysearcher::ExecutorSpec> executors =
-        keysearcher::resolve_executor_specs(selected, 6U, true);
-    if (executors.size() != 2U || executors[0].instance_name != "cpu" ||
+        keysearcher::resolve_executor_specs(cpu_selection, {}, 6U, true);
+    if (executors.size() != 1U || executors[0].instance_name != "cpu" ||
         executors[0].backend_kind != keysearcher::BackendKind::cpu ||
         executors[0].cpu_threads != 6U || !executors[0].cpu_idle_priority ||
-        executors[1].instance_name != "cuda" ||
-        executors[1].backend_kind != keysearcher::BackendKind::cuda ||
-        executors[1].cpu_threads != 0U || executors[1].cpu_idle_priority) {
+        executors[0].device_index) {
         std::cerr << "executor selection did not produce stable instance specs\n";
         return EXIT_FAILURE;
     }
@@ -57,12 +64,36 @@ int main()
         std::cerr << "executor selection accepted an invalid backend list\n";
         return EXIT_FAILURE;
     }
-    if (!rejects_specs({}, 1U) ||
-        !rejects_specs(
-            {keysearcher::BackendKind::cpu, keysearcher::BackendKind::cpu}, 1U) ||
-        !rejects_specs({keysearcher::BackendKind::cpu}, 0U) ||
-        !rejects_specs({keysearcher::BackendKind::cpu}, 257U)) {
-        std::cerr << "executor resolution accepted an invalid instance set\n";
+    const std::vector<keysearcher::DiscoveredGpu> gpus{
+        {keysearcher::BackendKind::cuda, 0U, "cuda-aaaa", "GPU A"},
+        {keysearcher::BackendKind::cuda, 2U, "cuda-bbbb", "GPU B"},
+    };
+    keysearcher::ExecutorSelection gpu_selection;
+    gpu_selection.gpu_ids.push_back("cuda-bbbb");
+    const std::vector<keysearcher::ExecutorSpec> selected_gpu =
+        keysearcher::resolve_executor_specs(gpu_selection, gpus, 4U, false);
+    if (selected_gpu.size() != 2U ||
+        selected_gpu[1].instance_name != "gpu-cuda-bbbb" ||
+        selected_gpu[1].device_index != 2U) {
+        std::cerr << "stable GPU selection did not preserve its provider index\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection missing_gpu;
+    missing_gpu.gpu_ids.push_back("cuda-missing");
+    keysearcher::ExecutorSelection required_gpu;
+    required_gpu.enable_cpu = false;
+    required_gpu.require_gpu = true;
+    const std::vector<keysearcher::DiscoveredGpu> duplicate_gpus{
+        gpus[0], gpus[0]};
+    keysearcher::ExecutorSelection duplicate_selection;
+    duplicate_selection.gpu_ids = {"cuda-aaaa", "cuda-aaaa"};
+    if (!rejects_gpu_selection(missing_gpu, gpus) ||
+        !rejects_gpu_selection(required_gpu, {}) ||
+        !rejects_gpu_selection(keysearcher::ExecutorSelection{}, duplicate_gpus) ||
+        !rejects_gpu_selection(duplicate_selection, gpus) ||
+        !rejects_gpu_selection(cpu_selection, {}, 0U) ||
+        !rejects_gpu_selection(cpu_selection, {}, 257U)) {
+        std::cerr << "GPU selection accepted missing or duplicate devices\n";
         return EXIT_FAILURE;
     }
     std::cout << "keysearcher executor-configuration tests passed\n";

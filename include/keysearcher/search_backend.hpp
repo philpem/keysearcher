@@ -47,7 +47,6 @@ public:
 };
 
 std::unique_ptr<SearchBackend> make_cpu_backend(unsigned thread_count = 1U);
-std::unique_ptr<SearchBackend> make_cuda_backend();
 
 }  // namespace keysearcher
 

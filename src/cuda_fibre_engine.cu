@@ -59,7 +59,7 @@
 #include <vector>
 #include <cuda_runtime.h>
 
-#include <keysearcher/search_backend.hpp>
+#include <keysearcher/cuda_backend.hpp>
 
 #define POLY_A      0x100D4E63u
 #define POLY_B      0x04C11DB7u
@@ -2410,12 +2410,16 @@ namespace {
 
 class CudaBackend final : public SearchBackend {
 public:
-    CudaBackend() : domain_(build_fibre_domain(full_byte_positions()))
+    explicit CudaBackend(unsigned device_index)
+        : device_index_(device_index), domain_(build_fibre_domain(full_byte_positions()))
     {
-        int device = 0;
-        die(cudaGetDevice(&device), "identify selected CUDA device");
-        configuration_fingerprint_ =
-            "cuda-word-bitsliced-v1.device-" + std::to_string(device);
+        die(cudaSetDevice(static_cast<int>(device_index_)), "select CUDA device");
+        cudaDeviceProp properties{};
+        die(cudaGetDeviceProperties(&properties, static_cast<int>(device_index_)),
+            "inspect selected CUDA device");
+        configuration_fingerprint_ = "cuda-word-bitsliced-v1." +
+                                     std::to_string(properties.major) + "." +
+                                     std::to_string(properties.minor);
     }
 
     std::string_view kind() const noexcept override
@@ -2477,15 +2481,70 @@ public:
     }
 
 private:
+    unsigned device_index_;
     FibreDomain domain_;
     std::string configuration_fingerprint_;
 };
 
 }  // namespace
 
-std::unique_ptr<SearchBackend> make_cuda_backend()
+namespace {
+
+std::string cuda_uuid(const cudaUUID_t& uuid)
 {
-    return std::make_unique<CudaBackend>();
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(32U);
+    for (const char byte : uuid.bytes) {
+        const unsigned value = static_cast<unsigned>(
+            static_cast<unsigned char>(byte));
+        text.push_back(hex[value >> 4U]);
+        text.push_back(hex[value & 0x0FU]);
+    }
+    return text;
+}
+
+}  // namespace
+
+CudaDiscoveryResult discover_cuda_devices()
+{
+    CudaDiscoveryResult result;
+    int count = 0;
+    const cudaError_t count_status = cudaGetDeviceCount(&count);
+    if (count_status == cudaErrorNoDevice) {
+        return result;
+    }
+    if (count_status != cudaSuccess) {
+        result.warnings.push_back(
+            std::string("CUDA discovery unavailable: ") +
+            cudaGetErrorString(count_status));
+        (void)cudaGetLastError();
+        return result;
+    }
+    for (int index = 0; index < count; ++index) {
+        cudaDeviceProp properties{};
+        const cudaError_t status = cudaGetDeviceProperties(&properties, index);
+        if (status != cudaSuccess) {
+            result.warnings.push_back(
+                "CUDA device " + std::to_string(index) +
+                " could not be inspected: " + cudaGetErrorString(status));
+            (void)cudaGetLastError();
+            continue;
+        }
+        result.devices.push_back(CudaDeviceInfo{
+            static_cast<unsigned>(index),
+            "cuda-" + cuda_uuid(properties.uuid),
+            properties.name,
+            properties.major,
+            properties.minor,
+        });
+    }
+    return result;
+}
+
+std::unique_ptr<SearchBackend> make_cuda_backend(unsigned device_index)
+{
+    return std::make_unique<CudaBackend>(device_index);
 }
 
 }  // namespace keysearcher

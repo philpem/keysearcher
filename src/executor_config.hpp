@@ -9,6 +9,7 @@
 #ifndef KEYSEARCHER_EXECUTOR_CONFIG_HPP
 #define KEYSEARCHER_EXECUTOR_CONFIG_HPP
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,12 +32,29 @@ struct ExecutorSpec {
     // CPU-only settings are zero/false for non-CPU executor instances.
     unsigned cpu_threads;
     bool cpu_idle_priority;
+    // Provider-local ordinal selected only after matching a stable device ID.
+    std::optional<unsigned> device_index;
+};
+
+struct DiscoveredGpu {
+    BackendKind backend_kind;
+    unsigned device_index;
+    std::string stable_id;
+    std::string display_name;
+};
+
+struct ExecutorSelection {
+    bool enable_cpu = true;
+    bool enable_gpus = true;
+    bool require_gpu = false;
+    std::vector<std::string> gpu_ids;
 };
 
 std::vector<BackendKind> parse_backend_selection(std::string_view value);
 
 std::vector<ExecutorSpec> resolve_executor_specs(
-    const std::vector<BackendKind>& selected_backends, unsigned cpu_threads,
+    const ExecutorSelection& selection,
+    const std::vector<DiscoveredGpu>& discovered_gpus, unsigned cpu_threads,
     bool cpu_idle_priority);
 
 }  // namespace keysearcher

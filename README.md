@@ -51,9 +51,11 @@ The standalone diagnostic accepts campaign targets at runtime:
   --fibre-search 5090331686 1 --target d79f844a0369d048
 ```
 
-Use the same build's durable network worker with `--backend cuda` and a state
-file dedicated to that GPU executor. CUDA searches report every candidate and
-continue through the complete work unit; they do not stop after the first key.
+Use the same build's durable network worker with a state directory. It discovers
+each usable CUDA device, identifies it by the CUDA UUID rather than enumeration
+order, and gives it an independent executor database. CUDA searches report every
+candidate and continue through the complete work unit; they do not stop after
+the first key.
 
 ## Run a worker
 
@@ -77,21 +79,31 @@ so the worker yields CPU time to normal-priority applications. Both options are
 valid only with the CPU backend; their defaults are one thread and normal
 priority.
 
-To run CPU and CUDA concurrently as executors belonging to the same node, use an
-owner-only state directory and a comma-separated backend list:
+To run CPU and every discovered CUDA device concurrently as executors belonging
+to the same node, use an owner-only state directory:
 
 ```sh
 mkdir -m 700 "$HOME/.local/state/keysearcher/node"
 ./build-cuda/keysearcher_worker \
   --server https://search.example.org \
   --state-dir "$HOME/.local/state/keysearcher/node" \
-  --backend cpu,cuda --cpu-threads 4 --cpu-priority idle
+  --cpu-threads 4 --cpu-priority idle
 ```
 
 The directory contains one fixed-format `node.identity` file and an independent
 SQLite database for each executor. This lets executors run concurrently and
 recover assignments independently without registering separate node UUIDs.
-The legacy `--state FILE` form remains available for one executor.
+GPU discovery is permissive: a missing driver or a host with no CUDA device does
+not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
+`--gpu cuda-UUID` options to select named devices, or `--require-gpu` to make an
+empty selection fatal. `--list-devices` prints stable IDs without registering a
+node and does not require server or state arguments. The legacy `--backend`
+option remains available for compatibility and treats selecting CUDA as an
+explicit requirement.
+
+The legacy `--state FILE` form remains CPU-only by default. On a single-GPU host,
+`--backend cuda` retains the old one-GPU state-file mode. Multiple executors
+require `--state-dir` so each can recover its own assignment.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
 executor as trusted before it begins work. Each invocation performs one benchmark

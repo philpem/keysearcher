@@ -8,6 +8,7 @@
 #include "executor_config.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 namespace keysearcher {
@@ -52,34 +53,91 @@ std::vector<BackendKind> parse_backend_selection(std::string_view value)
     return selected;
 }
 
+namespace {
+
+bool selected_gpu(const ExecutorSelection& selection, std::string_view stable_id)
+{
+    return selection.gpu_ids.empty() ||
+           std::find(selection.gpu_ids.begin(), selection.gpu_ids.end(), stable_id) !=
+               selection.gpu_ids.end();
+}
+
+void validate_stable_id(std::string_view stable_id)
+{
+    if (stable_id.empty()) {
+        throw std::invalid_argument("discovered GPU has an empty stable ID");
+    }
+    for (const char value : stable_id) {
+        const unsigned char character = static_cast<unsigned char>(value);
+        if (std::islower(character) == 0 && std::isdigit(character) == 0 &&
+            character != '-') {
+            throw std::invalid_argument(
+                "discovered GPU stable ID is not filename-safe: " +
+                std::string(stable_id));
+        }
+    }
+}
+
+}  // namespace
+
 std::vector<ExecutorSpec> resolve_executor_specs(
-    const std::vector<BackendKind>& selected_backends, unsigned cpu_threads,
+    const ExecutorSelection& selection,
+    const std::vector<DiscoveredGpu>& discovered_gpus, unsigned cpu_threads,
     bool cpu_idle_priority)
 {
-    if (selected_backends.empty()) {
-        throw std::invalid_argument("at least one executor backend is required");
-    }
     if (cpu_threads == 0U || cpu_threads > kMaximumCpuThreads) {
         throw std::invalid_argument(
             "CPU executor thread count must be between 1 and 256");
     }
-    std::vector<ExecutorSpec> executors;
-    executors.reserve(selected_backends.size());
-    for (const BackendKind kind : selected_backends) {
-        const std::string name(backend_kind_name(kind));
-        for (const ExecutorSpec& existing : executors) {
-            if (existing.instance_name == name) {
+    for (std::size_t index = 0; index < selection.gpu_ids.size(); ++index) {
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            if (selection.gpu_ids[previous] == selection.gpu_ids[index]) {
                 throw std::invalid_argument(
-                    "executor instance name is duplicated: " + name);
+                    "GPU selection contains a duplicate: " +
+                    selection.gpu_ids[index]);
             }
         }
-        const bool is_cpu = kind == BackendKind::cpu;
+    }
+    std::vector<ExecutorSpec> executors;
+    if (selection.enable_cpu) {
         executors.push_back(ExecutorSpec{
-            name,
-            kind,
-            is_cpu ? cpu_threads : 0U,
-            is_cpu && cpu_idle_priority,
-        });
+            "cpu", BackendKind::cpu, cpu_threads, cpu_idle_priority, std::nullopt});
+    }
+
+    std::vector<std::string> matched_ids;
+    if (selection.enable_gpus) {
+        for (const DiscoveredGpu& device : discovered_gpus) {
+            validate_stable_id(device.stable_id);
+            if (!selected_gpu(selection, device.stable_id)) {
+                continue;
+            }
+            if (std::find(matched_ids.begin(), matched_ids.end(), device.stable_id) !=
+                matched_ids.end()) {
+                throw std::invalid_argument("duplicate discovered GPU stable ID: " +
+                                            device.stable_id);
+            }
+            matched_ids.push_back(device.stable_id);
+            executors.push_back(ExecutorSpec{
+                "gpu-" + device.stable_id,
+                device.backend_kind,
+                0U,
+                false,
+                device.device_index,
+            });
+        }
+    }
+    for (const std::string& requested_id : selection.gpu_ids) {
+        if (std::find(matched_ids.begin(), matched_ids.end(), requested_id) ==
+            matched_ids.end()) {
+            throw std::invalid_argument("selected GPU was not discovered: " +
+                                        requested_id);
+        }
+    }
+    if (selection.require_gpu && matched_ids.empty()) {
+        throw std::invalid_argument("no selected GPU is available");
+    }
+    if (executors.empty()) {
+        throw std::invalid_argument("executor selection produced no usable devices");
     }
     return executors;
 }

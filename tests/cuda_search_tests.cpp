@@ -5,9 +5,7 @@
  * runtime, while CUDA-capable CI and release hardware compare boundary-group
  * enumeration and candidate reporting against the shared reference model.
  */
-#include <keysearcher/search_backend.hpp>
-
-#include <cuda_runtime.h>
+#include <keysearcher/cuda_backend.hpp>
 
 #include <cstdlib>
 #include <iostream>
@@ -16,14 +14,21 @@
 
 int main()
 {
-    int device_count = 0;
-    if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count == 0) {
+    const keysearcher::CudaDiscoveryResult discovery =
+        keysearcher::discover_cuda_devices();
+    if (discovery.devices.empty()) {
         std::cout << "CUDA search test skipped: no usable CUDA device\n";
         return 77;
     }
+    const keysearcher::CudaDeviceInfo& device = discovery.devices.front();
+    if (device.stable_id.rfind("cuda-", 0U) != 0U ||
+        device.stable_id.size() != 37U || device.display_name.empty()) {
+        std::cerr << "CUDA discovery did not provide stable device identity\n";
+        return EXIT_FAILURE;
+    }
 
     const std::unique_ptr<keysearcher::SearchBackend> backend =
-        keysearcher::make_cuda_backend();
+        keysearcher::make_cuda_backend(device.device_index);
     if (backend->kind() != "cuda") {
         std::cerr << "CUDA backend exposes the wrong protocol kind\n";
         return EXIT_FAILURE;

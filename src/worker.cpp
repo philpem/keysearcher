@@ -9,6 +9,9 @@
  * bounded response buffers with strict status and response-field checks.
  */
 #include <keysearcher/search_backend.hpp>
+#ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
+#include <keysearcher/cuda_backend.hpp>
+#endif
 
 #include "executor_config.hpp"
 #include "node_state.hpp"
@@ -755,15 +758,25 @@ private:
     std::chrono::steady_clock::time_point next_heartbeat_{};
 };
 
+enum class GpuOptionMode {
+    unspecified,
+    enabled,
+    disabled,
+};
+
 struct Options {
     std::string server;
     std::filesystem::path state_path;
     std::filesystem::path state_directory;
     std::vector<keysearcher::BackendKind> backends{
         keysearcher::BackendKind::cpu};
+    keysearcher::ExecutorSelection executor_selection;
     unsigned cpu_threads = 1U;
     bool cpu_idle_priority = false;
     bool cpu_options_set = false;
+    bool backend_option_set = false;
+    GpuOptionMode gpu_option_mode = GpuOptionMode::unspecified;
+    bool list_devices = false;
     bool register_only = false;
 };
 
@@ -786,7 +799,8 @@ Options parse_options(int argc, char** argv)
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if ((argument == "--server" || argument == "--state" ||
-             argument == "--state-dir" ||
+             argument == "--state-dir" || argument == "--gpus" ||
+             argument == "--gpu" ||
              argument == "--backend" || argument == "--cpu-threads" ||
              argument == "--cpu-priority") &&
             index + 1 < argc) {
@@ -799,6 +813,26 @@ Options parse_options(int argc, char** argv)
                 options.state_directory = value;
             } else if (argument == "--backend") {
                 options.backends = keysearcher::parse_backend_selection(value);
+                options.backend_option_set = true;
+            } else if (argument == "--gpus") {
+                if (value != "auto") {
+                    throw std::invalid_argument("--gpus accepts only auto");
+                }
+                if (options.gpu_option_mode == GpuOptionMode::disabled) {
+                    throw std::invalid_argument(
+                        "--gpus cannot be combined with --no-gpus");
+                }
+                options.executor_selection.enable_gpus = true;
+                options.gpu_option_mode = GpuOptionMode::enabled;
+            } else if (argument == "--gpu") {
+                if (options.gpu_option_mode == GpuOptionMode::disabled) {
+                    throw std::invalid_argument(
+                        "--gpu cannot be combined with --no-gpus");
+                }
+                options.executor_selection.gpu_ids.push_back(value);
+                options.executor_selection.enable_gpus = true;
+                options.executor_selection.require_gpu = true;
+                options.gpu_option_mode = GpuOptionMode::enabled;
             } else if (argument == "--cpu-threads") {
                 options.cpu_threads = parse_cpu_thread_count(value);
                 options.cpu_options_set = true;
@@ -812,31 +846,87 @@ Options parse_options(int argc, char** argv)
             }
         } else if (argument == "--register-only") {
             options.register_only = true;
+        } else if (argument == "--no-gpus") {
+            if (options.gpu_option_mode == GpuOptionMode::enabled) {
+                throw std::invalid_argument(
+                    "--no-gpus cannot be combined with GPU selection options");
+            }
+            options.executor_selection.enable_gpus = false;
+            options.gpu_option_mode = GpuOptionMode::disabled;
+        } else if (argument == "--require-gpu") {
+            if (options.gpu_option_mode == GpuOptionMode::disabled) {
+                throw std::invalid_argument(
+                    "--require-gpu cannot be combined with --no-gpus");
+            }
+            options.executor_selection.require_gpu = true;
+            options.gpu_option_mode = GpuOptionMode::enabled;
+        } else if (argument == "--list-devices") {
+            options.list_devices = true;
         } else {
             throw std::invalid_argument("unknown or incomplete argument: " + argument);
         }
     }
     const bool has_state_file = !options.state_path.empty();
     const bool has_state_directory = !options.state_directory.empty();
-    if (options.server.empty() || has_state_file == has_state_directory) {
+    if (!options.list_devices &&
+        (options.server.empty() || has_state_file == has_state_directory)) {
         throw std::invalid_argument(
             "usage: keysearcher_worker --server URL "
             "(--state FILE | --state-dir DIRECTORY) "
             "[--backend cpu|cuda|cpu,cuda] [--cpu-threads N] "
-            "[--cpu-priority normal|idle] [--register-only]");
+            "[--cpu-priority normal|idle] [--gpus auto | --no-gpus] "
+            "[--gpu DEVICE-ID] [--require-gpu] [--list-devices] "
+            "[--register-only]");
     }
-    if (has_state_file && options.backends.size() != 1U) {
+    if (options.backend_option_set &&
+        options.gpu_option_mode != GpuOptionMode::unspecified) {
         throw std::invalid_argument(
-            "multiple backends require --state-dir instead of --state");
+            "--backend cannot be combined with GPU discovery options");
     }
-    const bool has_cpu = std::find(options.backends.begin(), options.backends.end(),
-                                   keysearcher::BackendKind::cpu) !=
-                         options.backends.end();
-    if (!has_cpu && options.cpu_options_set) {
+    if (options.backend_option_set) {
+        const bool has_cpu =
+            std::find(options.backends.begin(), options.backends.end(),
+                      keysearcher::BackendKind::cpu) != options.backends.end();
+        const bool has_cuda =
+            std::find(options.backends.begin(), options.backends.end(),
+                      keysearcher::BackendKind::cuda) != options.backends.end();
+        options.executor_selection.enable_cpu = has_cpu;
+        options.executor_selection.enable_gpus = has_cuda;
+        options.executor_selection.require_gpu = has_cuda;
+    } else if (has_state_file &&
+               options.gpu_option_mode == GpuOptionMode::unspecified) {
+        // Preserve the original single-file default as CPU-only. Automatic
+        // multi-device discovery requires the independently recoverable state
+        // files provided by --state-dir.
+        options.executor_selection.enable_gpus = false;
+    }
+    if (!options.executor_selection.enable_cpu && options.cpu_options_set) {
         throw std::invalid_argument(
             "--cpu-threads and --cpu-priority require the CPU backend");
     }
     return options;
+}
+
+std::vector<keysearcher::DiscoveredGpu> discover_gpus()
+{
+    std::vector<keysearcher::DiscoveredGpu> devices;
+#ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
+    const keysearcher::CudaDiscoveryResult cuda =
+        keysearcher::discover_cuda_devices();
+    for (const std::string& warning : cuda.warnings) {
+        std::cerr << "keysearcher_worker: " << warning << '\n';
+    }
+    devices.reserve(cuda.devices.size());
+    for (const keysearcher::CudaDeviceInfo& device : cuda.devices) {
+        devices.push_back(keysearcher::DiscoveredGpu{
+            keysearcher::BackendKind::cuda,
+            device.device_index,
+            device.stable_id,
+            device.display_name,
+        });
+    }
+#endif
+    return devices;
 }
 
 std::unique_ptr<keysearcher::SearchBackend> make_backend(
@@ -847,7 +937,10 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
     }
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
     if (executor.backend_kind == keysearcher::BackendKind::cuda) {
-        return keysearcher::make_cuda_backend();
+        if (!executor.device_index) {
+            throw std::runtime_error("CUDA executor has no selected device");
+        }
+        return keysearcher::make_cuda_backend(*executor.device_index);
     }
 #endif
     throw std::runtime_error(
@@ -946,10 +1039,26 @@ int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
-        const CurlRuntime curl_runtime;
+        const std::vector<keysearcher::DiscoveredGpu> discovered_gpus =
+            discover_gpus();
+        if (options.list_devices) {
+            std::cout << "cpu\tcpu\tHost CPU\n";
+            for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
+                std::cout << device.stable_id << '\t'
+                          << keysearcher::backend_kind_name(device.backend_kind)
+                          << '\t' << device.display_name << '\n';
+            }
+            return EXIT_SUCCESS;
+        }
         const std::vector<keysearcher::ExecutorSpec> executor_specs =
             keysearcher::resolve_executor_specs(
-                options.backends, options.cpu_threads, options.cpu_idle_priority);
+                options.executor_selection, discovered_gpus, options.cpu_threads,
+                options.cpu_idle_priority);
+        if (!options.state_path.empty() && executor_specs.size() != 1U) {
+            throw std::invalid_argument(
+                "multiple executors require --state-dir instead of --state");
+        }
+        const CurlRuntime curl_runtime;
 
         if (!options.state_path.empty()) {
             run_executor(ExecutorRun{
