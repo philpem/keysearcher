@@ -28,6 +28,20 @@ main() {
         --output "type=local,dest=$output_directory" \
         .
     (cd "$output_directory" && sha256sum --check SHA256SUMS)
+
+    # FPGA programming images are release inputs rather than products of the
+    # client container build. Keep both qualified images and their operator
+    # notes beside the executable, then independently verify the copied bytes.
+    mkdir -p "$output_directory/fpga/bitstreams"
+    cp fpga/bitstreams/README.md \
+       fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit \
+       fpga/bitstreams/cmd05_fibre_ctrl448_protocol_v2_00020002.bit \
+       "$output_directory/fpga/bitstreams/"
+    (
+        cd "$output_directory/fpga/bitstreams"
+        sha256sum *.bit > SHA256SUMS
+        sha256sum --check SHA256SUMS
+    )
 }
 
 main "$@"

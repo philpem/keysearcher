@@ -97,6 +97,13 @@ std::string base64url_credential()
     return output;
 }
 
+keysearcher::cmd05::Key random_self_test_key()
+{
+    keysearcher::cmd05::Key key{};
+    keysearcher::platform::secure_random(key.data(), key.size());
+    return key;
+}
+
 bool looks_like_uuid(std::string_view value)
 {
     if (value.size() != 36U) {
@@ -1104,6 +1111,28 @@ std::string self_test_summary(
     return output.str();
 }
 
+std::string randomized_self_test_summary(
+    const keysearcher::BackendSelfTestReport& report)
+{
+    std::ostringstream output;
+    output << "\trandom_positive_tested=" << report.positive.candidates_tested
+           << "\trandom_positive_found=" << report.positive.candidates_found
+           << "\trandom_negative_tested=" << report.negative.candidates_tested
+           << "\trandom_negative_found=" << report.negative.candidates_found;
+    return output.str();
+}
+
+std::optional<keysearcher::BackendSelfTestReport> qualify_gpu_backend(
+    const keysearcher::ExecutorSpec& executor,
+    const keysearcher::SearchBackend& backend)
+{
+    if (executor.backend_kind != keysearcher::BackendKind::gpu) {
+        return std::nullopt;
+    }
+    return keysearcher::run_backend_randomized_self_test(
+        backend, random_self_test_key());
+}
+
 bool run_offline_self_tests(
     const std::vector<keysearcher::ExecutorSpec>& executors,
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
@@ -1122,10 +1151,15 @@ bool run_offline_self_tests(
             backend = make_backend(executor, gpu_providers);
             const keysearcher::BackendSelfTestReport report =
                 keysearcher::run_backend_self_test(*backend);
+            const std::optional<keysearcher::BackendSelfTestReport>
+                randomized_report = qualify_gpu_backend(executor, *backend);
             std::cout << self_test_summary(presentation.stable_id,
                                           presentation.display_name, *backend,
-                                          report)
-                      << '\n';
+                                          report);
+            if (randomized_report) {
+                std::cout << randomized_self_test_summary(*randomized_report);
+            }
+            std::cout << '\n';
         } catch (const std::exception& error) {
             passed = false;
             std::ostringstream output;
@@ -1194,10 +1228,15 @@ bool run_executor(const ExecutorRun& run)
         make_backend(run.executor, *run.gpu_providers);
     const keysearcher::BackendSelfTestReport self_test =
         keysearcher::run_backend_self_test(*backend);
+    const std::optional<keysearcher::BackendSelfTestReport>
+        randomized_self_test = qualify_gpu_backend(run.executor, *backend);
     std::cout << self_test_summary(run.presentation.stable_id,
                                   run.presentation.display_name, *backend,
-                                  self_test)
-              << '\n';
+                                  self_test);
+    if (randomized_self_test) {
+        std::cout << randomized_self_test_summary(*randomized_self_test);
+    }
+    std::cout << '\n';
     std::optional<std::uint64_t> measured_rate;
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         measured_rate = backend->benchmark();
