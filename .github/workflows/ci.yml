@@ -17,7 +17,7 @@ jobs:
           - os: ubuntu-24.04
             worker: ON
           - os: windows-2025
-            worker: OFF
+            worker: ON
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,15 +26,63 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install --yes
           libcurl4-openssl-dev libsqlite3-dev
-      - name: Configure
+      - name: Install pinned Windows worker dependencies
+        if: runner.os == 'Windows'
+        run: vcpkg install --triplet x64-windows-static
+      - name: Configure Linux
+        if: runner.os == 'Linux'
         run: >-
           cmake -S . -B build
           -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
           -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }}
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: >-
+          cmake -S . -B build
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+          -DKEYSEARCHER_BUILD_WORKER=ON
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
       - name: Build
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Smoke-test Windows worker entry point
+        if: runner.os == 'Windows'
+        run: .\build\Release\keysearcher_worker.exe --list-devices
+      - name: Verify Windows runtime dependency closure
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dependencies = & dumpbin /dependents build/Release/keysearcher_worker.exe
+          $dependencies
+          if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+            throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
+          }
+      - name: Package Windows CPU worker
+        if: >-
+          runner.os == 'Windows' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/master'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/windows
+          Copy-Item build/Release/keysearcher_worker.exe dist/windows/
+          Copy-Item LICENSE dist/windows/
+          & dumpbin /dependents dist/windows/keysearcher_worker.exe |
+            Set-Content -Encoding ascii dist/windows/DEPENDENCIES.txt
+          Get-FileHash dist/windows/keysearcher_worker.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  keysearcher_worker.exe" } |
+            Set-Content -Encoding ascii dist/windows/SHA256SUMS
+      - name: Upload Windows CPU worker
+        if: >-
+          runner.os == 'Windows' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: keysearcher-cpu-windows-x86_64
+          path: dist/windows/
+          if-no-files-found: error
 
   sanitizers:
     runs-on: ubuntu-24.04

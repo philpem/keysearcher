@@ -124,8 +124,9 @@ remain fatal rather than being hidden by retries.
 
 `--cpu-threads` runs that many complete fibres in parallel. Candidate reports
 and durable checkpoints remain ordered and single-threaded after each batch.
-`--cpu-priority idle` applies Linux nice level 19 before creating search threads,
-so the worker yields CPU time to normal-priority applications. Both options are
+`--cpu-priority idle` applies Linux nice level 19 or the Windows idle process
+priority class before creating search threads, so the worker yields CPU time to
+normal-priority applications. Both options are
 valid only with the CPU backend; their defaults are one thread and normal
 priority. A bounded startup benchmark admits an automatically selected CPU only
 when the aggregate rate across its configured threads is at least 50,000
@@ -216,6 +217,32 @@ executors.
 The legacy `--state FILE` form remains CPU-only by default. On a single-GPU host,
 `--backend cuda` retains the old one-GPU state-file mode. Multiple executors
 require `--state-dir` so each can recover its own assignment.
+
+### Windows CPU worker
+
+The Windows x86-64 build supports the CPU network worker and uses the same
+server protocol and durable SQLite recovery as Linux. FPGA and CUDA transports
+are not part of this build. Windows always requires `--state-dir`: the worker
+creates or verifies a protected, owner-only directory so the node credential,
+database and SQLite sidecars share one access-control boundary. Reparse points
+are rejected for the directory, node identity and database.
+
+```powershell
+.\keysearcher_worker.exe `
+  --server https://search.example.org `
+  --state-dir "$env:LOCALAPPDATA\Keysearcher" `
+  --no-gpus --cpu-threads 4 --cpu-priority idle
+```
+
+CI builds and tests this executable with MSVC on `windows-2025`. Dependencies
+come from the repository's pinned vcpkg manifest. curl and SQLite are statically
+linked, while curl uses Windows Schannel for TLS and the native Windows
+certificate store. Certificate and hostname verification remain enabled; the
+worker has no private certificate bundle or insecure fallback. CI inspects the
+final executable's dynamic dependencies to prevent an accidental curl, SQLite
+or OpenSSL runtime DLL dependency. Successful pushes to `master` publish
+`keysearcher-cpu-windows-x86_64`, including a SHA-256 checksum and dependency
+report, as a GitHub Actions artifact.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
 executor as trusted before it begins work. Each invocation performs one benchmark

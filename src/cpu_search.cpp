@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CPU backend for complete canonical fibre intervals. Linux x86-64 builds
+ * CPU backend for complete canonical fibre intervals. x86-64 builds
  * select AVX2 or baseline SSE2 word-bitslicing at runtime; other builds retain
  * the auditable reference transform. Ordinary CPU workers assign complete
  * fibres to threads so checkpoints remain contiguous. FPGA candidate recovery
@@ -12,6 +12,7 @@
 
 #ifdef KEYSEARCHER_HAVE_X86_BITSLICE
 #include "cpu_cmd05_bitslice.h"
+#include "platform.hpp"
 #endif
 
 #include <algorithm>
@@ -44,7 +45,7 @@ struct BitsliceImplementation {
 const BitsliceImplementation& bitslice_implementation()
 {
     static const BitsliceImplementation implementation = [] {
-        if (__builtin_cpu_supports("avx2") != 0) {
+        if (platform::cpu_supports_avx2()) {
             return BitsliceImplementation{
                 "cpu-avx2-bitslice-v1", CMD05_BITSLICE_CANDIDATES,
                 cmd05_bitslice_verify_after_first_round};
