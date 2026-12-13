@@ -29,6 +29,9 @@
 #include <cstdint>
 #include <cstdlib>
 
+/* Compiler-specific function attributes are isolated here because they form
+ * part of this performance-critical implementation rather than its interface.
+ * Both spellings preserve the same forced-inline and staging-boundary policy. */
 #if defined(_MSC_VER)
 #define KEYSEARCHER_ALWAYS_INLINE __forceinline
 #define KEYSEARCHER_NOINLINE __declspec(noinline)
