@@ -108,7 +108,7 @@ RUN install -d /release/licenses && \
     install -m 0644 packaging/core/THIRD_PARTY.md /release/THIRD_PARTY.md && \
     python3 packaging/core/generate-sbom.py \
         /release/keysearcher-linux-x86_64 /release/keysearcher-core.spdx.json \
-        --version 0.7.0 && \
+        --version "$(cat /build/keysearcher-version.txt)" && \
     cd /release && sha256sum keysearcher-linux-x86_64 > SHA256SUMS
 
 FROM scratch AS artifact

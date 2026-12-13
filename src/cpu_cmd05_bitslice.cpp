@@ -1,15 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * AVX2 word-bitsliced core for the CPU CMD $05 verifier.
+ * x86 word-bitsliced core for the CPU CMD $05 verifier.
  *
- * One 256-bit vector is a bitplane containing one state bit for each of 256
- * candidate keys.  Boolean instructions therefore advance 256 independent
- * nonlinear-function states at once.  The public C interface accepts ordinary
- * seven-byte keys; this file owns their transposition and the inverse output
- * transform, while the C verifier retains fibre enumeration and scheduling.
+ * This source is compiled once for 256-bit AVX2 and once for baseline 128-bit
+ * SSE2. One vector is a bitplane containing one state bit per candidate key, so
+ * Boolean instructions advance 256 or 128 independent nonlinear-function
+ * states at once. The public C interfaces accept ordinary seven-byte keys; this
+ * file owns their transposition and inverse output transform, while the C++
+ * search layer owns fibre enumeration, runtime ISA selection and scheduling.
  *
- * AVX2 has only two-input Boolean instructions.  ternary_word() decomposes
+ * These ISAs have only two-input Boolean instructions. ternary_word() decomposes
  * each compile-time three-input truth table into binary operations, choosing
  * the cheapest of its three Shannon splits.  The S-box DAGs originate from
  * ../gpu_cmd05_verifier/bitslice_sbox_networks.cuh. S-box 1 deliberately
@@ -30,38 +31,97 @@
 
 namespace {
 
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
+inline constexpr unsigned kBitsliceCandidates = CMD05_BITSLICE_CANDIDATES;
+inline constexpr unsigned kVectorWords = 4U;
+
 struct Bits {
     __m256i value;
 };
+#elif defined(KEYSEARCHER_BITSLICE_SSE2)
+inline constexpr unsigned kBitsliceCandidates =
+    CMD05_SSE2_BITSLICE_CANDIDATES;
+inline constexpr unsigned kVectorWords = 2U;
+
+struct Bits {
+    __m128i value;
+};
+#else
+#error "select exactly one CMD05 bitslice instruction set"
+#endif
 
 inline Bits operator&(Bits left, Bits right)
 {
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
     return {_mm256_and_si256(left.value, right.value)};
+#else
+    return {_mm_and_si128(left.value, right.value)};
+#endif
 }
 
 inline Bits operator|(Bits left, Bits right)
 {
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
     return {_mm256_or_si256(left.value, right.value)};
+#else
+    return {_mm_or_si128(left.value, right.value)};
+#endif
 }
 
 inline Bits operator^(Bits left, Bits right)
 {
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
     return {_mm256_xor_si256(left.value, right.value)};
+#else
+    return {_mm_xor_si128(left.value, right.value)};
+#endif
 }
 
 inline Bits operator~(Bits operand)
 {
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
     return {_mm256_xor_si256(operand.value, _mm256_set1_epi64x(-1))};
+#else
+    return {_mm_xor_si128(operand.value, _mm_set1_epi64x(-1))};
+#endif
 }
 
 inline Bits zero_bits()
 {
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
     return {_mm256_setzero_si256()};
+#else
+    return {_mm_setzero_si128()};
+#endif
 }
 
 inline Bits one_bits()
 {
     return ~zero_bits();
+}
+
+Bits load_words(const std::uint64_t words[kVectorWords])
+{
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
+    return {_mm256_set_epi64x(
+        static_cast<std::int64_t>(words[3]),
+        static_cast<std::int64_t>(words[2]),
+        static_cast<std::int64_t>(words[1]),
+        static_cast<std::int64_t>(words[0]))};
+#else
+    return {_mm_set_epi64x(
+        static_cast<std::int64_t>(words[1]),
+        static_cast<std::int64_t>(words[0]))};
+#endif
+}
+
+void store_words(Bits bits, std::uint64_t words[kVectorWords])
+{
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(words), bits.value);
+#else
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(words), bits.value);
+#endif
 }
 
 /*
@@ -134,8 +194,9 @@ constexpr unsigned split_cost(unsigned low, unsigned high)
 }
 
 /*
- * Evaluate a three-input truth table using ordinary AVX2 Boolean operations.
- * Input numbering matches LOP3: input0 is the truth-table index's low bit.
+ * Evaluate a three-input truth table using ordinary two-input vector Boolean
+ * operations. Input numbering matches LOP3: input0 is the truth-table index's
+ * low bit.
  */
 template <unsigned Truth>
 inline Bits ternary_word(Bits input2, Bits input1, Bits input0)
@@ -303,9 +364,9 @@ inline Bits select_bits(Bits select, Bits one, Bits zero)
 }
 
 /*
- * Advance all 256 nonlinear-function states by one clock.  The two template
- * flags make the alternating polynomial update and byte-output shift
- * compile-time decisions in the 62-clock inner schedule.
+ * Advance every nonlinear-function state in the selected vector width by one
+ * clock. The two template flags make the alternating polynomial update and
+ * byte-output shift compile-time decisions in the 62-clock inner schedule.
  */
 template <bool UpdatePolynomial, bool AppendOutput>
 __attribute__((always_inline)) inline void nlf_clock(NlfState *state)
@@ -507,36 +568,28 @@ Bits transpose_key_plane(const uint8_t keys[][CMD05_KEY_BYTES],
                          unsigned byte,
                          unsigned bit)
 {
-    uint64_t words[4] = {};
+    std::uint64_t words[kVectorWords] = {};
     for (unsigned candidate = 0; candidate < candidate_count; candidate++) {
-        words[candidate / 64] |=
-            uint64_t((keys[candidate][byte] >> bit) & 1u)
-            << (candidate % 64);
+        words[candidate / 64U] |=
+            std::uint64_t((keys[candidate][byte] >> bit) & 1U)
+            << (candidate % 64U);
     }
-    return {_mm256_set_epi64x(
-        static_cast<int64_t>(words[3]),
-        static_cast<int64_t>(words[2]),
-        static_cast<int64_t>(words[1]),
-        static_cast<int64_t>(words[0]))};
+    return load_words(words);
 }
 
 Bits valid_candidate_mask(unsigned candidate_count)
 {
-    uint64_t words[4] = {};
-    for (unsigned word = 0; word < 4; word++) {
-        const unsigned first_candidate = word * 64;
-        if (candidate_count >= first_candidate + 64) {
+    std::uint64_t words[kVectorWords] = {};
+    for (unsigned word = 0U; word < kVectorWords; ++word) {
+        const unsigned first_candidate = word * 64U;
+        if (candidate_count >= first_candidate + 64U) {
             words[word] = UINT64_MAX;
         } else if (candidate_count > first_candidate) {
             words[word] =
                 (UINT64_C(1) << (candidate_count - first_candidate)) - 1;
         }
     }
-    return {_mm256_set_epi64x(
-        static_cast<int64_t>(words[3]),
-        static_cast<int64_t>(words[2]),
-        static_cast<int64_t>(words[1]),
-        static_cast<int64_t>(words[0]))};
+    return load_words(words);
 }
 
 void initialise_batch(const uint8_t keys[][CMD05_KEY_BYTES],
@@ -571,14 +624,20 @@ Bits expected_mask(const Bits value[8], uint8_t expected)
 
 bool any_candidates(Bits mask)
 {
-    return !_mm256_testz_si256(mask.value, mask.value);
+    std::uint64_t words[kVectorWords];
+    store_words(mask, words);
+    for (const std::uint64_t word : words) {
+        if (word != 0U)
+            return true;
+    }
+    return false;
 }
 
 int first_candidate(Bits mask)
 {
-    alignas(32) uint64_t words[4];
-    _mm256_store_si256(reinterpret_cast<__m256i *>(words), mask.value);
-    for (unsigned word = 0; word < 4; word++) {
+    std::uint64_t words[kVectorWords];
+    store_words(mask, words);
+    for (unsigned word = 0U; word < kVectorWords; ++word) {
         if (words[word] != 0) {
             const auto bit = static_cast<unsigned>(__builtin_ctzll(words[word]));
             return static_cast<int>(word * 64U + bit);
@@ -612,16 +671,14 @@ void unpack_output(const Bits data[64],
                    unsigned candidate_count,
                    uint8_t output[][8])
 {
-    alignas(32) uint64_t plane_words[4];
+    std::uint64_t plane_words[kVectorWords];
     for (unsigned candidate = 0; candidate < candidate_count; candidate++) {
         for (unsigned byte = 0; byte < 8; byte++)
             output[candidate][byte] = 0;
     }
     for (unsigned byte = 0; byte < 8; byte++) {
         for (unsigned bit = 0; bit < 8; bit++) {
-            _mm256_store_si256(
-                reinterpret_cast<__m256i *>(plane_words),
-                data[byte * 8 + bit].value);
+            store_words(data[byte * 8U + bit], plane_words);
             for (unsigned candidate = 0; candidate < candidate_count;
                  candidate++) {
                 output[candidate][byte] |= static_cast<uint8_t>(
@@ -634,15 +691,14 @@ void unpack_output(const Bits data[64],
 
 bool valid_count(unsigned candidate_count)
 {
-    return candidate_count > 0 &&
-           candidate_count <= CMD05_BITSLICE_CANDIDATES;
+    return candidate_count > 0 && candidate_count <= kBitsliceCandidates;
 }
 
 } // namespace
 
-/* ---------- Public C interface ---------- */
+namespace {
 
-extern "C" int cmd05_bitslice_verify_after_first_round(
+int verify_after_first_round(
     const uint8_t keys[][CMD05_KEY_BYTES],
     unsigned candidate_count,
     uint8_t first_round_output,
@@ -660,7 +716,7 @@ extern "C" int cmd05_bitslice_verify_after_first_round(
     return first_candidate(matches);
 }
 
-extern "C" int cmd05_bitslice_decrypt_after_first_round(
+int decrypt_after_first_round(
     const uint8_t keys[][CMD05_KEY_BYTES],
     unsigned candidate_count,
     uint8_t first_round_output,
@@ -677,3 +733,41 @@ extern "C" int cmd05_bitslice_decrypt_after_first_round(
     unpack_output(data_planes, candidate_count, output);
     return 0;
 }
+
+}  // namespace
+
+/* ---------- Public instruction-set-specific C interfaces ---------- */
+
+#if defined(KEYSEARCHER_BITSLICE_AVX2)
+extern "C" int cmd05_bitslice_verify_after_first_round(
+    const uint8_t keys[][CMD05_KEY_BYTES], unsigned candidate_count,
+    uint8_t first_round_output, const uint8_t target[8])
+{
+    return verify_after_first_round(
+        keys, candidate_count, first_round_output, target);
+}
+
+extern "C" int cmd05_bitslice_decrypt_after_first_round(
+    const uint8_t keys[][CMD05_KEY_BYTES], unsigned candidate_count,
+    uint8_t first_round_output, uint8_t output[][8])
+{
+    return decrypt_after_first_round(
+        keys, candidate_count, first_round_output, output);
+}
+#else
+extern "C" int cmd05_sse2_bitslice_verify_after_first_round(
+    const uint8_t keys[][CMD05_KEY_BYTES], unsigned candidate_count,
+    uint8_t first_round_output, const uint8_t target[8])
+{
+    return verify_after_first_round(
+        keys, candidate_count, first_round_output, target);
+}
+
+extern "C" int cmd05_sse2_bitslice_decrypt_after_first_round(
+    const uint8_t keys[][CMD05_KEY_BYTES], unsigned candidate_count,
+    uint8_t first_round_output, uint8_t output[][8])
+{
+    return decrypt_after_first_round(
+        keys, candidate_count, first_round_output, output);
+}
+#endif

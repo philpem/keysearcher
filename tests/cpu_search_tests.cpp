@@ -1,12 +1,20 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * CPU search contract and x86 runtime-dispatch regression tests. The direct
+ * SIMD checks force both AVX2 and baseline SSE2 over the same known candidate;
+ * the fibre-recovery check covers ordinal partitioning and ordered collection.
+ */
 #include <keysearcher/cpu_search.hpp>
 
 #include "cpu_cmd05_bitslice.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -18,6 +26,17 @@ void ignore_candidate(const keysearcher::cmd05::Key&)
 std::vector<keysearcher::cmd05::Key> recorded_candidates;
 std::uint64_t recorded_groups = 0;
 
+constexpr std::uint64_t kKnownGroup = 0x12F684C26ULL;
+constexpr keysearcher::cmd05::Key kKnownKey = {
+    0x23U, 0x24U, 0x25U, 0x26U, 0x27U, 0x28U, 0x29U,
+};
+constexpr keysearcher::cmd05::Output kKnownTarget = {
+    0xD7U, 0x9FU, 0x84U, 0x4AU, 0x03U, 0x69U, 0xD0U, 0x48U,
+};
+
+using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
+                               unsigned, std::uint8_t, const std::uint8_t*);
+
 void record_candidate(const keysearcher::cmd05::Key& key)
 {
     recorded_candidates.push_back(key);
@@ -26,6 +45,92 @@ void record_candidate(const keysearcher::cmd05::Key& key)
 void record_progress(std::uint64_t groups)
 {
     recorded_groups = groups;
+}
+
+bool test_bitslice_known_candidate(BitsliceVerify verify,
+                                   unsigned batch_capacity,
+                                   std::string_view implementation)
+{
+    const std::uint32_t known_ordinal =
+        keysearcher::cmd05::ordinal_for_key(kKnownKey);
+    const std::uint32_t batch_start =
+        known_ordinal - known_ordinal % batch_capacity;
+    std::uint8_t keys[CMD05_BITSLICE_CANDIDATES][CMD05_KEY_BYTES]{};
+    unsigned batch_count = 0U;
+    for (; batch_count < batch_capacity; ++batch_count) {
+        const std::uint32_t ordinal = batch_start + batch_count;
+        if (ordinal >= keysearcher::cmd05::fibre_size(kKnownGroup)) {
+            break;
+        }
+        const keysearcher::cmd05::Key key =
+            keysearcher::cmd05::key_for_ordinal(kKnownGroup, ordinal);
+        for (std::size_t byte = 0U; byte < key.size(); ++byte) {
+            keys[batch_count][byte] = key[byte];
+        }
+    }
+    const keysearcher::cmd05::Key representative =
+        keysearcher::cmd05::key_for_ordinal(kKnownGroup, batch_start);
+    const int match = verify(
+        keys, batch_count,
+        keysearcher::cmd05::first_round_output(representative),
+        kKnownTarget.data());
+    const int expected_match = static_cast<int>(known_ordinal - batch_start);
+    if (match != expected_match) {
+        std::cerr << implementation
+                  << " runtime-target search did not recover the known key\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_parallel_fibre_recovery()
+{
+    recorded_candidates.clear();
+    const keysearcher::SearchResult result = keysearcher::search_fibre_cpu(
+        kKnownGroup, kKnownTarget, record_candidate, 2U);
+    if (result.candidates_tested != keysearcher::cmd05::fibre_size(kKnownGroup) ||
+        result.candidates_found != 1U || recorded_candidates.size() != 1U ||
+        recorded_candidates.front() != kKnownKey) {
+        std::cerr << "parallel fibre recovery did not return the known key\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_sse2_matches_avx2_outputs()
+{
+    if (__builtin_cpu_supports("avx2") == 0) {
+        return true;
+    }
+
+    constexpr unsigned candidate_count = CMD05_SSE2_BITSLICE_CANDIDATES;
+    std::uint8_t keys[candidate_count][CMD05_KEY_BYTES]{};
+    std::uint8_t sse2_outputs[candidate_count][8]{};
+    std::uint8_t avx2_outputs[candidate_count][8]{};
+    for (unsigned candidate = 0U; candidate < candidate_count; ++candidate) {
+        const keysearcher::cmd05::Key key =
+            keysearcher::cmd05::key_for_ordinal(kKnownGroup, candidate);
+        std::copy(key.begin(), key.end(), keys[candidate]);
+    }
+    const std::uint8_t first_round = keysearcher::cmd05::first_round_output(
+        keysearcher::cmd05::key_for_ordinal(kKnownGroup, 0U));
+    if (cmd05_sse2_bitslice_decrypt_after_first_round(
+            keys, candidate_count, first_round, sse2_outputs) != 0 ||
+        cmd05_bitslice_decrypt_after_first_round(
+            keys, candidate_count, first_round, avx2_outputs) != 0) {
+        std::cerr << "SIMD output-equivalence setup failed\n";
+        return false;
+    }
+    for (unsigned candidate = 0U; candidate < candidate_count; ++candidate) {
+        if (!std::equal(sse2_outputs[candidate],
+                        sse2_outputs[candidate] + 8U,
+                        avx2_outputs[candidate])) {
+            std::cerr << "SSE2 and AVX2 outputs differ at candidate "
+                      << candidate << '\n';
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -89,39 +194,22 @@ int main()
         return EXIT_FAILURE;
     }
 
-    constexpr std::uint64_t known_group = 0x12F684C26ULL;
-    const keysearcher::cmd05::Key known_key = {
-        0x23U, 0x24U, 0x25U, 0x26U, 0x27U, 0x28U, 0x29U,
-    };
-    const keysearcher::cmd05::Output target = {
-        0xD7U, 0x9FU, 0x84U, 0x4AU, 0x03U, 0x69U, 0xD0U, 0x48U,
-    };
-    const std::uint32_t known_ordinal =
-        keysearcher::cmd05::ordinal_for_key(known_key);
-    const std::uint32_t batch_start = known_ordinal - known_ordinal % 256U;
-    std::uint8_t keys[CMD05_BITSLICE_CANDIDATES][CMD05_KEY_BYTES]{};
-    unsigned batch_count = 0;
-    for (; batch_count < CMD05_BITSLICE_CANDIDATES; ++batch_count) {
-        const std::uint32_t ordinal = batch_start + batch_count;
-        if (ordinal >= keysearcher::cmd05::fibre_size(known_group)) {
-            break;
-        }
-        const keysearcher::cmd05::Key key =
-            keysearcher::cmd05::key_for_ordinal(known_group, ordinal);
-        for (std::size_t byte = 0; byte < key.size(); ++byte) {
-            keys[batch_count][byte] = key[byte];
-        }
-    }
-    const keysearcher::cmd05::Key representative =
-        keysearcher::cmd05::key_for_ordinal(known_group, batch_start);
-    const std::uint8_t first_round =
-        keysearcher::cmd05::first_round_output(representative);
-    const int match = cmd05_bitslice_verify_after_first_round(
-        keys, batch_count, first_round, target.data());
-    const int expected_match = static_cast<int>(known_ordinal - batch_start);
-    if (match != expected_match) {
-        std::cerr << "runtime-target AVX2 search did not recover the known key\n";
+    const bool avx2_passed = __builtin_cpu_supports("avx2") == 0 ||
+                             test_bitslice_known_candidate(
+                                 cmd05_bitslice_verify_after_first_round,
+                                 CMD05_BITSLICE_CANDIDATES, "AVX2");
+    if (!avx2_passed || !test_bitslice_known_candidate(
+            cmd05_sse2_bitslice_verify_after_first_round,
+            CMD05_SSE2_BITSLICE_CANDIDATES, "SSE2") ||
+        !test_sse2_matches_avx2_outputs() || !test_parallel_fibre_recovery()) {
         return EXIT_FAILURE;
     }
+    const std::uint64_t benchmark_rate = keysearcher::benchmark_cpu(2U);
+    if (benchmark_rate == 0U) {
+        std::cerr << "bounded CPU benchmark returned a zero rate\n";
+        return EXIT_FAILURE;
+    }
+    std::cout << "two-thread CPU benchmark: " << benchmark_rate
+              << " candidates/s\n";
     return EXIT_SUCCESS;
 }

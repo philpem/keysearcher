@@ -23,7 +23,16 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
                         const ProgressCallback& progress_callback = {},
                         unsigned thread_count = 1U);
 
-// Measure aggregate throughput using one representative fibre per CPU thread.
+// Search one fibre by dividing its candidate ordinals among threads. This is
+// intended for recovering exact keys after an accelerator reports a matching
+// fibre; every SIMD match is checked again with the scalar reference verifier.
+SearchResult search_fibre_cpu(std::uint64_t group,
+                              const cmd05::Output& target,
+                              const CandidateCallback& candidate_callback,
+                              unsigned thread_count = 1U);
+
+// Measure aggregate throughput using one bounded representative sample per
+// configured CPU thread.
 std::uint64_t benchmark_cpu(unsigned thread_count = 1U);
 
 }  // namespace keysearcher

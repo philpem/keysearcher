@@ -42,6 +42,18 @@ bool rejects_executor_selection(
 
 int main()
 {
+    using keysearcher::CpuAdmissionDecision;
+    if (keysearcher::evaluate_cpu_admission(50000U, 50000U, false) !=
+            CpuAdmissionDecision::admit ||
+        keysearcher::evaluate_cpu_admission(49999U, 50000U, false) !=
+            CpuAdmissionDecision::skip ||
+        keysearcher::evaluate_cpu_admission(49999U, 50000U, true) !=
+            CpuAdmissionDecision::reject ||
+        keysearcher::evaluate_cpu_admission(1U, 0U, true) !=
+            CpuAdmissionDecision::admit) {
+        std::cerr << "CPU admission policy mishandled a boundary\n";
+        return EXIT_FAILURE;
+    }
     const std::vector<keysearcher::BackendKind> selected =
         keysearcher::parse_backend_selection("cpu,cuda");
     if (selected.size() != 2U || selected[0] != keysearcher::BackendKind::cpu ||
@@ -56,8 +68,21 @@ int main()
     if (executors.size() != 1U || executors[0].instance_name != "cpu" ||
         executors[0].backend_kind != keysearcher::BackendKind::cpu ||
         executors[0].cpu_threads != 6U || !executors[0].cpu_idle_priority ||
+        executors[0].minimum_rate != keysearcher::kDefaultMinimumCpuRate ||
+        executors[0].required ||
         executors[0].device_index || executors[0].fpga) {
         std::cerr << "executor selection did not produce stable instance specs\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection required_cpu = cpu_selection;
+    required_cpu.require_cpu = true;
+    required_cpu.minimum_cpu_rate = 12345U;
+    const std::vector<keysearcher::ExecutorSpec> required_cpu_executors =
+        keysearcher::resolve_executor_specs(required_cpu, {}, 2U, false);
+    if (required_cpu_executors.size() != 1U ||
+        !required_cpu_executors[0].required ||
+        required_cpu_executors[0].minimum_rate != 12345U) {
+        std::cerr << "required CPU admission policy was not preserved\n";
         return EXIT_FAILURE;
     }
     if (!rejects_selection("") || !rejects_selection("cpu,cpu") ||

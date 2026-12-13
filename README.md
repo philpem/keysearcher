@@ -1,10 +1,10 @@
 # keysearcher
 
 Portable worker and reference code for the distributed CMD05 key search. It
-contains the independent canonical transform, a runtime-target AVX2 CPU backend,
-the CUDA backend, the version-2 FPGA UART backend, and the Linux worker that
-registers, benchmarks, leases work, reports candidates and completes work
-through worker API v1.
+contains the independent canonical transform, runtime-selected AVX2/SSE2 CPU
+backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux
+worker that registers, benchmarks, leases work, reports candidates and
+completes work through worker API v1.
 
 The planned automatic GPU discovery, multiple-FPGA configuration, provider ABI
 and ELF/AppImage distribution model are maintained in the control-plane
@@ -15,9 +15,11 @@ commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-lat
 
 ## Build and test
 
-The Linux worker requires AVX2, libcurl and SQLite development headers. The portable
-reference library continues to build on Windows; the network worker is disabled
-there until the platform identity and credential-storage boundary is implemented.
+The Linux worker requires an x86-64 CPU plus libcurl and SQLite development
+headers. It uses AVX2 where available and otherwise uses the x86-64 baseline
+SSE2 instruction set. The portable reference library continues to build on
+Windows; the network worker is disabled there until the platform identity and
+credential-storage boundary is implemented.
 
 On Debian or Ubuntu, install the worker dependency with:
 
@@ -114,7 +116,13 @@ and durable checkpoints remain ordered and single-threaded after each batch.
 `--cpu-priority idle` applies Linux nice level 19 before creating search threads,
 so the worker yields CPU time to normal-priority applications. Both options are
 valid only with the CPU backend; their defaults are one thread and normal
-priority.
+priority. A bounded startup benchmark admits an automatically selected CPU only
+when the aggregate rate across its configured threads is at least 50,000
+candidates/s. `--cpu-min-rate N` changes that aggregate threshold; zero disables
+it. This lets a many-core CPU with slower individual cores qualify on useful
+total throughput. Explicit CPU selection and CPU-specific options make the CPU
+required, so a below-threshold result is a clear startup error rather than a
+silent omission.
 
 To run CPU and every discovered CUDA device concurrently as executors belonging
 to the same node, use an owner-only state directory. One or more FPGAs can be
@@ -150,8 +158,11 @@ It accepts one to eight reported tiles with 64 lanes per tile and sizes each
 search request from the capability response, preserving compatibility with the
 four-tile image while supporting the seven-tile image without a separate build.
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client
-independently enumerates and verifies each reported fibre in software before it
-submits candidates. A failed board does not stop CPU, GPU or other FPGA
+independently enumerates each reported fibre with all host CPU cores before it
+submits candidates. Recovery uses runtime-selected AVX2 or baseline SSE2
+bitslicing, then confirms every SIMD match with the scalar reference verifier.
+This recovery remains available when the host CPU was too slow to be admitted as
+an ordinary search executor. A failed board does not stop CPU, GPU or other FPGA
 executors.
 
 The legacy `--state FILE` form remains CPU-only by default. On a single-GPU host,

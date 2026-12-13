@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
+# Release packaging reads this generated file so the executable and software
+# bill of materials cannot acquire independently maintained version strings.
+file(WRITE "${CMAKE_BINARY_DIR}/keysearcher-version.txt" "${PROJECT_VERSION}\n")
+
 find_package(Threads REQUIRED)
 
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
@@ -71,12 +75,40 @@ else()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-    target_sources(keysearcher_cpu PRIVATE src/cpu_cmd05_bitslice.cpp)
-    target_compile_definitions(keysearcher_cpu PRIVATE
-        KEYSEARCHER_HAVE_AVX2_BITSLICE=1
+    add_library(keysearcher_cpu_bitslice_avx2 OBJECT
+        src/cpu_cmd05_bitslice.cpp
     )
-    set_source_files_properties(src/cpu_cmd05_bitslice.cpp PROPERTIES
-        COMPILE_OPTIONS "-mavx2;-O3"
+    add_library(keysearcher_cpu_bitslice_sse2 OBJECT
+        src/cpu_cmd05_bitslice.cpp
+    )
+    foreach(bitslice_target IN ITEMS
+            keysearcher_cpu_bitslice_avx2
+            keysearcher_cpu_bitslice_sse2)
+        target_compile_features(${bitslice_target} PRIVATE cxx_std_17)
+        target_include_directories(${bitslice_target} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_compile_options(${bitslice_target} PRIVATE
+            -O3 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(${bitslice_target} PRIVATE -Werror)
+        endif()
+    endforeach()
+    target_compile_definitions(keysearcher_cpu_bitslice_avx2 PRIVATE
+        KEYSEARCHER_BITSLICE_AVX2=1
+    )
+    target_compile_options(keysearcher_cpu_bitslice_avx2 PRIVATE -mavx2)
+    target_compile_definitions(keysearcher_cpu_bitslice_sse2 PRIVATE
+        KEYSEARCHER_BITSLICE_SSE2=1
+    )
+    target_compile_options(keysearcher_cpu_bitslice_sse2 PRIVATE -msse2)
+    target_sources(keysearcher_cpu PRIVATE
+        $<TARGET_OBJECTS:keysearcher_cpu_bitslice_avx2>
+        $<TARGET_OBJECTS:keysearcher_cpu_bitslice_sse2>
+    )
+    target_compile_definitions(keysearcher_cpu PRIVATE
+        KEYSEARCHER_HAVE_X86_BITSLICE=1
     )
 endif()
 
@@ -198,7 +230,10 @@ if(KEYSEARCHER_BUILD_WORKER)
             PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
-        target_link_libraries(keysearcher_fpga PUBLIC keysearcher::reference)
+        target_link_libraries(keysearcher_fpga PUBLIC
+            keysearcher::reference
+            keysearcher::cpu
+        )
         target_compile_options(keysearcher_fpga PRIVATE
             -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
         )
@@ -315,6 +350,15 @@ if(BUILD_TESTING)
         target_compile_options(keysearcher_cpu PRIVATE
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
+        foreach(bitslice_target IN ITEMS
+                keysearcher_cpu_bitslice_avx2
+                keysearcher_cpu_bitslice_sse2)
+            if(TARGET ${bitslice_target})
+                target_compile_options(${bitslice_target} PRIVATE
+                    -fsanitize=address,undefined -fno-omit-frame-pointer
+                )
+            endif()
+        endforeach()
         target_link_options(keysearcher_reference_shared PRIVATE
             -fsanitize=address,undefined
         )

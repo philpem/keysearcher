@@ -8,6 +8,7 @@
  * enumerates and verifies that fibre before reporting keys.
  */
 #include <keysearcher/fpga_backend.hpp>
+#include <keysearcher/cpu_search.hpp>
 
 #include "fpga_protocol.hpp"
 
@@ -25,6 +26,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -310,22 +312,19 @@ std::uint64_t recover_fibre_candidates(
     std::uint64_t group, const cmd05::Output& target,
     const CandidateCallback& candidate_callback)
 {
-    std::uint64_t found = 0U;
-    const std::uint32_t candidates = cmd05::fibre_size(group);
-    for (std::uint32_t ordinal = 0U; ordinal < candidates; ++ordinal) {
-        const cmd05::Key key = cmd05::key_for_ordinal(group, ordinal);
-        if (cmd05::verifies(key, target)) {
-            ++found;
-            if (candidate_callback) {
-                candidate_callback(key);
-            }
-        }
+    const unsigned available_threads = std::thread::hardware_concurrency();
+    const unsigned thread_count = available_threads == 0U ? 1U : available_threads;
+    const SearchResult recovery = search_fibre_cpu(
+        group, target, candidate_callback, thread_count);
+    if (recovery.candidates_tested != cmd05::fibre_size(group)) {
+        throw std::runtime_error(
+            "software did not exhaust the matching FPGA fibre");
     }
-    if (found == 0U) {
+    if (recovery.candidates_found == 0U) {
         throw std::runtime_error(
             "FPGA reported a matching fibre but software found no candidate");
     }
-    return found;
+    return recovery.candidates_found;
 }
 
 std::string hexadecimal(std::uint32_t value)

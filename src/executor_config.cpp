@@ -110,6 +110,15 @@ ConfiguredFpga parse_fpga_configuration(std::string_view value)
     return fpga;
 }
 
+CpuAdmissionDecision evaluate_cpu_admission(
+    std::uint64_t measured_rate, std::uint64_t minimum_rate, bool required)
+{
+    if (measured_rate >= minimum_rate) {
+        return CpuAdmissionDecision::admit;
+    }
+    return required ? CpuAdmissionDecision::reject : CpuAdmissionDecision::skip;
+}
+
 namespace {
 
 bool selected_gpu(const ExecutorSelection& selection, std::string_view stable_id)
@@ -148,6 +157,7 @@ std::vector<ExecutorSpec> resolve_executor_specs(
     if (selection.enable_cpu) {
         executors.push_back(ExecutorSpec{
             "cpu", BackendKind::cpu, cpu_threads, cpu_idle_priority,
+            selection.minimum_cpu_rate, selection.require_cpu,
             std::nullopt, std::nullopt});
     }
 
@@ -167,6 +177,8 @@ std::vector<ExecutorSpec> resolve_executor_specs(
             executors.push_back(ExecutorSpec{
                 "gpu-" + device.stable_id,
                 device.backend_kind,
+                0U,
+                false,
                 0U,
                 false,
                 device.device_index,
@@ -204,6 +216,7 @@ std::vector<ExecutorSpec> resolve_executor_specs(
             fpga_endpoints.push_back(fpga.endpoint);
             executors.push_back(ExecutorSpec{
                 "fpga-" + fpga.name, BackendKind::fpga, 0U, false,
+                0U, false,
                 std::nullopt, fpga});
         }
     }
