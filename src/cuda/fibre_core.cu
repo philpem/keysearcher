@@ -7,6 +7,7 @@
  * with word-bitsliced nonlinear-function state.
  */
 #include "internal.hpp"
+#include "bitslice_device.cuh"
 #include "scalar_core.cuh"
 #include "fibre_device.cuh"
 
@@ -92,8 +93,6 @@ void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
     work[tid].first_round_output = first_round_output(key, sbox);
 }
 
-#include "bitslice_core.cuh"
-
 /* One block consumes the same bounded fibre record as the scalar kernel.
  * Each of its 128 threads owns up to 32 consecutive candidates. */
 __global__ __launch_bounds__(128, 2)
@@ -113,10 +112,11 @@ void fibre_bitslice_search_kernel(
         return;
 
     uint32_t data[8][8];
-    uint32_t active = bitslice_load_fibre_group(
+    uint32_t active = CudaBitsliceCore::bitslice_load_fibre_group(
         item, pair_choices, first_local, key_planes[threadIdx.x], data);
-    active = bitslice_finish_after_first_round(
-        key_planes[threadIdx.x], data, active, true);
+    active = CudaBitsliceCore::bitslice_finish_after_first_round(
+        key_planes[threadIdx.x], data, active, true,
+        round_key, round_mode, expected);
     if (active == 0)
         return;
 

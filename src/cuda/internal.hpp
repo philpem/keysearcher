@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "../gpu/fibre_schedule.hpp"
+
 #include <keysearcher/cuda_backend.hpp>
 
 #include <array>
@@ -23,74 +25,20 @@ inline constexpr Target kHistoricalTarget = {
     0xA0, 0x86, 0x0C, 0x28, 0x4E, 0x94, 0xB9, 0xB6,
 };
 
-struct FibreWork {
-    std::uint64_t group;
-    std::uint32_t first_candidate;
-    std::uint32_t pair_offset[3];
-    std::uint16_t pair_count[3];
-    std::uint16_t candidate_count;
-    std::uint8_t middle_byte;
-    std::uint8_t first_round_output;
-    std::uint8_t reserved[6];
-};
-
-static_assert(sizeof(FibreWork) == 40, "unexpected FibreWork layout");
-
-struct FibreMatch {
-    std::uint64_t group;
-    std::uint32_t candidate;
-    std::uint8_t key[7];
-    std::uint8_t reserved[5];
-};
-
-static_assert(sizeof(FibreMatch) == 24, "unexpected FibreMatch layout");
-
-inline constexpr std::uint64_t kFibreMatchCapacity = 4096;
-
-struct PairSumChoices {
-    std::uint16_t sum;
-    std::uint16_t count;
-    std::uint32_t offset;
-};
-
-struct FibreDomain {
-    std::vector<std::uint16_t> pair_choices;
-    std::vector<PairSumChoices> sums[3];
-    std::vector<std::uint8_t> middle_bytes;
-    std::uint64_t group_count = 0;
-    std::uint64_t candidate_count = 0;
-};
-
-class FibreWorkSource {
-public:
-    FibreWorkSource(const FibreDomain& domain, std::uint64_t first_group,
-                    std::uint64_t group_count);
-
-    std::uint64_t completed_groups() const;
-    bool next(FibreWork* work, std::uint32_t maximum_candidates);
-
-private:
-    static constexpr std::uint32_t kCandidatesPerWork = 4096;
-
-    const FibreDomain& domain_;
-    std::uint64_t first_group_;
-    std::uint64_t group_;
-    std::uint64_t end_group_;
-    std::uint32_t offset_ = 0;
-};
+using gpu::FibreDomain;
+using gpu::FibreMatch;
+using gpu::FibreWork;
+using gpu::FibreWorkSource;
+using gpu::kFibreMatchCapacity;
 
 enum class FibreKernel {
     scalar,
     word_bitsliced,
 };
 
-FibreDomain build_fibre_domain(
-    const std::vector<std::vector<std::uint8_t>>& positions);
-std::vector<std::vector<std::uint8_t>> full_byte_positions();
-std::uint64_t canonical_group_number(std::uint16_t sum0,
-                                     std::uint16_t sum1,
-                                     std::uint16_t sum2,
-                                     std::uint8_t middle);
+using gpu::build_fibre_domain;
+using gpu::canonical_group_number;
+using gpu::full_byte_positions;
 
 void select_device(unsigned device_index);
 void initialize_cuda_context();

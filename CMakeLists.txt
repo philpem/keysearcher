@@ -158,6 +158,18 @@ else()
         target_compile_options(keysearcher_gpu_provider_adapter PRIVATE -Werror)
     endif()
 endif()
+
+# Canonical work generation is shared by vendor GPU providers but remains a
+# private implementation library rather than part of the provider ABI.
+add_library(keysearcher_gpu_core STATIC
+    src/gpu/fibre_schedule.cpp
+)
+target_compile_features(keysearcher_gpu_core PUBLIC cxx_std_17)
+target_include_directories(keysearcher_gpu_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(keysearcher_gpu_core PUBLIC keysearcher::reference)
+keysearcher_enable_warnings(keysearcher_gpu_core)
 # Optional vendor GPU implementations are shared objects loaded only on Linux.
 # Keeping the loader separate means the core worker has no CUDA, HIP or SYCL
 # runtime dependency when the corresponding provider is not installed.
@@ -437,7 +449,6 @@ if(KEYSEARCHER_BUILD_CUDA)
         src/cuda/diagnostic_cli.cpp
         src/cuda/engine.cpp
         src/cuda/fibre_core.cu
-        src/cuda/fibre_schedule.cpp
         src/cuda/provider.cpp
         src/cuda/regression.cu
         src/cuda/scalar_core.cu
@@ -455,6 +466,7 @@ if(KEYSEARCHER_BUILD_CUDA)
     )
     target_link_libraries(keysearcher_cuda PUBLIC
         keysearcher::reference
+        keysearcher_gpu_core
         keysearcher_gpu_provider_adapter
     )
 
@@ -477,6 +489,33 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(keysearcher_gpu_bitslice_tests tests/gpu_bitslice_tests.cpp)
+    target_compile_features(keysearcher_gpu_bitslice_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_gpu_bitslice_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_gpu_bitslice_tests PRIVATE
+        keysearcher_gpu_core
+    )
+    keysearcher_enable_warnings(keysearcher_gpu_bitslice_tests)
+    add_test(NAME keysearcher_gpu_bitslice COMMAND keysearcher_gpu_bitslice_tests)
+
+    add_executable(keysearcher_gpu_fibre_schedule_tests
+        tests/gpu_fibre_schedule_tests.cpp
+    )
+    target_compile_features(keysearcher_gpu_fibre_schedule_tests PRIVATE
+        cxx_std_17
+    )
+    target_include_directories(keysearcher_gpu_fibre_schedule_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_gpu_fibre_schedule_tests PRIVATE
+        keysearcher_gpu_core
+    )
+    keysearcher_enable_warnings(keysearcher_gpu_fibre_schedule_tests)
+    add_test(NAME keysearcher_gpu_fibre_schedule
+             COMMAND keysearcher_gpu_fibre_schedule_tests)
+
     add_executable(keysearcher_reference_tests tests/reference_tests.cpp)
     target_link_libraries(keysearcher_reference_tests PRIVATE
         keysearcher::reference_shared
@@ -621,6 +660,9 @@ if(BUILD_TESTING)
         target_compile_options(keysearcher_cpu PRIVATE
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
+        target_compile_options(keysearcher_gpu_core PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
         foreach(bitslice_target IN ITEMS
                 keysearcher_cpu_bitslice_avx2
                 keysearcher_cpu_bitslice_sse2)
@@ -642,6 +684,16 @@ if(BUILD_TESTING)
         target_link_options(keysearcher_reference_tests PRIVATE
             -fsanitize=address,undefined
         )
+        foreach(gpu_core_test IN ITEMS
+                keysearcher_gpu_bitslice_tests
+                keysearcher_gpu_fibre_schedule_tests)
+            target_compile_options(${gpu_core_test} PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(${gpu_core_test} PRIVATE
+                -fsanitize=address,undefined
+            )
+        endforeach()
         target_compile_options(keysearcher_backend_self_test PRIVATE
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
@@ -867,23 +919,6 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_cuda)
-        add_executable(keysearcher_cuda_schedule_tests
-            tests/cuda_schedule_tests.cpp
-        )
-        target_compile_features(keysearcher_cuda_schedule_tests PRIVATE
-            cxx_std_17
-        )
-        target_include_directories(keysearcher_cuda_schedule_tests PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-        )
-        target_link_libraries(keysearcher_cuda_schedule_tests PRIVATE
-            keysearcher::reference
-            keysearcher_cuda
-        )
-        keysearcher_enable_warnings(keysearcher_cuda_schedule_tests)
-        add_test(NAME keysearcher_cuda_schedule
-                 COMMAND keysearcher_cuda_schedule_tests)
-
         add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
         target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
         target_link_libraries(keysearcher_cuda_tests PRIVATE
