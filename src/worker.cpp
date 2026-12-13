@@ -19,6 +19,7 @@
 
 #include "executor_config.hpp"
 #include "http_retry.hpp"
+#include "http_tls.hpp"
 #include "node_state.hpp"
 #include "platform.hpp"
 #include "worker_state.hpp"
@@ -178,6 +179,7 @@ public:
             throw std::runtime_error(std::string("curl initialization failed: ") +
                                      curl_easy_strerror(result));
         }
+        keysearcher::http_tls::validate_backend();
     }
 
     ~CurlRuntime()

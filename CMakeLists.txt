@@ -280,12 +280,24 @@ if(KEYSEARCHER_BUILD_WORKER)
         ${KEYSEARCHER_STATE_PLATFORM_SOURCES}
     )
     add_library(keysearcher_http_retry STATIC src/http_retry.cpp)
+    add_library(keysearcher_http_tls STATIC src/http_tls.cpp)
     target_compile_features(keysearcher_http_retry PUBLIC cxx_std_17)
     target_include_directories(keysearcher_http_retry PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(keysearcher_http_retry PUBLIC CURL::libcurl)
     keysearcher_enable_warnings(keysearcher_http_retry)
+    target_compile_features(keysearcher_http_tls PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_http_tls PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_http_tls PUBLIC CURL::libcurl)
+    if(WIN32)
+        target_compile_definitions(keysearcher_http_tls PRIVATE
+            KEYSEARCHER_REQUIRE_SCHANNEL=1
+        )
+    endif()
+    keysearcher_enable_warnings(keysearcher_http_tls)
     target_compile_features(keysearcher_worker_state PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_state PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -306,6 +318,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher::backend_self_test
         keysearcher::cpu
         keysearcher_http_retry
+        keysearcher_http_tls
         keysearcher_worker_config
         keysearcher_worker_state
         CURL::libcurl
@@ -639,10 +652,15 @@ if(BUILD_TESTING)
                 tests/worker_state_tests.cpp)
         endif()
         add_executable(keysearcher_http_retry_tests tests/http_retry_tests.cpp)
+        add_executable(keysearcher_http_tls_tests tests/http_tls_tests.cpp)
         target_link_libraries(keysearcher_http_retry_tests PRIVATE
             keysearcher_http_retry
         )
         keysearcher_enable_warnings(keysearcher_http_retry_tests)
+        target_link_libraries(keysearcher_http_tls_tests PRIVATE
+            keysearcher_http_tls
+        )
+        keysearcher_enable_warnings(keysearcher_http_tls_tests)
         target_link_libraries(keysearcher_worker_state_tests PRIVATE
             keysearcher_worker_state
         )
@@ -671,6 +689,7 @@ if(BUILD_TESTING)
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
+        add_test(NAME keysearcher_http_tls COMMAND keysearcher_http_tls_tests)
     endif()
 
     if(TARGET keysearcher_fpga)

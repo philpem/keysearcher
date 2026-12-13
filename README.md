@@ -2,7 +2,8 @@
 
 Portable worker and reference code for the distributed CMD05 key search. It
 contains the independent canonical transform, runtime-selected AVX2/SSE2 CPU
-backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux
+backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux and
+Windows CPU
 worker that registers, benchmarks, leases work, reports candidates and
 completes work through worker API v1.
 
@@ -15,11 +16,11 @@ commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-lat
 
 ## Build and test
 
-The Linux worker requires an x86-64 CPU plus libcurl and SQLite development
+The network worker requires an x86-64 CPU plus libcurl and SQLite development
 headers. It uses AVX2 where available and otherwise uses the x86-64 baseline
-SSE2 instruction set. The portable reference library continues to build on
-Windows; the network worker is disabled there until the platform identity and
-credential-storage boundary is implemented.
+SSE2 instruction set. Linux also supports the CUDA and FPGA backends. The
+Windows build currently supports the CPU backend and has a native identity,
+credential-storage and TLS boundary.
 
 On Debian or Ubuntu, install the worker dependency with:
 
