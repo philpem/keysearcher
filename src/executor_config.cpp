@@ -12,6 +12,38 @@
 #include <stdexcept>
 
 namespace keysearcher {
+namespace {
+
+void validate_filename_component(std::string_view value,
+                                 std::string_view description)
+{
+    if (value.empty()) {
+        throw std::invalid_argument(std::string(description) + " must not be empty");
+    }
+    for (const char value_character : value) {
+        const unsigned char character =
+            static_cast<unsigned char>(value_character);
+        if (std::islower(character) == 0 && std::isdigit(character) == 0 &&
+            character != '-') {
+            throw std::invalid_argument(std::string(description) +
+                                        " must contain lowercase letters, digits "
+                                        "or hyphens");
+        }
+    }
+}
+
+void validate_fpga_configuration(const ConfiguredFpga& fpga)
+{
+    validate_filename_component(fpga.name, "FPGA name");
+    if (fpga.transport != "uart") {
+        throw std::invalid_argument("only the FPGA uart transport is supported");
+    }
+    if (fpga.endpoint.empty() || fpga.endpoint.front() != '/') {
+        throw std::invalid_argument("FPGA UART endpoint must be an absolute path");
+    }
+}
+
+}  // namespace
 
 std::string_view backend_kind_name(BackendKind kind)
 {
@@ -20,6 +52,8 @@ std::string_view backend_kind_name(BackendKind kind)
         return "cpu";
     case BackendKind::cuda:
         return "cuda";
+    case BackendKind::fpga:
+        return "fpga";
     }
     throw std::invalid_argument("executor backend kind is invalid");
 }
@@ -37,8 +71,10 @@ std::vector<BackendKind> parse_backend_selection(std::string_view value)
             kind = BackendKind::cpu;
         } else if (name == "cuda") {
             kind = BackendKind::cuda;
+        } else if (name == "fpga") {
+            kind = BackendKind::fpga;
         } else {
-            throw std::invalid_argument("backend list accepts cpu and cuda");
+            throw std::invalid_argument("backend list accepts cpu, cuda and fpga");
         }
         if (std::find(selected.begin(), selected.end(), kind) != selected.end()) {
             throw std::invalid_argument("backend list contains a duplicate: " +
@@ -53,6 +89,27 @@ std::vector<BackendKind> parse_backend_selection(std::string_view value)
     return selected;
 }
 
+ConfiguredFpga parse_fpga_configuration(std::string_view value)
+{
+    const std::size_t equals = value.find('=');
+    const std::size_t colon = value.find(':', equals == std::string_view::npos
+                                                 ? 0U
+                                                 : equals + 1U);
+    if (equals == std::string_view::npos || equals == 0U ||
+        colon == std::string_view::npos || colon == equals + 1U ||
+        colon + 1U == value.size()) {
+        throw std::invalid_argument(
+            "--fpga requires NAME=uart:/absolute/device/path");
+    }
+    ConfiguredFpga fpga{
+        std::string(value.substr(0U, equals)),
+        std::string(value.substr(equals + 1U, colon - equals - 1U)),
+        std::string(value.substr(colon + 1U)),
+    };
+    validate_fpga_configuration(fpga);
+    return fpga;
+}
+
 namespace {
 
 bool selected_gpu(const ExecutorSelection& selection, std::string_view stable_id)
@@ -64,18 +121,7 @@ bool selected_gpu(const ExecutorSelection& selection, std::string_view stable_id
 
 void validate_stable_id(std::string_view stable_id)
 {
-    if (stable_id.empty()) {
-        throw std::invalid_argument("discovered GPU has an empty stable ID");
-    }
-    for (const char value : stable_id) {
-        const unsigned char character = static_cast<unsigned char>(value);
-        if (std::islower(character) == 0 && std::isdigit(character) == 0 &&
-            character != '-') {
-            throw std::invalid_argument(
-                "discovered GPU stable ID is not filename-safe: " +
-                std::string(stable_id));
-        }
-    }
+    validate_filename_component(stable_id, "discovered GPU stable ID");
 }
 
 }  // namespace
@@ -101,7 +147,8 @@ std::vector<ExecutorSpec> resolve_executor_specs(
     std::vector<ExecutorSpec> executors;
     if (selection.enable_cpu) {
         executors.push_back(ExecutorSpec{
-            "cpu", BackendKind::cpu, cpu_threads, cpu_idle_priority, std::nullopt});
+            "cpu", BackendKind::cpu, cpu_threads, cpu_idle_priority,
+            std::nullopt, std::nullopt});
     }
 
     std::vector<std::string> matched_ids;
@@ -123,6 +170,7 @@ std::vector<ExecutorSpec> resolve_executor_specs(
                 0U,
                 false,
                 device.device_index,
+                std::nullopt,
             });
         }
     }
@@ -135,6 +183,29 @@ std::vector<ExecutorSpec> resolve_executor_specs(
     }
     if (selection.require_gpu && matched_ids.empty()) {
         throw std::invalid_argument("no selected GPU is available");
+    }
+
+    if (selection.enable_fpgas) {
+        std::vector<std::string> fpga_names;
+        std::vector<std::string> fpga_endpoints;
+        for (const ConfiguredFpga& fpga : selection.fpgas) {
+            validate_fpga_configuration(fpga);
+            if (std::find(fpga_names.begin(), fpga_names.end(), fpga.name) !=
+                fpga_names.end()) {
+                throw std::invalid_argument("duplicate configured FPGA name: " +
+                                            fpga.name);
+            }
+            if (std::find(fpga_endpoints.begin(), fpga_endpoints.end(),
+                          fpga.endpoint) != fpga_endpoints.end()) {
+                throw std::invalid_argument(
+                    "duplicate configured FPGA endpoint: " + fpga.endpoint);
+            }
+            fpga_names.push_back(fpga.name);
+            fpga_endpoints.push_back(fpga.endpoint);
+            executors.push_back(ExecutorSpec{
+                "fpga-" + fpga.name, BackendKind::fpga, 0U, false,
+                std::nullopt, fpga});
+        }
     }
     if (executors.empty()) {
         throw std::invalid_argument("executor selection produced no usable devices");

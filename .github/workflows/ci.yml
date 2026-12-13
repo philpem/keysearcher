@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
   pull_request:
 
 permissions:
@@ -51,3 +53,19 @@ jobs:
         run: cmake --build build-sanitize --parallel
       - name: Test
         run: ctest --test-dir build-sanitize --output-on-failure
+
+  core-release:
+    name: Core CPU + FPGA + NVIDIA ELF
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build and verify release in pinned toolchain
+        run: ./scripts/build-core-release.sh dist/core
+      - name: Upload master release artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: keysearcher-core-linux-x86_64
+          path: dist/core/
+          if-no-files-found: error

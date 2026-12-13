@@ -1,0 +1,9 @@
+# The core ELF statically includes application dependencies. These entries are
+# the supported Linux/glibc ABI boundary; several are folded into libc by newer
+# glibc releases but remain listed for compatibility with older linkers.
+ld-linux-x86-64.so.2
+libc.so.6
+libdl.so.2
+libm.so.6
+libpthread.so.0
+librt.so.1

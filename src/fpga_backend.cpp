@@ -1,0 +1,452 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * FPGA SearchBackend implementation for the version-2 UART image. The backend
+ * validates capabilities before use, sends at most four complete canonical
+ * fibres per command and retries only idempotent sequence-numbered requests.
+ * A tile match identifies a fibre rather than an exact key, so software
+ * independently enumerates and verifies that fibre before reporting keys.
+ */
+#include <keysearcher/fpga_backend.hpp>
+
+#include "fpga_protocol.hpp"
+
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cerrno>
+#include <cstring>
+#include <iomanip>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace keysearcher {
+namespace {
+
+constexpr unsigned kMaximumAttempts = 4U;
+constexpr std::chrono::seconds kInformationTimeout{5};
+constexpr std::chrono::seconds kSearchTimeout{150};
+
+std::runtime_error system_error(const std::string& operation,
+                                const std::string& path)
+{
+    const int error = errno;
+    return std::runtime_error(operation + " " + path + ": " +
+                              std::strerror(error));
+}
+
+class SerialPort {
+public:
+    explicit SerialPort(const std::string& path) : path_(path)
+    {
+        descriptor_ = open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK |
+                                             O_CLOEXEC);
+        if (descriptor_ < 0) {
+            throw system_error("cannot open FPGA UART", path_);
+        }
+        try {
+            configure();
+        } catch (...) {
+            close(descriptor_);
+            descriptor_ = -1;
+            throw;
+        }
+    }
+
+    SerialPort(const SerialPort&) = delete;
+    SerialPort& operator=(const SerialPort&) = delete;
+
+    ~SerialPort()
+    {
+        if (descriptor_ >= 0) {
+            close(descriptor_);
+        }
+    }
+
+    void write_frame(const std::vector<std::uint8_t>& frame,
+                     std::chrono::steady_clock::time_point deadline)
+    {
+        std::size_t offset = 0U;
+        while (offset < frame.size()) {
+            wait_for(POLLOUT, deadline);
+            const ssize_t written = write(descriptor_, frame.data() + offset,
+                                          frame.size() - offset);
+            if (written > 0) {
+                offset += static_cast<std::size_t>(written);
+            } else if (written < 0 && errno != EINTR && errno != EAGAIN &&
+                       errno != EWOULDBLOCK) {
+                throw system_error("cannot write FPGA UART", path_);
+            }
+        }
+    }
+
+    std::vector<std::uint8_t> read_frame(
+        std::chrono::steady_clock::time_point deadline)
+    {
+        for (;;) {
+            if (read_byte(deadline) != 0xA5U) {
+                continue;
+            }
+            if (read_byte(deadline) != 0x5AU) {
+                continue;
+            }
+            const std::uint8_t version = read_byte(deadline);
+            const std::uint8_t type = read_byte(deadline);
+            if (version != fpga_protocol::kProtocolVersion) {
+                throw std::runtime_error("FPGA UART returned unsupported protocol " +
+                                         std::to_string(version));
+            }
+            std::size_t frame_size = 0U;
+            if (type == 0U) {
+                frame_size = fpga_protocol::kInformationResponseSize;
+            } else if (type == 1U) {
+                frame_size = fpga_protocol::kSearchResponseSize;
+            } else {
+                throw std::runtime_error("FPGA UART returned unknown response type " +
+                                         std::to_string(type));
+            }
+            std::vector<std::uint8_t> frame{0xA5U, 0x5AU, version, type};
+            frame.reserve(frame_size);
+            while (frame.size() < frame_size) {
+                frame.push_back(read_byte(deadline));
+            }
+            return frame;
+        }
+    }
+
+private:
+    void configure()
+    {
+        termios attributes{};
+        if (tcgetattr(descriptor_, &attributes) != 0) {
+            throw system_error("cannot read FPGA UART settings for", path_);
+        }
+        cfmakeraw(&attributes);
+        attributes.c_cflag |= CLOCAL | CREAD;
+        attributes.c_cflag &= static_cast<tcflag_t>(~CSTOPB);
+        if (cfsetispeed(&attributes, B115200) != 0 ||
+            cfsetospeed(&attributes, B115200) != 0 ||
+            tcsetattr(descriptor_, TCSANOW, &attributes) != 0) {
+            throw system_error("cannot configure FPGA UART", path_);
+        }
+        if (tcflush(descriptor_, TCIOFLUSH) != 0) {
+            throw system_error("cannot flush FPGA UART", path_);
+        }
+    }
+
+    void wait_for(short events, std::chrono::steady_clock::time_point deadline)
+    {
+        for (;;) {
+            const auto remaining = deadline - std::chrono::steady_clock::now();
+            if (remaining <= std::chrono::steady_clock::duration::zero()) {
+                throw std::runtime_error("timed out waiting for FPGA UART " + path_);
+            }
+            const auto milliseconds =
+                std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
+            const int timeout = static_cast<int>(std::min<std::int64_t>(
+                milliseconds.count() + 1, 0x7FFFFFFF));
+            pollfd descriptor{descriptor_, events, 0};
+            const int result = poll(&descriptor, 1U, timeout);
+            if (result > 0) {
+                if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                    throw std::runtime_error("FPGA UART disconnected: " + path_);
+                }
+                if ((descriptor.revents & events) != 0) {
+                    return;
+                }
+            } else if (result == 0) {
+                throw std::runtime_error("timed out waiting for FPGA UART " + path_);
+            } else if (errno != EINTR) {
+                throw system_error("cannot poll FPGA UART", path_);
+            }
+        }
+    }
+
+    std::uint8_t read_byte(std::chrono::steady_clock::time_point deadline)
+    {
+        for (;;) {
+            wait_for(POLLIN, deadline);
+            std::uint8_t value = 0U;
+            const ssize_t received = read(descriptor_, &value, 1U);
+            if (received == 1) {
+                return value;
+            }
+            if (received == 0) {
+                throw std::runtime_error("FPGA UART reached end of input: " + path_);
+            }
+            if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                throw system_error("cannot read FPGA UART", path_);
+            }
+        }
+    }
+
+    std::string path_;
+    int descriptor_ = -1;
+};
+
+fpga_protocol::DeviceInformation query_information(SerialPort& port)
+{
+    const std::vector<std::uint8_t> request =
+        fpga_protocol::make_information_request();
+    for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
+        try {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  kInformationTimeout;
+            port.write_frame(request, deadline);
+            const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+            if (frame[3] != 0U) {
+                continue;
+            }
+            return fpga_protocol::parse_information_response(frame);
+        } catch (const std::invalid_argument&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+        } catch (const std::runtime_error&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+        }
+    }
+    throw std::runtime_error("FPGA information request exhausted retries");
+}
+
+void validate_information(const fpga_protocol::DeviceInformation& information)
+{
+    if (information.tile_count != fpga_protocol::kTileCount ||
+        information.lane_count != 256U) {
+        throw std::runtime_error(
+            "FPGA image has incompatible geometry: " +
+            std::to_string(information.tile_count) + " tiles, " +
+            std::to_string(information.lane_count) + " lanes");
+    }
+    if ((information.features & fpga_protocol::kRequiredFeatures) !=
+        fpga_protocol::kRequiredFeatures) {
+        std::ostringstream message;
+        message << "FPGA image lacks required protocol features: 0x" << std::hex
+                << information.features;
+        throw std::runtime_error(message.str());
+    }
+    if (information.slow_clock_hz == 0U || information.fast_clock_hz == 0U) {
+        throw std::runtime_error("FPGA image reported an invalid clock frequency");
+    }
+}
+
+fpga_protocol::SearchResponse exchange_search(
+    SerialPort& port, const std::vector<std::uint8_t>& request,
+    std::uint32_t expected_sequence, std::uint8_t expected_mask)
+{
+    for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
+        try {
+            const auto deadline = std::chrono::steady_clock::now() + kSearchTimeout;
+            port.write_frame(request, deadline);
+            for (;;) {
+                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                if (frame[3] != 1U) {
+                    continue;
+                }
+                const fpga_protocol::SearchResponse response =
+                    fpga_protocol::parse_search_response(frame);
+                if (response.sequence != expected_sequence) {
+                    continue;
+                }
+                if (response.active_mask != expected_mask) {
+                    throw std::runtime_error(
+                        "FPGA response active mask does not match request");
+                }
+                if ((response.match_bitmap & ~response.active_mask) != 0U) {
+                    throw std::runtime_error(
+                        "FPGA response reports a match on an inactive tile");
+                }
+                if (response.status == 0U) {
+                    return response;
+                }
+                if ((response.status & ~0x0005U) != 0U) {
+                    std::ostringstream message;
+                    message << "FPGA rejected a valid request with status 0x"
+                            << std::hex << response.status;
+                    throw std::runtime_error(message.str());
+                }
+                break;
+            }
+        } catch (const std::invalid_argument&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+        } catch (const std::runtime_error&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+        }
+    }
+    throw std::runtime_error("FPGA search request exhausted retries");
+}
+
+std::uint64_t recover_fibre_candidates(
+    std::uint64_t group, const cmd05::Output& target,
+    const CandidateCallback& candidate_callback)
+{
+    std::uint64_t found = 0U;
+    const std::uint32_t candidates = cmd05::fibre_size(group);
+    for (std::uint32_t ordinal = 0U; ordinal < candidates; ++ordinal) {
+        const cmd05::Key key = cmd05::key_for_ordinal(group, ordinal);
+        if (cmd05::verifies(key, target)) {
+            ++found;
+            if (candidate_callback) {
+                candidate_callback(key);
+            }
+        }
+    }
+    if (found == 0U) {
+        throw std::runtime_error(
+            "FPGA reported a matching fibre but software found no candidate");
+    }
+    return found;
+}
+
+std::string hexadecimal(std::uint32_t value)
+{
+    std::ostringstream output;
+    output << std::hex << std::setfill('0') << std::setw(8) << value;
+    return output.str();
+}
+
+class FpgaUartBackend final : public SearchBackend {
+public:
+    explicit FpgaUartBackend(std::string device_path)
+        : device_path_(std::move(device_path))
+    {
+        SerialPort port(device_path_);
+        information_ = query_information(port);
+        validate_information(information_);
+        backend_version_ = "fpga-uart-v2.build-" +
+                           hexadecimal(information_.build_id);
+        configuration_fingerprint_ =
+            backend_version_ + ".tiles-" +
+            std::to_string(information_.tile_count) + ".lanes-" +
+            std::to_string(information_.lane_count) + ".clocks-" +
+            std::to_string(information_.slow_clock_hz) + "-" +
+            std::to_string(information_.fast_clock_hz) + ".features-" +
+            hexadecimal(information_.features);
+    }
+
+    std::string_view kind() const noexcept override
+    {
+        return "fpga";
+    }
+
+    std::string_view backend_version() const noexcept override
+    {
+        return backend_version_;
+    }
+
+    std::string_view configuration_fingerprint() const noexcept override
+    {
+        return configuration_fingerprint_;
+    }
+
+    std::uint64_t benchmark() const override
+    {
+        constexpr std::uint64_t kBenchmarkFirstGroup = 0x12F684C26ULL;
+        const cmd05::Output unlikely_target{0xFFU, 0xFFU, 0xFFU, 0xFFU,
+                                            0xFFU, 0xFFU, 0xFFU, 0xFFU};
+        const auto start = std::chrono::steady_clock::now();
+        const SearchResult result = search(
+            kBenchmarkFirstGroup,
+            kBenchmarkFirstGroup + fpga_protocol::kTileCount, unlikely_target,
+            {}, {});
+        const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - start)
+                                     .count();
+        if (nanoseconds <= 0) {
+            throw std::runtime_error("FPGA benchmark clock did not advance");
+        }
+        const std::uint64_t rate =
+            result.candidates_tested * 1000000000ULL /
+            static_cast<std::uint64_t>(nanoseconds);
+        return rate == 0U ? 1U : rate;
+    }
+
+    SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
+                        const cmd05::Output& target,
+                        const CandidateCallback& candidate_callback,
+                        const ProgressCallback& progress_callback) const override
+    {
+        if (end_group < first_group || end_group > cmd05::kCanonicalGroupCount) {
+            throw std::out_of_range("FPGA search fibre interval is invalid");
+        }
+        SerialPort port(device_path_);
+        const fpga_protocol::DeviceInformation current_information =
+            query_information(port);
+        validate_information(current_information);
+        if (current_information.build_id != information_.build_id) {
+            throw std::runtime_error(
+                "FPGA image changed after executor registration");
+        }
+
+        SearchResult result{};
+        std::uint32_t sequence = 1U;
+        for (std::uint64_t batch_first = first_group; batch_first < end_group;) {
+            const std::size_t group_count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(end_group - batch_first,
+                                        fpga_protocol::kTileCount));
+            std::array<std::uint64_t, fpga_protocol::kTileCount> groups{};
+            for (std::size_t tile = 0U; tile < group_count; ++tile) {
+                groups[tile] = batch_first + tile;
+            }
+            const std::vector<std::uint8_t> request =
+                fpga_protocol::make_search_request(groups, group_count, sequence,
+                                                   target);
+            const std::uint8_t active_mask =
+                static_cast<std::uint8_t>((1U << group_count) - 1U);
+            const fpga_protocol::SearchResponse response = exchange_search(
+                port, request, sequence, active_mask);
+
+            for (std::size_t tile = 0U; tile < group_count; ++tile) {
+                const std::uint64_t group = groups[tile];
+                result.candidates_tested += cmd05::fibre_size(group);
+                if ((response.match_bitmap & (1U << tile)) != 0U) {
+                    result.candidates_found += recover_fibre_candidates(
+                        group, target, candidate_callback);
+                }
+            }
+            batch_first += group_count;
+            if (progress_callback) {
+                progress_callback(batch_first - first_group);
+            }
+            ++sequence;
+        }
+        return result;
+    }
+
+private:
+    std::string device_path_;
+    fpga_protocol::DeviceInformation information_{};
+    std::string backend_version_;
+    std::string configuration_fingerprint_;
+};
+
+}  // namespace
+
+std::unique_ptr<SearchBackend> make_fpga_uart_backend(
+    std::string operator_name, std::string device_path)
+{
+    if (operator_name.empty()) {
+        throw std::invalid_argument("FPGA operator name must not be empty");
+    }
+    if (device_path.empty()) {
+        throw std::invalid_argument("FPGA UART path must not be empty");
+    }
+    return std::make_unique<FpgaUartBackend>(std::move(device_path));
+}
+
+}  // namespace keysearcher
