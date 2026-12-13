@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.7.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
 find_package(Threads REQUIRED)
 

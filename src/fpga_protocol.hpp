@@ -10,7 +10,6 @@
 
 #include <keysearcher/cmd05.hpp>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -18,7 +17,8 @@
 namespace keysearcher::fpga_protocol {
 
 inline constexpr std::uint8_t kProtocolVersion = 2U;
-inline constexpr std::size_t kTileCount = 4U;
+inline constexpr std::size_t kMaximumTileCount = 8U;
+inline constexpr std::uint16_t kLanesPerTile = 64U;
 inline constexpr std::uint32_t kRequiredFeatures = 0x1FU;
 inline constexpr std::size_t kInformationResponseSize = 25U;
 inline constexpr std::size_t kSearchResponseSize = 22U;
@@ -44,12 +44,13 @@ std::uint16_t crc16(const std::uint8_t* data, std::size_t size);
 
 std::vector<std::uint8_t> make_information_request();
 
-// Groups occupy tiles zero through group_count-1. Unused descriptors are zero
-// and excluded by the active mask. The target byte order is the canonical
-// eight-byte CMD05 output order used by the software verifier.
+// Groups occupy tiles zero through groups.size()-1. The request contains one
+// descriptor for every physical tile reported by the information response;
+// unused descriptors are zero and excluded by the active mask. The target byte
+// order is the canonical eight-byte CMD05 output order used by the verifier.
 std::vector<std::uint8_t> make_search_request(
-    const std::array<std::uint64_t, kTileCount>& groups,
-    std::size_t group_count, std::uint32_t sequence,
+    const std::vector<std::uint64_t>& groups, std::size_t tile_count,
+    std::uint32_t sequence,
     const cmd05::Output& target);
 
 DeviceInformation parse_information_response(

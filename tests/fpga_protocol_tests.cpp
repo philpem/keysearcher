@@ -33,6 +33,19 @@ bool rejects_information(const std::vector<std::uint8_t>& frame)
     return false;
 }
 
+bool rejects_search_request(const std::vector<std::uint64_t>& groups,
+                            std::size_t tile_count,
+                            const keysearcher::cmd05::Output& target)
+{
+    try {
+        (void)keysearcher::fpga_protocol::make_search_request(
+            groups, tile_count, 1U, target);
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 int main()
@@ -73,10 +86,9 @@ int main()
 
     const keysearcher::cmd05::Output target{
         0xA0U, 0x86U, 0x0CU, 0x28U, 0x4EU, 0x94U, 0xB9U, 0xB6U};
-    const std::array<std::uint64_t, kTileCount> groups{
-        0x12F684C26ULL, 1U, 0U, 0U};
+    const std::vector<std::uint64_t> groups{0x12F684C26ULL, 1U};
     const std::vector<std::uint8_t> search_request =
-        make_search_request(groups, 2U, 0x12345678U, target);
+        make_search_request(groups, 4U, 0x12345678U, target);
     if (search_request.size() != 66U || search_request[3] != 0x78U ||
         search_request[6] != 0x12U || search_request[15] != 0x03U ||
         !std::equal(target.begin(), target.end(), search_request.begin() + 7) ||
@@ -86,6 +98,33 @@ int main()
         search_request[25] != 0x68U || search_request[26] != 0x2FU ||
         search_request[27] != 0x01U) {
         std::cerr << "search request differs from canonical fibre fixture\n";
+        return EXIT_FAILURE;
+    }
+
+    // Protocol v2 uses the information response to select the request length.
+    // This fixture is independently shared with the seven-tile host utility.
+    const std::vector<std::uint64_t> seven_groups{0U, 1U, 2U, 3U,
+                                                  4U, 5U, 6U};
+    const std::vector<std::uint8_t> seven_tile_request =
+        make_search_request(seven_groups, 7U, 3U, target);
+    const std::vector<std::uint8_t> expected_last_descriptor{
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x06U, 0x06U, 0x00U, 0x00U, 0x00U, 0x00U};
+    if (seven_tile_request.size() != 102U ||
+        seven_tile_request[15] != 0x7FU ||
+        !std::equal(expected_last_descriptor.begin(),
+                    expected_last_descriptor.end(),
+                    seven_tile_request.begin() + 88) ||
+        seven_tile_request[100] != 0x70U ||
+        seven_tile_request[101] != 0x17U) {
+        std::cerr << "seven-tile request differs from protocol-v2 fixture\n";
+        return EXIT_FAILURE;
+    }
+    if (!rejects_search_request({}, 7U, target) ||
+        !rejects_search_request({0U}, 0U, target) ||
+        !rejects_search_request({0U}, 9U, target) ||
+        !rejects_search_request({0U, 1U}, 1U, target)) {
+        std::cerr << "search request encoder accepted invalid geometry\n";
         return EXIT_FAILURE;
     }
     const std::uint16_t request_crc = crc16(search_request.data(), 64U);
