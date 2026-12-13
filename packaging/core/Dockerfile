@@ -13,8 +13,8 @@ ENV SOURCE_DATE_EPOCH=1797120000
 ENV STATIC_PREFIX=/opt/keysearcher-static
 
 # Build dependency sources in an intermediate stage. The following
-# `dependencies` stage copies only installed libraries and licences, producing
-# a stable cache boundary that does not retain archives or dependency objects.
+# `dependency-cache` stage copies only installed libraries and licences into a
+# scratch image. This avoids duplicating the large CUDA base image in CI cache.
 FROM toolchain AS dependency-build
 WORKDIR /tmp/dependencies
 
@@ -80,12 +80,15 @@ RUN install -d /opt/keysearcher-dependency-licenses && \
     install -m 0644 "openssl-${OPENSSL_VERSION}/LICENSE.txt" \
         /opt/keysearcher-dependency-licenses/openssl-Apache-2.0.txt
 
-FROM toolchain AS dependencies
+FROM scratch AS dependency-cache
 COPY --from=dependency-build /opt/keysearcher-static/ /opt/keysearcher-static/
 COPY --from=dependency-build /opt/keysearcher-dependency-licenses/ \
     /opt/keysearcher-dependency-licenses/
 
-FROM dependencies AS build
+FROM toolchain AS build
+COPY --from=dependency-cache /opt/keysearcher-static/ /opt/keysearcher-static/
+COPY --from=dependency-cache /opt/keysearcher-dependency-licenses/ \
+    /opt/keysearcher-dependency-licenses/
 WORKDIR /source
 COPY . .
 RUN cmake -S . -B /build -G Ninja \
