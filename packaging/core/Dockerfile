@@ -2,7 +2,7 @@
 #
 # Reproducible core worker build. The CUDA image is pinned to its amd64 digest;
 # network dependency archives are independently pinned and verified before use.
-FROM nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:5645fec64549cc35930eee9d85aafd2b0006c0c3f22632be5a1d85e2604e9749 AS build
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:5645fec64549cc35930eee9d85aafd2b0006c0c3f22632be5a1d85e2604e9749 AS toolchain
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install --yes --no-install-recommends \
@@ -11,6 +11,11 @@ RUN apt-get update && apt-get install --yes --no-install-recommends \
 
 ENV SOURCE_DATE_EPOCH=1797120000
 ENV STATIC_PREFIX=/opt/keysearcher-static
+
+# Build dependency sources in an intermediate stage. The following
+# `dependencies` stage copies only installed libraries and licences, producing
+# a stable cache boundary that does not retain archives or dependency objects.
+FROM toolchain AS dependency-build
 WORKDIR /tmp/dependencies
 
 ARG OPENSSL_VERSION=3.5.10
@@ -69,6 +74,18 @@ RUN curl --fail --location --show-error --silent \
         -c "sqlite-amalgamation-${SQLITE_VERSION}/sqlite3.c" -o sqlite3.o && \
     ar rcs "${STATIC_PREFIX}/lib/libsqlite3.a" sqlite3.o
 
+RUN install -d /opt/keysearcher-dependency-licenses && \
+    install -m 0644 "curl-${CURL_VERSION}/COPYING" \
+        /opt/keysearcher-dependency-licenses/curl.txt && \
+    install -m 0644 "openssl-${OPENSSL_VERSION}/LICENSE.txt" \
+        /opt/keysearcher-dependency-licenses/openssl-Apache-2.0.txt
+
+FROM toolchain AS dependencies
+COPY --from=dependency-build /opt/keysearcher-static/ /opt/keysearcher-static/
+COPY --from=dependency-build /opt/keysearcher-dependency-licenses/ \
+    /opt/keysearcher-dependency-licenses/
+
+FROM dependencies AS build
 WORKDIR /source
 COPY . .
 RUN cmake -S . -B /build -G Ninja \
@@ -99,9 +116,10 @@ RUN install -d /release/licenses && \
     env -u LD_LIBRARY_PATH -u LD_PRELOAD \
         /release/keysearcher-linux-x86_64 --list-devices && \
     install -m 0644 LICENSE /release/licenses/keysearcher-GPL-3.0-or-later.txt && \
-    install -m 0644 "/tmp/dependencies/curl-${CURL_VERSION}/COPYING" \
+    install -m 0644 /opt/keysearcher-dependency-licenses/curl.txt \
         /release/licenses/curl.txt && \
-    install -m 0644 "/tmp/dependencies/openssl-${OPENSSL_VERSION}/LICENSE.txt" \
+    install -m 0644 \
+        /opt/keysearcher-dependency-licenses/openssl-Apache-2.0.txt \
         /release/licenses/openssl-Apache-2.0.txt && \
     install -m 0644 /usr/share/doc/cuda-cudart-12-4/copyright \
         /release/licenses/NVIDIA-CUDA-runtime.txt && \

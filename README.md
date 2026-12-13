@@ -61,10 +61,11 @@ Pull requests build and verify the same release recipe. A push or merge to
 artifact. The core job's `DT_NEEDED` allow-list deliberately permits only the
 Linux/glibc boundary; it fails if curl, SQLite, OpenSSL, the CUDA runtime or the
 C++ support libraries accidentally become dynamic runtime dependencies. Hosted
-CI stores the complete BuildKit layer graph in GitHub's branch-scoped cache, so
-source-only changes reuse the pinned CUDA image and prebuilt static dependencies.
-Cache export is an optimization rather than a release requirement: an export
-failure does not suppress an otherwise verified artifact.
+CI stores the clean dependency stage in GitHub's branch-scoped cache, so
+source-only changes reuse the pinned CUDA toolchain and prebuilt static
+dependencies without uploading project build objects. Cache export is an
+optimization rather than a release requirement: an export failure does not
+suppress an otherwise verified artifact.
 
 ### CUDA engine from source
 
