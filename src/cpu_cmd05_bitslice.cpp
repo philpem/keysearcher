@@ -225,22 +225,28 @@ inline Bits ternary_word(Bits input2, Bits input1, Bits input0)
 
     if constexpr (cost2 <= cost1 && cost2 <= cost0) {
         Bits low = truth2<input2_low>(input1, input0);
-        if constexpr (input2_low == input2_high)
+        if constexpr (input2_low == input2_high) {
             return low;
-        Bits high = truth2<input2_high>(input1, input0);
-        return low ^ (input2 & (low ^ high));
+        } else {
+            Bits high = truth2<input2_high>(input1, input0);
+            return low ^ (input2 & (low ^ high));
+        }
     } else if constexpr (cost1 <= cost0) {
         Bits low = truth2<input1_low>(input2, input0);
-        if constexpr (input1_low == input1_high)
+        if constexpr (input1_low == input1_high) {
             return low;
-        Bits high = truth2<input1_high>(input2, input0);
-        return low ^ (input1 & (low ^ high));
+        } else {
+            Bits high = truth2<input1_high>(input2, input0);
+            return low ^ (input1 & (low ^ high));
+        }
     } else {
         Bits low = truth2<input0_low>(input2, input1);
-        if constexpr (input0_low == input0_high)
+        if constexpr (input0_low == input0_high) {
             return low;
-        Bits high = truth2<input0_high>(input2, input1);
-        return low ^ (input0 & (low ^ high));
+        } else {
+            Bits high = truth2<input0_high>(input2, input1);
+            return low ^ (input0 & (low ^ high));
+        }
     }
 }
 
