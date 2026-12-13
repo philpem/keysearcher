@@ -103,6 +103,12 @@ backend kind, bearer credential, current assignment checkpoint and pending
 idempotency keys. A CPU identity cannot be reused for a CUDA or FPGA backend.
 The database and its SQLite sidecars are created for owner-only access and must
 remain private. Plain HTTP is rejected except for localhost development.
+GET requests and idempotent POST and PUT requests retry transient network
+failures and HTTP 408, 425, 429, 500, 502, 503 and 504 responses up to four
+attempts. Retries use bounded exponential delays, honor a server `Retry-After`
+value up to 30 seconds and keep the same durable idempotency key across attempts
+and process restarts. Certificate, request and local response-buffer failures
+remain fatal rather than being hidden by retries.
 
 ```sh
 ./build/keysearcher_worker \
