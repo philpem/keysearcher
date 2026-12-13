@@ -13,6 +13,7 @@
 #include <exception>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace keysearcher {
 namespace {
@@ -81,8 +82,9 @@ keysearcher_gpu_status forward_progress(
 class ProviderBackend final : public SearchBackend {
 public:
     ProviderBackend(const keysearcher_gpu_provider_v1& provider,
-                    unsigned device_index)
-        : provider_(provider)
+                    unsigned device_index,
+                    std::shared_ptr<void> library_lifetime = {})
+        : library_lifetime_(std::move(library_lifetime)), provider_(provider)
     {
         std::array<char, kErrorCapacity> error{};
         const keysearcher_gpu_status status = provider_.create_device(
@@ -191,6 +193,9 @@ public:
     }
 
 private:
+    /* Declared first so it is destroyed last, after all provider function
+     * pointers and the provider-owned device handle are no longer usable. */
+    std::shared_ptr<void> library_lifetime_;
     keysearcher_gpu_provider_v1 provider_;
     void* handle_ = nullptr;
     std::string provider_name_;
@@ -198,7 +203,9 @@ private:
     std::string configuration_fingerprint_;
 };
 
-void validate_provider(const keysearcher_gpu_provider_v1& provider)
+}  // namespace
+
+void validate_gpu_provider(const keysearcher_gpu_provider_v1& provider)
 {
     if (provider.struct_size < sizeof(provider) ||
         provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
@@ -214,12 +221,10 @@ void validate_provider(const keysearcher_gpu_provider_v1& provider)
                          KEYSEARCHER_GPU_VERSION_CAPACITY, "provider version");
 }
 
-}  // namespace
-
 ProviderDiscoveryResult discover_provider_devices(
     const keysearcher_gpu_provider_v1& provider)
 {
-    validate_provider(provider);
+    validate_gpu_provider(provider);
     ProviderDiscoveryResult discovery;
     for (std::uint32_t ordinal = 0U; ordinal < kMaximumProviderDevices; ++ordinal) {
         keysearcher_gpu_device_info_v1 device{};
@@ -253,11 +258,27 @@ ProviderDiscoveryResult discover_provider_devices(
     return discovery;
 }
 
+ProviderDiscoveryResult discover_provider_devices(
+    const GpuProviderInstance& provider)
+{
+    return discover_provider_devices(provider.table);
+}
+
 std::unique_ptr<SearchBackend> make_provider_backend(
     const keysearcher_gpu_provider_v1& provider, unsigned device_index)
 {
-    validate_provider(provider);
+    validate_gpu_provider(provider);
     auto backend = std::make_unique<ProviderBackend>(provider, device_index);
+    backend->set_identity();
+    return backend;
+}
+
+std::unique_ptr<SearchBackend> make_provider_backend(
+    const GpuProviderInstance& provider, unsigned device_index)
+{
+    validate_gpu_provider(provider.table);
+    auto backend = std::make_unique<ProviderBackend>(
+        provider.table, device_index, provider.library_lifetime);
     backend->set_identity();
     return backend;
 }

@@ -30,11 +30,26 @@ struct ProviderDiscoveryResult {
     std::vector<std::string> warnings;
 };
 
+/* A provider table does not own the code containing its function pointers.
+ * Dynamic providers attach their shared-library lifetime here so backends may
+ * safely outlive discovery and registry objects. Built-in providers leave the
+ * lifetime empty. */
+struct GpuProviderInstance {
+    keysearcher_gpu_provider_v1 table;
+    std::shared_ptr<void> library_lifetime;
+};
+
+void validate_gpu_provider(const keysearcher_gpu_provider_v1& provider);
+
 ProviderDiscoveryResult discover_provider_devices(
     const keysearcher_gpu_provider_v1& provider);
+ProviderDiscoveryResult discover_provider_devices(
+    const GpuProviderInstance& provider);
 
 std::unique_ptr<SearchBackend> make_provider_backend(
     const keysearcher_gpu_provider_v1& provider, unsigned device_index);
+std::unique_ptr<SearchBackend> make_provider_backend(
+    const GpuProviderInstance& provider, unsigned device_index);
 
 }  // namespace keysearcher
 

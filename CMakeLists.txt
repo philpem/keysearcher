@@ -73,6 +73,29 @@ else()
         target_compile_options(keysearcher_gpu_provider_adapter PRIVATE -Werror)
     endif()
 endif()
+
+# Optional vendor GPU implementations are shared objects loaded only on Linux.
+# Keeping the loader separate means the core worker has no CUDA, HIP or SYCL
+# runtime dependency when the corresponding provider is not installed.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(keysearcher_gpu_provider_loader STATIC
+        src/gpu_provider_loader.cpp
+    )
+    target_compile_features(keysearcher_gpu_provider_loader PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_gpu_provider_loader
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_gpu_provider_loader PUBLIC
+        keysearcher_gpu_provider_adapter
+        ${CMAKE_DL_LIBS}
+    )
+    target_compile_options(keysearcher_gpu_provider_loader PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_gpu_provider_loader PRIVATE -Werror)
+    endif()
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_library(keysearcher_cpu_bitslice_avx2 OBJECT
@@ -327,6 +350,49 @@ if(BUILD_TESTING)
     target_link_libraries(keysearcher_gpu_provider_abi_tests PRIVATE
         keysearcher_gpu_provider_adapter
     )
+    if(TARGET keysearcher_gpu_provider_loader)
+        add_library(keysearcher_mock_dynamic_gpu_provider SHARED
+            tests/mock_dynamic_gpu_provider.cpp
+        )
+        add_library(keysearcher_not_gpu_provider SHARED
+            tests/not_gpu_provider.cpp
+        )
+        foreach(provider_test_library IN ITEMS
+                keysearcher_mock_dynamic_gpu_provider
+                keysearcher_not_gpu_provider)
+            target_compile_features(${provider_test_library} PRIVATE cxx_std_17)
+            target_include_directories(${provider_test_library} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include
+            )
+            target_compile_options(${provider_test_library} PRIVATE
+                -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+            )
+            if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+                target_compile_options(${provider_test_library} PRIVATE -Werror)
+            endif()
+        endforeach()
+
+        add_executable(keysearcher_gpu_provider_loader_tests
+            tests/gpu_provider_loader_tests.cpp
+        )
+        target_compile_features(keysearcher_gpu_provider_loader_tests PRIVATE
+            cxx_std_17
+        )
+        target_include_directories(keysearcher_gpu_provider_loader_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_gpu_provider_loader_tests PRIVATE
+            keysearcher_gpu_provider_loader
+        )
+        target_compile_options(keysearcher_gpu_provider_loader_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_gpu_provider_loader_tests PRIVATE
+                -Werror
+            )
+        endif()
+    endif()
     if(MSVC)
         target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE /W4)
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
@@ -383,6 +449,20 @@ if(BUILD_TESTING)
         target_link_options(keysearcher_gpu_provider_adapter PRIVATE
             -fsanitize=address,undefined
         )
+        if(TARGET keysearcher_gpu_provider_loader)
+            foreach(provider_loader_target IN ITEMS
+                    keysearcher_gpu_provider_loader
+                    keysearcher_gpu_provider_loader_tests
+                    keysearcher_mock_dynamic_gpu_provider
+                    keysearcher_not_gpu_provider)
+                target_compile_options(${provider_loader_target} PRIVATE
+                    -fsanitize=address,undefined -fno-omit-frame-pointer
+                )
+                target_link_options(${provider_loader_target} PRIVATE
+                    -fsanitize=address,undefined
+                )
+            endforeach()
+        endif()
         if(TARGET keysearcher_worker)
             target_compile_options(keysearcher_http_retry PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -421,6 +501,13 @@ if(BUILD_TESTING)
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)
+    if(TARGET keysearcher_gpu_provider_loader_tests)
+        add_test(NAME keysearcher_gpu_provider_loader
+            COMMAND keysearcher_gpu_provider_loader_tests
+                $<TARGET_FILE:keysearcher_mock_dynamic_gpu_provider>
+                $<TARGET_FILE:keysearcher_not_gpu_provider>
+        )
+    endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
             CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
