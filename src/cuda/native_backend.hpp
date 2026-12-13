@@ -3,7 +3,7 @@
  *
  * Internal entry points from the CUDA provider shim to the existing optimized
  * implementation. They are deliberately excluded from the public provider
- * contract; only cuda_provider.cpp may translate them across ABI v1.
+ * contract; only provider.cpp may translate them across ABI v1.
  */
 #ifndef KEYSEARCHER_CUDA_NATIVE_BACKEND_HPP
 #define KEYSEARCHER_CUDA_NATIVE_BACKEND_HPP

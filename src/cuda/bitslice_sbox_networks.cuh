@@ -1,17 +1,12 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Three-input LOP3 networks for the six CMD $05 S-box truth tables.
- *
- * Each function is an exact SAT-synthesised network of three-input Boolean
- * operations. Reduced Shannon decompositions supplied the initial size bounds;
- * the exact searches were free to choose arbitrary intermediate functions.
- * S-box 5 has independent output and feedback networks; searching the two
- * functions separately produced fewer operations than the previous joint
- * representation.
+ * Three-input CUDA LOP3 networks for the six CMD05 substitution-box truth
+ * tables. This generated straight-line code is separate from cipher
+ * orchestration because its intermediate nodes have no domain meaning.
  *
  * Input numbering matches the S-box truth-table index: input0 is the least
- * significant index bit. Each assignment below is one native lop3.b32.
+ * significant index bit. Each assignment below is one native `lop3.b32`.
  */
 
 #pragma once

@@ -1,0 +1,350 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Production CUDA fibre search. A preparation kernel computes the CMD05
+ * round-23 output shared by a bounded fibre segment. The main kernel then
+ * transposes up to 32 keys per CUDA thread and evaluates rounds 22 through 0
+ * with word-bitsliced nonlinear-function state.
+ */
+#include "internal.hpp"
+#include "scalar_core.cuh"
+#include "fibre_device.cuh"
+
+#include <keysearcher/cmd05.hpp>
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace keysearcher::cuda {
+namespace {
+
+void check_cuda(cudaError_t status, const char* operation)
+{
+    if (status != cudaSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " +
+                                 cudaGetErrorString(status));
+    }
+}
+
+void upload_target(const Target& target)
+{
+    check_cuda(cudaMemcpyToSymbol(expected, target.data(), target.size()),
+               "copy CUDA fibre target");
+}
+
+void print_key(const std::uint8_t key[7])
+{
+    for (int index = 0; index < 7; ++index) {
+        std::printf("%02X ", key[index]);
+    }
+    std::putchar('"');
+    for (int index = 0; index < 7; ++index) {
+        std::putchar(std::isprint(key[index]) ? key[index] : '.');
+    }
+    std::putchar('"');
+}
+
+__device__ __forceinline__ void record_fibre_match(
+        uint64_t group, uint32_t candidate, const uint8_t key[7],
+        uint64_t *match_count, FibreMatch *matches)
+{
+    unsigned long long slot = atomicAdd(
+        reinterpret_cast<unsigned long long *>(match_count), 1ULL);
+    if (slot >= kFibreMatchCapacity)
+        return;
+    matches[slot].group = group;
+    matches[slot].candidate = candidate;
+#pragma unroll
+    for (unsigned byte = 0; byte < 7; byte++)
+        matches[slot].key[byte] = key[byte];
+}
+
+/* Compute h23 with all GPU lanes occupied.  A record is deliberately much
+ * smaller than its fibre, so repeating this preparation costs less than one
+ * tenth of one percent of the remaining per-candidate NLF work while keeping
+ * search blocks bounded and load-balanced. */
+__global__ __launch_bounds__(256, 4)
+void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
+                          const uint16_t *pair_choices)
+{
+    __shared__ uint8_t sbox[6 * 64];
+    for (int i = threadIdx.x; i < 6 * 64; i += blockDim.x)
+        sbox[i] = sbox_bit(i / 64, i % 64);
+    __syncthreads();
+
+    uint64_t tid = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= work_count)
+        return;
+
+    FibreWork item = work[tid];
+    uint8_t key[7];
+    unpack_pair(pair_choices[item.pair_offset[0]], &key[0], &key[6]);
+    unpack_pair(pair_choices[item.pair_offset[1]], &key[1], &key[5]);
+    unpack_pair(pair_choices[item.pair_offset[2]], &key[2], &key[4]);
+    key[3] = item.middle_byte;
+    work[tid].first_round_output = first_round_output(key, sbox);
+}
+
+#include "bitslice_core.cuh"
+
+/* One block consumes the same bounded fibre record as the scalar kernel.
+ * Each of its 128 threads owns up to 32 consecutive candidates. */
+__global__ __launch_bounds__(128, 2)
+void fibre_bitslice_search_kernel(
+        const FibreWork *work, const uint16_t *pair_choices, uint64_t *match,
+        FibreMatch *matches)
+{
+    __shared__ FibreWork item;
+    __shared__ uint32_t key_planes[128][56];
+
+    if (threadIdx.x == 0)
+        item = work[blockIdx.x];
+    __syncthreads();
+
+    uint32_t first_local = threadIdx.x * 32;
+    if (first_local >= item.candidate_count)
+        return;
+
+    uint32_t data[8][8];
+    uint32_t active = bitslice_load_fibre_group(
+        item, pair_choices, first_local, key_planes[threadIdx.x], data);
+    active = bitslice_finish_after_first_round(
+        key_planes[threadIdx.x], data, active, true);
+    if (active == 0)
+        return;
+
+    while (active != 0) {
+        unsigned lane = __ffs(active) - 1;
+        uint8_t key[7];
+#pragma unroll
+        for (unsigned byte = 0; byte < 7; byte++) {
+            uint8_t value = 0;
+#pragma unroll
+            for (unsigned bit = 0; bit < 8; bit++) {
+                value |= static_cast<uint8_t>(
+                    ((key_planes[threadIdx.x][byte * 8 + bit] >> lane) & 1u)
+                    << bit);
+            }
+            key[byte] = value;
+        }
+        record_fibre_match(item.group,
+            item.first_candidate + first_local + lane, key, match, matches);
+        active &= active - 1;
+    }
+}
+
+
+/* Each block owns one bounded fibre segment.  Threads enumerate independent
+ * ordered byte-pair choices, but all begin at round 22 using the h23 byte
+ * produced by fibre_prepare_kernel(). */
+__global__ __launch_bounds__(256, 4)
+void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
+                         uint64_t *match, FibreMatch *matches)
+{
+    __shared__ uint8_t sbox[6 * 64];
+    __shared__ FibreWork item;
+
+    for (int i = threadIdx.x; i < 6 * 64; i += blockDim.x)
+        sbox[i] = sbox_bit(i / 64, i % 64);
+    if (threadIdx.x == 0)
+        item = work[blockIdx.x];
+    __syncthreads();
+
+    for (uint32_t local = threadIdx.x; local < item.candidate_count;
+         local += blockDim.x) {
+        uint32_t ordinal = item.first_candidate + local;
+        uint32_t pair_index0 = ordinal % item.pair_count[0];
+        ordinal /= item.pair_count[0];
+        uint32_t pair_index1 = ordinal % item.pair_count[1];
+        ordinal /= item.pair_count[1];
+        uint32_t pair_index2 = ordinal;
+
+        uint8_t key[7];
+        unpack_pair(pair_choices[item.pair_offset[0] + pair_index0],
+                    &key[0], &key[6]);
+        unpack_pair(pair_choices[item.pair_offset[1] + pair_index1],
+                    &key[1], &key[5]);
+        unpack_pair(pair_choices[item.pair_offset[2] + pair_index2],
+                    &key[2], &key[4]);
+        key[3] = item.middle_byte;
+
+        if (cmd05_after_first_round<true>(key, item.first_round_output,
+                                           NULL, sbox)) {
+            record_fibre_match(item.group, item.first_candidate + local, key,
+                               match, matches);
+        }
+    }
+}
+
+
+}  // namespace
+
+SearchResult search_fibres(
+    const FibreDomain& domain, std::uint64_t first_group,
+    std::uint64_t group_count, std::uint64_t limit, const Target& target,
+    const char* label, FibreKernel kernel,
+    const CandidateCallback* candidate_callback,
+    const ProgressCallback* progress_callback)
+{
+    constexpr std::size_t kWorkCapacity = 8192;
+    constexpr std::uint64_t kCandidatesPerLaunch = UINT64_C(1) << 22;
+    std::vector<FibreWork> host_work;
+    host_work.reserve(kWorkCapacity);
+    FibreWorkSource source(domain, first_group, group_count);
+
+    FibreWork* device_work = nullptr;
+    std::uint16_t* device_pair_choices = nullptr;
+    std::uint64_t* device_match = nullptr;
+    FibreMatch* device_matches = nullptr;
+    std::vector<FibreMatch> host_matches(kFibreMatchCapacity);
+
+    upload_target(target);
+    check_cuda(cudaMalloc(&device_work, kWorkCapacity * sizeof(FibreWork)),
+               "allocate CUDA fibre work");
+    check_cuda(cudaMalloc(&device_pair_choices,
+                          domain.pair_choices.size() * sizeof(std::uint16_t)),
+               "allocate CUDA fibre pair choices");
+    check_cuda(cudaMalloc(&device_match, sizeof(std::uint64_t)),
+               "allocate CUDA fibre match count");
+    check_cuda(cudaMalloc(&device_matches,
+                          kFibreMatchCapacity * sizeof(FibreMatch)),
+               "allocate CUDA fibre matches");
+    check_cuda(cudaMemcpy(device_pair_choices, domain.pair_choices.data(),
+                          domain.pair_choices.size() * sizeof(std::uint16_t),
+                          cudaMemcpyHostToDevice),
+               "copy CUDA fibre pair choices");
+
+    if (limit != 0) {
+        std::printf("%s: %llu groups, at most %llu candidates\n", label,
+                    static_cast<unsigned long long>(group_count),
+                    static_cast<unsigned long long>(limit));
+    } else if (first_group == 0 && group_count == domain.group_count) {
+        std::printf("%s: %llu groups, %llu candidates\n", label,
+                    static_cast<unsigned long long>(group_count),
+                    static_cast<unsigned long long>(domain.candidate_count));
+    } else {
+        std::printf("%s: %llu groups, all candidates in range\n", label,
+                    static_cast<unsigned long long>(group_count));
+    }
+
+    std::uint64_t tested = 0;
+    std::uint64_t total_matches = 0;
+    const auto start_time = std::chrono::steady_clock::now();
+    while (limit == 0 || tested < limit) {
+        host_work.clear();
+        std::uint64_t launch_candidates = 0;
+        while (host_work.size() < kWorkCapacity &&
+               launch_candidates < kCandidatesPerLaunch &&
+               (limit == 0 || tested + launch_candidates < limit)) {
+            const std::uint64_t remaining_launch =
+                kCandidatesPerLaunch - launch_candidates;
+            const std::uint64_t remaining_limit = limit == 0
+                ? remaining_launch : limit - tested - launch_candidates;
+            const auto maximum = static_cast<std::uint32_t>(
+                std::min(remaining_launch, remaining_limit));
+            FibreWork item{};
+            if (!source.next(&item, maximum)) {
+                break;
+            }
+            launch_candidates += item.candidate_count;
+            host_work.push_back(item);
+        }
+        if (host_work.empty()) {
+            break;
+        }
+
+        check_cuda(cudaMemcpy(device_work, host_work.data(),
+                              host_work.size() * sizeof(FibreWork),
+                              cudaMemcpyHostToDevice),
+                   "copy CUDA fibre work");
+        check_cuda(cudaMemset(device_match, 0, sizeof(std::uint64_t)),
+                   "clear CUDA fibre match count");
+
+        constexpr int kPrepareThreads = 256;
+        const std::uint64_t prepare_blocks =
+            (host_work.size() + kPrepareThreads - 1U) / kPrepareThreads;
+        fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
+                               kPrepareThreads>>>(
+            device_work, host_work.size(), device_pair_choices);
+        check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
+        if (kernel == FibreKernel::word_bitsliced) {
+            fibre_bitslice_search_kernel<<<
+                static_cast<unsigned>(host_work.size()), 128>>>(
+                device_work, device_pair_choices, device_match, device_matches);
+            check_cuda(cudaGetLastError(), "launch bitsliced CUDA fibre search");
+        } else {
+            fibre_search_kernel<<<static_cast<unsigned>(host_work.size()), 256>>>(
+                device_work, device_pair_choices, device_match, device_matches);
+            check_cuda(cudaGetLastError(), "launch scalar CUDA fibre search");
+        }
+        check_cuda(cudaDeviceSynchronize(), "synchronize CUDA fibre search");
+
+        tested += launch_candidates;
+        std::uint64_t launch_matches = 0;
+        check_cuda(cudaMemcpy(&launch_matches, device_match,
+                              sizeof(launch_matches), cudaMemcpyDeviceToHost),
+                   "copy CUDA fibre match count");
+        if (launch_matches > kFibreMatchCapacity) {
+            throw std::runtime_error(
+                "CUDA match buffer exhausted; no candidate result is complete");
+        }
+        if (launch_matches != 0) {
+            check_cuda(cudaMemcpy(host_matches.data(), device_matches,
+                                  launch_matches * sizeof(FibreMatch),
+                                  cudaMemcpyDeviceToHost),
+                       "copy CUDA fibre matches");
+            for (std::uint64_t index = 0; index < launch_matches; ++index) {
+                const FibreMatch& found = host_matches[index];
+                std::printf("MATCH at group %llu, candidate %u: ",
+                            static_cast<unsigned long long>(found.group),
+                            found.candidate);
+                print_key(found.key);
+                std::printf("\n");
+                if (candidate_callback != nullptr && *candidate_callback) {
+                    cmd05::Key key{};
+                    std::copy(found.key, found.key + key.size(), key.begin());
+                    if (!cmd05::verifies(key, target)) {
+                        throw std::runtime_error(
+                            "CUDA backend disagrees with reference verifier");
+                    }
+                    (*candidate_callback)(key);
+                }
+            }
+            total_matches += launch_matches;
+        }
+        if (progress_callback != nullptr && *progress_callback) {
+            (*progress_callback)(source.completed_groups());
+        }
+
+        const double seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - start_time).count();
+        std::fprintf(stderr, "\rtested %llu, %.0f candidates/s",
+                     static_cast<unsigned long long>(tested),
+                     seconds > 0.0 ? tested / seconds : 0.0);
+    }
+    std::fprintf(stderr, "\n");
+
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start_time).count();
+    std::printf("%s: %llu tested in %.3f s (%.0f candidates/s)\n", label,
+                static_cast<unsigned long long>(tested), seconds,
+                seconds > 0.0 ? tested / seconds : 0.0);
+    if (total_matches == 0) {
+        std::printf("no match\n");
+    }
+
+    cudaFree(device_work);
+    cudaFree(device_pair_choices);
+    cudaFree(device_match);
+    cudaFree(device_matches);
+    return {tested, total_matches};
+}
+
+}  // namespace keysearcher::cuda

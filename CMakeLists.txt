@@ -407,9 +407,14 @@ endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
     add_library(keysearcher_cuda STATIC
-        src/cuda_backend.cpp
-        src/cuda_fibre_engine.cu
-        src/cuda_provider.cpp
+        src/cuda/backend_adapter.cpp
+        src/cuda/diagnostic_cli.cpp
+        src/cuda/engine.cpp
+        src/cuda/fibre_core.cu
+        src/cuda/fibre_schedule.cpp
+        src/cuda/provider.cpp
+        src/cuda/regression.cu
+        src/cuda/scalar_core.cu
     )
     set_target_properties(keysearcher_cuda PROPERTIES
         CUDA_STANDARD 17
@@ -420,6 +425,7 @@ if(KEYSEARCHER_BUILD_CUDA)
     )
     target_include_directories(keysearcher_cuda PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CUDAToolkit_INCLUDE_DIRS}
     )
     target_link_libraries(keysearcher_cuda PUBLIC
         keysearcher::reference
@@ -428,7 +434,7 @@ if(KEYSEARCHER_BUILD_CUDA)
 
     # The diagnostic CLI calls into the engine already compiled for the worker
     # library. This avoids a second, expensive NVCC pass over the same kernels.
-    add_executable(keysearcher_cuda_fibre src/cuda_fibre_main.cpp)
+    add_executable(keysearcher_cuda_fibre src/cuda/diagnostic_main.cpp)
     target_compile_features(keysearcher_cuda_fibre PRIVATE cxx_std_17)
     target_include_directories(keysearcher_cuda_fibre PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -781,6 +787,23 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_cuda)
+        add_executable(keysearcher_cuda_schedule_tests
+            tests/cuda_schedule_tests.cpp
+        )
+        target_compile_features(keysearcher_cuda_schedule_tests PRIVATE
+            cxx_std_17
+        )
+        target_include_directories(keysearcher_cuda_schedule_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_cuda_schedule_tests PRIVATE
+            keysearcher::reference
+            keysearcher_cuda
+        )
+        keysearcher_enable_warnings(keysearcher_cuda_schedule_tests)
+        add_test(NAME keysearcher_cuda_schedule
+                 COMMAND keysearcher_cuda_schedule_tests)
+
         add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
         target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
         target_link_libraries(keysearcher_cuda_tests PRIVATE
