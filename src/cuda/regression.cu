@@ -6,6 +6,7 @@
  * search code so expensive equivalence checks cannot enter the worker path.
  */
 #include "internal.hpp"
+#include "bitslice_device.cuh"
 #include "scalar_core.cuh"
 #include "fibre_device.cuh"
 
@@ -18,8 +19,6 @@
 
 namespace keysearcher::cuda {
 namespace {
-
-#include "bitslice_core.cuh"
 
 void check_cuda(cudaError_t status, const char* operation)
 {
@@ -79,15 +78,16 @@ void fibre_bitslice_validate_kernel(const FibreWork *work,
         return;
 
     uint32_t data[8][8];
-    uint32_t valid = bitslice_load_fibre_group(
+    uint32_t valid = CudaBitsliceCore::bitslice_load_fibre_group(
         item, pair_choices, first_local, key_planes[threadIdx.x], data);
-    bitslice_finish_after_first_round(
-        key_planes[threadIdx.x], data, valid, false);
+    CudaBitsliceCore::bitslice_finish_after_first_round(
+        key_planes[threadIdx.x], data, valid, false,
+        round_key, round_mode, expected);
 
     unsigned candidate_count = __popc(valid);
     for (unsigned lane = 0; lane < candidate_count; lane++) {
         uint8_t key[7];
-        bitslice_unpack_fibre_key(
+        CudaBitsliceCore::bitslice_unpack_fibre_key(
             item, pair_choices, first_local + lane, key);
 
         uint8_t scalar_output[8];

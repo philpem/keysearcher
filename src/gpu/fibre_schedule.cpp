@@ -1,11 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Host-side construction and streaming of bounded CUDA fibre work records.
+ * Host-side construction and streaming of bounded GPU fibre work records.
  * A fibre fixes the sums of mirrored key-byte pairs plus the centre byte;
  * those values determine CMD05 round 23 and let the GPU share that round.
  */
-#include "internal.hpp"
+#include "fibre_schedule.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace keysearcher::cuda {
+namespace keysearcher::gpu {
 namespace {
 
 std::uint64_t checked_product(std::uint64_t left, std::uint64_t right,
@@ -188,4 +188,25 @@ bool FibreWorkSource::next(FibreWork* work,
     return true;
 }
 
-}  // namespace keysearcher::cuda
+cmd05::Key key_for_work_candidate(const FibreDomain& domain,
+                                  const FibreWork& work,
+                                  std::uint32_t local_candidate)
+{
+    if (local_candidate >= work.candidate_count) {
+        throw std::out_of_range("GPU work candidate is outside its record");
+    }
+    std::uint32_t ordinal = work.first_candidate + local_candidate;
+    cmd05::Key key{};
+    for (unsigned pair = 0; pair < 3; ++pair) {
+        const std::uint32_t choice = ordinal % work.pair_count[pair];
+        ordinal /= work.pair_count[pair];
+        const std::uint16_t packed =
+            domain.pair_choices[work.pair_offset[pair] + choice];
+        key[pair] = static_cast<std::uint8_t>(packed);
+        key[6U - pair] = static_cast<std::uint8_t>(packed >> 8U);
+    }
+    key[3] = work.middle_byte;
+    return key;
+}
+
+}  // namespace keysearcher::gpu

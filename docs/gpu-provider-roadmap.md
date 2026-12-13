@@ -75,20 +75,22 @@ library lifetime required to create and test a backend after discovery.
 
 ## AMD HIP implementation
 
-The CUDA engine currently embeds NVIDIA-specific `lop3.b32` operations in a
-large kernel implementation. Copying it into a HIP file would create two
-diverging implementations of canonical fibre arithmetic and the CMD05 search.
-Before adding HIP, separate these responsibilities:
+The private `src/gpu` component now owns canonical fibre work generation, key
+reconstruction and the 32-lane word-bitsliced CMD05 algorithm. It requires a
+32-bit word and one compile-time three-input Boolean truth-table operation.
+CUDA supplies that operation with NVIDIA `lop3.b32`; allocation, launch
+configuration, constant memory, error mapping and device identity remain in
+`src/cuda`.
 
-1. Move canonical fibre scheduling, key reconstruction, result accounting and
-   provider-independent bitsliced Boolean logic into shared device-compatible
-   source.
-2. Keep launch configuration, allocation, event timing, runtime error mapping
-   and device identity behind small CUDA and HIP runtime adapters.
-3. Supply a backend-specific Boolean ternary primitive: NVIDIA may retain
-   `lop3.b32`; AMD should begin with a clear portable expression and add a
-   measured architecture-specific optimization only when it preserves the
-   reference result.
+HIP should use this boundary rather than copy the CUDA kernel:
+
+1. Supply a HIP device primitive with a clear portable ternary expression;
+   add an architecture-specific optimization only after equivalence and
+   performance measurements justify it.
+2. Keep HIP allocation, event timing, launches, runtime errors and identity in
+   the HIP provider. Do not add HIP conditionals to the shared algorithm.
+3. Reuse `src/gpu` work records and host scheduling so canonical arithmetic is
+   not reimplemented by the provider.
 4. Implement the HIP provider ABI in a shared object. Derive stable identity
    from the HIP device UUID where available, with an explicitly documented
    fallback, and include provider build, kernel revision and `gfx` architecture

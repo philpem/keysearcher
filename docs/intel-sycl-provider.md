@@ -126,7 +126,8 @@ half-open interval before touching the device. It rejects reversed intervals or
 an endpoint above `cmd05::kCanonicalGroupCount`. Empty intervals succeed with
 zero counts and no progress callback.
 
-The engine consumes the same bounded fibre work records as the CUDA engine:
+The engine consumes the provider-neutral bounded fibre work records from
+`src/gpu`:
 group number, first ordinal, ordinal count, pair choices, centre byte, and the
 round-23 output shared by the fibre. The host creates records using the
 canonical functions in `cmd05.cpp`; the provider must not introduce another
@@ -134,9 +135,9 @@ mixed-radix mapping. A record never spans a fibre boundary.
 
 ### Kernel
 
-The first kernel is a portable SYCL port of the 32-candidate word-bitsliced CUDA
-fibre algorithm, not a scalar CMD05 implementation and not a host-expanded list
-of seven-byte keys. Each work-item:
+The first kernel instantiates the shared 32-candidate word-bitsliced core with a
+SYCL-compatible ternary Boolean primitive. It is not a separate port, a scalar
+CMD05 implementation or a host-expanded list of seven-byte keys. Each work-item:
 
 1. reconstructs as many as 32 canonical keys from a fibre record;
 2. transposes their 56 key bits into 32-bit planes;
@@ -147,10 +148,10 @@ of seven-byte keys. Each work-item:
 6. atomically appends every surviving group/ordinal pair to a bounded result
    buffer.
 
-The Boolean operations must use ordinary portable integer operations for the
-first implementation. NVIDIA-specific `lop3`, warp intrinsics, launch bounds,
-and CUDA shared-memory declarations do not belong in common code. Algebraic
-changes intended to exploit Intel hardware are a later measured optimization,
+The SYCL primitive must initially use ordinary portable integer operations.
+NVIDIA `lop3.b32`, CUDA launch bounds and CUDA shared-memory declarations remain
+in `src/cuda`; SYCL queue, local-memory and launch details remain in the SYCL
+provider. Algebraic Intel-specific changes are a later measured optimization,
 after equivalence is established.
 
 The match buffer is deliberately bounded. Exhaustion fails the entire batch;
@@ -347,7 +348,8 @@ make that future port superficially similar.
 1. Land the generic dynamic loader and provider lifetime ownership.
 2. Land the provider-neutral executor registry and offline/automatic self-test.
 3. Implement canonical work-record construction and its reference tests.
-4. Implement the portable SYCL bitsliced kernel and host-side result validation.
+4. Instantiate the shared bitsliced core in a SYCL kernel and implement
+   host-side result validation.
 5. Add provider enumeration, UUID identity, fingerprinting, benchmark, and ABI
    error translation.
 6. Add the pinned oneAPI compile workflow and AppImage staging checks.

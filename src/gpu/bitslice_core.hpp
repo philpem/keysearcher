@@ -2,51 +2,94 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Device-only 32-candidate word-bitsliced CMD05 implementation. One bit in
- * each uint32_t plane represents one candidate. The circular linear-feedback
+ * each Word plane represents one candidate. The circular linear-feedback
  * shift register (LFSR) form updates only feedback taps instead of shifting
  * all 64 register planes on every nonlinear-function clock.
  */
 #pragma once
 
-/* Thirty-two-candidate word-bitsliced fibre search                    */
-/* ------------------------------------------------------------------ */
+#ifndef KEYSEARCHER_GPU_DEVICE_INLINE
+#error "define KEYSEARCHER_GPU_DEVICE_INLINE before including bitslice_core.hpp"
+#endif
+#ifndef KEYSEARCHER_GPU_UNROLL
+#error "define KEYSEARCHER_GPU_UNROLL before including bitslice_core.hpp"
+#endif
+#ifndef KEYSEARCHER_GPU_NO_UNROLL
+#error "define KEYSEARCHER_GPU_NO_UNROLL before including bitslice_core.hpp"
+#endif
 
-/* One CUDA thread evaluates 32 fibre candidates at once.  Each uint32_t is
- * one bitplane: bit n belongs to candidate n.  The key planes live in shared
- * memory so the NLF state and the 64 data planes can remain in registers
- * without exceeding the architectural register limit. */
+#include "fibre_work.hpp"
+
+#include <cstdint>
+#include <type_traits>
+
+namespace keysearcher::gpu {
+
+template <typename Primitive>
+class BitsliceCore {
+public:
+    using Word = typename Primitive::Word;
+    static_assert(std::is_unsigned_v<Word> && sizeof(Word) == 4,
+                  "bitslice primitive must provide a 32-bit unsigned word");
+
+private:
+    static constexpr std::uint32_t kGaloisA = 0x8806A731U;
+    static constexpr std::uint32_t kGaloisB = 0x82608EDBU;
+    static constexpr std::uint32_t kGaloisAlternative = 0x87E117C3U;
+    static constexpr int kClocksPerOutputBit = 62;
+
+    template <std::uint8_t TruthTable>
+    KEYSEARCHER_GPU_DEVICE_INLINE static Word ternary(
+        Word input2, Word input1, Word input0)
+    {
+        return Primitive::template ternary<TruthTable>(input2, input1, input0);
+    }
+
+    KEYSEARCHER_GPU_DEVICE_INLINE static int mode_clocks(std::uint8_t mode)
+    {
+        switch (mode) {
+        case 0x00: return 496;
+        case 0x04: return 12896;
+        case 0x1C: return 2026160;
+        case 0xE1: return 26784;
+        case 0xFB: return 114576;
+        default: return 496;
+        }
+    }
+
+    KEYSEARCHER_GPU_DEVICE_INLINE static void unpack_pair(
+        std::uint16_t pair, std::uint8_t* low, std::uint8_t* high)
+    {
+        *low = static_cast<std::uint8_t>(pair);
+        *high = static_cast<std::uint8_t>(pair >> 8U);
+    }
+
+    /* Thirty-two-candidate word-bitsliced fibre search. */
+
+/* One device work item evaluates 32 fibre candidates at once. Each Word is
+ * one bitplane: bit n belongs to candidate n. The caller owns the key planes;
+ * this core keeps only the nonlinear-function state and data planes local to
+ * the work item. */
 struct BitslicedNlfState {
-    uint32_t a[32];
-    uint32_t b[32];
-    uint32_t q[4];
-    uint32_t feedback_a;
-    uint32_t feedback_b;
-    uint32_t sbox5_feedback;
-    uint32_t polynomial_select;
-    uint32_t output;
-    uint32_t shift[8];
+    Word a[32];
+    Word b[32];
+    Word q[4];
+    Word feedback_a;
+    Word feedback_b;
+    Word sbox5_feedback;
+    Word polynomial_select;
+    Word output;
+    Word shift[8];
 };
 
-template <uint8_t TruthTable>
-__device__ __forceinline__ uint32_t bitslice_lop3(uint32_t input2,
-                                                  uint32_t input1,
-                                                  uint32_t input0)
-{
-    uint32_t result;
-    asm("lop3.b32 %0, %1, %2, %3, %4;"
-        : "=r"(result)
-        : "r"(input2), "r"(input1), "r"(input0), "n"(TruthTable));
-    return result;
-}
+#include "bitslice_sbox_networks.inc"
 
-#include "bitslice_sbox_networks.cuh"
-
-__device__ __forceinline__ uint32_t bitslice_select(uint32_t select,
-                                                     uint32_t one,
-                                                     uint32_t zero)
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_select(Word select,
+                                                     Word one,
+                                                     Word zero)
 {
-    /* LOP3 0xCA implements input2 ? input1 : input0. */
-    return bitslice_lop3<0xCA>(select, one, zero);
+    /* Ternary truth table 0xCA implements input2 ? input1 : input0. */
+    return ternary<0xCA>(select, one, zero);
 }
 
 /*
@@ -59,12 +102,12 @@ __device__ __forceinline__ uint32_t bitslice_select(uint32_t select,
  * the compiler can keep the complete state in registers.
  */
 template <unsigned Head, bool UpdatePolynomial, bool AppendOutput>
-__device__ __forceinline__ void bitslice_nlf_clock_circular(
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_clock_circular(
         BitslicedNlfState *state)
 {
     static_assert(Head < 32, "circular LFSR head must select one bitplane");
 
-    uint32_t sbox1 = bitslice_sbox1(
+    Word sbox1 = bitslice_sbox1(
         state->b[(Head + 10) & 31],
         bitslice_select(state->a[(Head + 15) & 31],
                         state->b[(Head + 24) & 31],
@@ -74,7 +117,7 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
                         state->a[(Head + 17) & 31],
                         state->a[(Head + 13) & 31]),
         state->a[(Head + 27) & 31]);
-    uint32_t sbox2 = bitslice_sbox2(
+    Word sbox2 = bitslice_sbox2(
         state->b[(Head + 30) & 31],
         bitslice_select(state->a[(Head + 9) & 31],
                         state->b[(Head + 7) & 31],
@@ -84,7 +127,7 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
                         state->a[(Head + 18) & 31],
                         state->a[(Head + 22) & 31]),
         state->a[(Head + 30) & 31]);
-    uint32_t sbox3 = bitslice_sbox3(
+    Word sbox3 = bitslice_sbox3(
         state->b[(Head + 8) & 31],
         bitslice_select(state->a[(Head + 3) & 31],
                         state->b[(Head + 27) & 31],
@@ -94,7 +137,7 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
                         state->a[(Head + 28) & 31],
                         state->a[(Head + 14) & 31]),
         state->a[(Head + 10) & 31]);
-    uint32_t sbox4 = bitslice_sbox4(
+    Word sbox4 = bitslice_sbox4(
         state->b[(Head + 21) & 31],
         bitslice_select(state->a[(Head + 29) & 31],
                         state->b[(Head + 12) & 31],
@@ -104,28 +147,28 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
                         state->a[(Head + 25) & 31],
                         state->a[(Head + 4) & 31]),
         state->a[(Head + 16) & 31]);
-    uint32_t sbox5_output;
-    uint32_t sbox5_feedback;
+    Word sbox5_output;
+    Word sbox5_feedback;
     bitslice_sbox5(
         state->feedback_b, state->q[3], state->q[2], state->q[1],
         state->q[0], state->feedback_a, &sbox5_output, &sbox5_feedback);
 
-    uint32_t feedback_a = state->a[Head];
-    uint32_t feedback_b = state->b[Head] ^ state->sbox5_feedback;
-    uint32_t polynomial_select = state->polynomial_select;
+    Word feedback_a = state->a[Head];
+    Word feedback_b = state->b[Head] ^ state->sbox5_feedback;
+    Word polynomial_select = state->polynomial_select;
 
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 31; bit++) {
-        uint32_t mask = 0u - ((GALOIS_A >> bit) & 1u);
+        Word mask = 0u - ((kGaloisA >> bit) & 1u);
         state->a[(Head + bit + 1) & 31] ^= feedback_a & mask;
     }
 
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 31; bit++) {
-        uint32_t normal_mask = 0u - ((GALOIS_B >> bit) & 1u);
-        uint32_t difference_mask =
-            0u - (((GALOIS_B ^ GALOIS_ALT) >> bit) & 1u);
-        uint32_t selected_mask = normal_mask ^
+        Word normal_mask = 0u - ((kGaloisB >> bit) & 1u);
+        Word difference_mask =
+            0u - (((kGaloisB ^ kGaloisAlternative) >> bit) & 1u);
+        Word selected_mask = normal_mask ^
             (polynomial_select & difference_mask);
         state->b[(Head + bit + 1) & 31] ^= feedback_b & selected_mask;
     }
@@ -147,7 +190,7 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
     state->output = sbox5_output;
 
     if (AppendOutput) {
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
         for (int bit = 7; bit >= 1; bit--)
             state->shift[bit] = state->shift[bit - 1];
         state->shift[0] = sbox5_output;
@@ -159,9 +202,9 @@ __device__ __forceinline__ void bitslice_nlf_clock_circular(
  * eight-clock circular block. Each plane moves once; the former shift-based
  * implementation moved almost every plane on every clock.
  */
-__device__ __forceinline__ void bitslice_rotate_left_eight(uint32_t value[32])
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_eight(Word value[32])
 {
-    uint32_t saved = value[0];
+    Word saved = value[0];
     value[0] = value[8];
     value[8] = value[16];
     value[16] = value[24];
@@ -211,9 +254,9 @@ __device__ __forceinline__ void bitslice_rotate_left_eight(uint32_t value[32])
 }
 
 /* Restore the canonical representation after the final six clocks. */
-__device__ __forceinline__ void bitslice_rotate_left_six(uint32_t value[32])
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(Word value[32])
 {
-    uint32_t saved = value[0];
+    Word saved = value[0];
     value[0] = value[6];
     value[6] = value[12];
     value[12] = value[18];
@@ -250,7 +293,7 @@ __device__ __forceinline__ void bitslice_rotate_left_six(uint32_t value[32])
     value[27] = saved;
 }
 
-__device__ __forceinline__ void bitslice_nlf_eight_clocks_circular(
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
         BitslicedNlfState *state)
 {
     bitslice_nlf_clock_circular<0, true, false>(state);
@@ -265,7 +308,7 @@ __device__ __forceinline__ void bitslice_nlf_eight_clocks_circular(
     bitslice_rotate_left_eight(state->b);
 }
 
-__device__ __forceinline__ void bitslice_nlf_final_six_clocks_circular(
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_final_six_clocks_circular(
         BitslicedNlfState *state)
 {
     bitslice_nlf_clock_circular<0, true, false>(state);
@@ -278,41 +321,41 @@ __device__ __forceinline__ void bitslice_nlf_final_six_clocks_circular(
     bitslice_rotate_left_six(state->b);
 }
 
-__device__ __forceinline__ void bitslice_nlf_run(BitslicedNlfState *state,
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(BitslicedNlfState *state,
                                                   int clocks)
 {
-    int output_bits = clocks / SLOW_BIT;
+    int output_bits = clocks / kClocksPerOutputBit;
     for (int bit = 0; bit < output_bits; bit++) {
         /* One output period is 62 clocks. The output is sampled on clock 60,
          * then clock 61 completes the period before canonicalisation. */
-#pragma unroll 1
+KEYSEARCHER_GPU_NO_UNROLL
         for (int group = 0; group < 7; group++)
             bitslice_nlf_eight_clocks_circular(state);
         bitslice_nlf_final_six_clocks_circular(state);
     }
 }
 
-__device__ __forceinline__ uint32_t bitslice_add_plane(uint32_t left,
-                                                        uint32_t right,
-                                                        uint32_t *carry)
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
+                                                        Word right,
+                                                        Word *carry)
 {
-    uint32_t result = bitslice_lop3<0x96>(left, right, *carry);
-    *carry = bitslice_lop3<0xE8>(left, right, *carry);
+    Word result = ternary<0x96>(left, right, *carry);
+    *carry = ternary<0xE8>(left, right, *carry);
     return result;
 }
 
 template <unsigned Rotation>
-__device__ __forceinline__ void bitslice_cmd05_round(
-        const uint32_t *key, uint32_t data[8][8], int clocks)
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_cmd05_round(
+        const Word *key, Word data[8][8], int clocks)
 {
     static_assert(Rotation < 7, "round rotation must select a staging byte");
 
-    uint32_t staged[8][8];
-    uint32_t carry = 0;
-#pragma unroll
+    Word staged[8][8];
+    Word carry = 0;
+KEYSEARCHER_GPU_UNROLL
     for (unsigned byte = 0; byte < 7; byte++) {
         unsigned target = (Rotation + byte + 1) % 7;
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
         for (unsigned bit = 0; bit < 8; bit++) {
             staged[target][bit] = bitslice_add_plane(
                 key[byte * 8 + bit], data[6 - byte][bit], &carry);
@@ -320,14 +363,14 @@ __device__ __forceinline__ void bitslice_cmd05_round(
     }
 
     constexpr unsigned first_staged_byte = (Rotation + 1) % 7;
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++) {
-        uint32_t next_carry = staged[first_staged_byte][bit] & carry;
+        Word next_carry = staged[first_staged_byte][bit] & carry;
         staged[first_staged_byte][bit] ^= carry;
         carry = next_carry;
     }
 
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++) {
         staged[7][bit] = staged[0][bit] ^ staged[1][bit] ^
                          staged[2][bit] ^ staged[3][bit] ^
@@ -336,30 +379,30 @@ __device__ __forceinline__ void bitslice_cmd05_round(
     }
 
     BitslicedNlfState state{};
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 32; bit++) {
         state.a[bit] = staged[bit / 8][bit % 8];
         state.b[bit] = staged[4 + bit / 8][bit % 8];
     }
     bitslice_nlf_run(&state, clocks);
 
-    uint32_t oldest[8];
-#pragma unroll
+    Word oldest[8];
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++)
         oldest[bit] = data[7][bit];
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (int byte = 7; byte >= 1; byte--) {
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
         for (unsigned bit = 0; bit < 8; bit++)
             data[byte][bit] = data[byte - 1][bit];
     }
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++)
         data[0][bit] = state.shift[bit] ^ oldest[bit];
 }
 
-__device__ __forceinline__ void bitslice_round_dispatch(
-        const uint32_t *key, uint32_t data[8][8], unsigned rotation,
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
+        const Word *key, Word data[8][8], unsigned rotation,
         int clocks)
 {
     switch (rotation) {
@@ -373,28 +416,31 @@ __device__ __forceinline__ void bitslice_round_dispatch(
     }
 }
 
-__device__ __forceinline__ uint32_t bitslice_expected_mask(
-        const uint32_t value[8], uint8_t expected_value)
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(
+        const Word value[8], uint8_t expected_value)
 {
-    uint32_t matches = 0xFFFFFFFFu;
-#pragma unroll
+    Word matches = 0xFFFFFFFFu;
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++) {
-        matches &= (expected_value >> bit) & 1u
+        matches &= (static_cast<Word>(expected_value) >> bit) & 1u
             ? value[bit] : ~value[bit];
     }
     return matches;
 }
 
-__device__ __forceinline__ void bitslice_unpack_fibre_key(
+public:
+/* Reconstruct one candidate from the mixed-radix pair tables in a work
+ * record. The caller must keep local within item.candidate_count. */
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
         const FibreWork &item, const uint16_t *pair_choices,
-        uint32_t local, uint8_t key[7])
+        Word local, uint8_t key[7])
 {
-    uint32_t ordinal = item.first_candidate + local;
-    uint32_t pair_index0 = ordinal % item.pair_count[0];
+    Word ordinal = item.first_candidate + local;
+    Word pair_index0 = ordinal % item.pair_count[0];
     ordinal /= item.pair_count[0];
-    uint32_t pair_index1 = ordinal % item.pair_count[1];
+    Word pair_index1 = ordinal % item.pair_count[1];
     ordinal /= item.pair_count[1];
-    uint32_t pair_index2 = ordinal;
+    Word pair_index2 = ordinal;
 
     unpack_pair(pair_choices[item.pair_offset[0] + pair_index0],
                 &key[0], &key[6]);
@@ -405,59 +451,68 @@ __device__ __forceinline__ void bitslice_unpack_fibre_key(
     key[3] = item.middle_byte;
 }
 
-__device__ __forceinline__ uint32_t bitslice_load_fibre_group(
+/* Reconstruct and transpose up to 32 candidates beginning at first_local.
+ * Returns a bit mask identifying the valid lanes in the final partial group. */
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_load_fibre_group(
         const FibreWork &item, const uint16_t *pair_choices,
-        uint32_t first_local, uint32_t *key_planes, uint32_t data[8][8])
+        Word first_local, Word *key_planes, Word data[8][8])
 {
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned plane = 0; plane < 56; plane++)
         key_planes[plane] = 0;
 
-    uint32_t remaining = item.candidate_count - first_local;
-    uint32_t candidate_count = remaining < 32 ? remaining : 32;
-    for (uint32_t lane = 0; lane < candidate_count; lane++) {
+    Word remaining = item.candidate_count - first_local;
+    Word candidate_count = remaining < 32 ? remaining : 32;
+    for (Word lane = 0; lane < candidate_count; lane++) {
         uint8_t key[7];
         bitslice_unpack_fibre_key(item, pair_choices, first_local + lane, key);
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
         for (unsigned byte = 0; byte < 7; byte++) {
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
             for (unsigned bit = 0; bit < 8; bit++) {
                 key_planes[byte * 8 + bit] |=
-                    static_cast<uint32_t>((key[byte] >> bit) & 1u) << lane;
+                    ((static_cast<Word>(key[byte]) >> bit) & 1u) << lane;
             }
         }
     }
 
-    uint32_t valid = candidate_count == 32
+    Word valid = candidate_count == 32
         ? 0xFFFFFFFFu : (1u << candidate_count) - 1u;
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++) {
         data[0][bit] = (item.first_round_output >> bit) & 1u ? valid : 0;
     }
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
     for (unsigned byte = 0; byte < 7; byte++) {
-#pragma unroll
+KEYSEARCHER_GPU_UNROLL
         for (unsigned bit = 0; bit < 8; bit++)
             data[byte + 1][bit] = key_planes[byte * 8 + bit];
     }
     return valid;
 }
 
-__device__ __forceinline__ uint32_t bitslice_finish_after_first_round(
-        const uint32_t *key, uint32_t data[8][8], uint32_t active,
-        bool reject_early)
+/* Complete rounds 22 through 0 from the fibre's shared round-23 state and
+ * return the lanes whose eight output bytes match target. */
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
+        const Word *key, Word data[8][8], Word active,
+        bool reject_early, const std::uint8_t* round_rotations,
+        const std::uint8_t* round_modes, const std::uint8_t* target)
 {
     for (int round = 22; round >= 8; round--) {
-        bitslice_round_dispatch(key, data, round_key[round],
-                                mode_clocks(round_mode[round]));
+        bitslice_round_dispatch(key, data, round_rotations[round],
+                                mode_clocks(round_modes[round]));
     }
 
     for (int round = 7; round >= 0; round--) {
-        bitslice_round_dispatch(key, data, round_key[round],
-                                mode_clocks(round_mode[round]));
-        active &= bitslice_expected_mask(data[0], expected[round]);
+        bitslice_round_dispatch(key, data, round_rotations[round],
+                                mode_clocks(round_modes[round]));
+        active &= bitslice_expected_mask(data[0], target[round]);
         if (reject_early && active == 0)
             return 0;
     }
     return active;
 }
+
+};
+
+}  // namespace keysearcher::gpu
