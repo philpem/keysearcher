@@ -8,6 +8,7 @@
  * Network requests are outbound HTTPS (or local HTTP for development) and use
  * bounded response buffers with strict status and response-field checks.
  */
+#include <keysearcher/backend_self_test.hpp>
 #include <keysearcher/search_backend.hpp>
 #ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
 #include <keysearcher/fpga_backend.hpp>
@@ -817,6 +818,7 @@ struct Options {
     bool backend_option_set = false;
     GpuOptionMode gpu_option_mode = GpuOptionMode::unspecified;
     bool list_devices = false;
+    bool self_test_only = false;
     bool register_only = false;
 };
 
@@ -921,13 +923,15 @@ Options parse_options(int argc, char** argv)
             options.gpu_option_mode = GpuOptionMode::enabled;
         } else if (argument == "--list-devices") {
             options.list_devices = true;
+        } else if (argument == "--self-test") {
+            options.self_test_only = true;
         } else {
             throw std::invalid_argument("unknown or incomplete argument: " + argument);
         }
     }
     const bool has_state_file = !options.state_path.empty();
     const bool has_state_directory = !options.state_directory.empty();
-    if (!options.list_devices &&
+    if (!options.list_devices && !options.self_test_only &&
         (options.server.empty() || has_state_file == has_state_directory)) {
         throw std::invalid_argument(
             "usage: keysearcher_worker --server URL "
@@ -937,7 +941,14 @@ Options parse_options(int argc, char** argv)
             "[--gpus auto | --no-gpus] "
             "[--gpu DEVICE-ID] [--require-gpu] "
             "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
-            "[--register-only]");
+            "[--self-test] [--register-only]");
+    }
+    if (options.self_test_only &&
+        (!options.server.empty() || has_state_file || has_state_directory ||
+         options.register_only || options.list_devices)) {
+        throw std::invalid_argument(
+            "--self-test is an offline mode and cannot be combined with "
+            "--server, --state, --state-dir, --register-only or --list-devices");
     }
     if (options.backend_option_set &&
         options.gpu_option_mode != GpuOptionMode::unspecified) {
@@ -1047,6 +1058,103 @@ void apply_cpu_priority(bool idle_priority)
     }
 }
 
+struct ExecutorPresentation {
+    std::string stable_id;
+    std::string display_name;
+};
+
+ExecutorPresentation describe_executor(
+    const keysearcher::ExecutorSpec& executor,
+    const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus)
+{
+    if (executor.backend_kind == keysearcher::BackendKind::cpu) {
+        return ExecutorPresentation{"cpu", "Host CPU"};
+    }
+    if (executor.backend_kind == keysearcher::BackendKind::fpga) {
+        if (!executor.fpga) {
+            throw std::runtime_error("FPGA executor has no device description");
+        }
+        return ExecutorPresentation{
+            executor.instance_name,
+            executor.fpga->transport + ':' + executor.fpga->endpoint};
+    }
+    if (!executor.device_index) {
+        throw std::runtime_error("GPU executor has no selected device");
+    }
+    for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
+        if (device.backend_kind == executor.backend_kind &&
+            device.device_index == *executor.device_index) {
+            return ExecutorPresentation{device.stable_id, device.display_name};
+        }
+    }
+    throw std::runtime_error("selected GPU is absent from discovery results");
+}
+
+std::string self_test_summary(
+    std::string_view stable_id, std::string_view display_name,
+    const keysearcher::SearchBackend& backend,
+    const keysearcher::BackendSelfTestReport& report)
+{
+    const keysearcher::BackendSelfTestVectorReport& positive = report.positive;
+    const keysearcher::BackendSelfTestVectorReport& negative = report.negative;
+    std::ostringstream output;
+    output << "PASS"
+           << "\tstable_id=" << stable_id
+           << "\tdisplay_name=" << display_name
+           << "\tbackend_kind=" << backend.kind()
+           << "\tbackend_version=" << backend.backend_version()
+           << "\tfingerprint=" << backend.configuration_fingerprint()
+           << "\tpositive_tested=" << positive.candidates_tested
+           << "\tpositive_found=" << positive.candidates_found
+           << "\tnegative_tested=" << negative.candidates_tested
+           << "\tnegative_found=" << negative.candidates_found;
+    return output.str();
+}
+
+bool run_offline_self_tests(
+    const std::vector<keysearcher::ExecutorSpec>& executors,
+    const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus)
+{
+    bool passed = true;
+    for (const keysearcher::ExecutorSpec& executor : executors) {
+        const ExecutorPresentation presentation =
+            describe_executor(executor, discovered_gpus);
+        std::unique_ptr<keysearcher::SearchBackend> backend;
+        try {
+            if (executor.backend_kind == keysearcher::BackendKind::cpu) {
+                apply_cpu_priority(executor.cpu_idle_priority);
+            }
+            backend = make_backend(executor);
+            const keysearcher::BackendSelfTestReport report =
+                keysearcher::run_backend_self_test(*backend);
+            std::cout << self_test_summary(presentation.stable_id,
+                                          presentation.display_name, *backend,
+                                          report)
+                      << '\n';
+        } catch (const std::exception& error) {
+            passed = false;
+            std::ostringstream output;
+            output << "FAIL"
+                   << "\tstable_id=" << presentation.stable_id
+                   << "\tdisplay_name=" << presentation.display_name
+                   << "\tbackend_kind=";
+            if (backend) {
+                output << backend->kind()
+                       << "\tbackend_version=" << backend->backend_version()
+                       << "\tfingerprint="
+                       << backend->configuration_fingerprint();
+            } else {
+                output << keysearcher::backend_kind_name(executor.backend_kind)
+                       << "\tbackend_version=unavailable"
+                       << "\tfingerprint=unavailable";
+            }
+            output << "\terror=" << error.what();
+            std::cerr << output.str() << '\n';
+        }
+    }
+    return passed;
+}
+
 void prepare_state_directory(const std::filesystem::path& path)
 {
     struct stat metadata {};
@@ -1095,6 +1203,7 @@ struct ExecutorRun {
     std::string server;
     std::filesystem::path state_path;
     keysearcher::ExecutorSpec executor;
+    ExecutorPresentation presentation;
     std::optional<keysearcher::NodeIdentity> shared_node;
     bool register_only;
 };
@@ -1106,6 +1215,12 @@ bool run_executor(const ExecutorRun& run)
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor);
+    const keysearcher::BackendSelfTestReport self_test =
+        keysearcher::run_backend_self_test(*backend);
+    std::cout << self_test_summary(run.presentation.stable_id,
+                                  run.presentation.display_name, *backend,
+                                  self_test)
+              << '\n';
     std::optional<std::uint64_t> measured_rate;
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         measured_rate = backend->benchmark();
@@ -1167,6 +1282,11 @@ int main(int argc, char** argv)
             keysearcher::resolve_executor_specs(
                 options.executor_selection, discovered_gpus, options.cpu_threads,
                 options.cpu_idle_priority);
+        if (options.self_test_only) {
+            return run_offline_self_tests(executor_specs, discovered_gpus)
+                       ? EXIT_SUCCESS
+                       : EXIT_FAILURE;
+        }
         if (!options.state_path.empty() && executor_specs.size() != 1U) {
             throw std::invalid_argument(
                 "multiple executors require --state-dir instead of --state");
@@ -1178,6 +1298,7 @@ int main(int argc, char** argv)
                 options.server,
                 options.state_path,
                 executor_specs.front(),
+                describe_executor(executor_specs.front(), discovered_gpus),
                 std::nullopt,
                 options.register_only,
             });
@@ -1195,6 +1316,7 @@ int main(int argc, char** argv)
                 options.state_directory /
                     ("executor-" + executor.instance_name + ".db"),
                 executor,
+                describe_executor(executor, discovered_gpus),
                 node,
                 options.register_only,
             };
