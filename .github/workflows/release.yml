@@ -1,0 +1,64 @@
+name: Release Linux client
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub release tag to rebuild and populate
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  core-linux:
+    name: Build CPU + FPGA + NVIDIA client
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: >-
+        ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+            echo "invalid release tag: $RELEASE_TAG" >&2
+            exit 2
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Build and verify pinned core release
+        run: ./scripts/build-core-release.sh dist/core
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          mkdir -p "dist/release/$package_name"
+          cp -a dist/core/. "dist/release/$package_name/"
+          tar -C dist/release -czf "dist/release/$package_name.tar.gz" \
+            "$package_name"
+          (
+            cd dist/release
+            sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256"
+            sha256sum --check "$package_name.tar.gz.sha256"
+          )
+
+      - name: Attach verified client to release
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          gh release upload "$RELEASE_TAG" \
+            "dist/release/$package_name.tar.gz" \
+            "dist/release/$package_name.tar.gz.sha256" \
+            --clobber --repo "$GITHUB_REPOSITORY"

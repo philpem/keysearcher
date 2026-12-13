@@ -61,6 +61,19 @@ artifact. The core job's `DT_NEEDED` allow-list deliberately permits only the
 Linux/glibc boundary; it fails if curl, SQLite, OpenSSL, the CUDA runtime or the
 C++ support libraries accidentally become dynamic runtime dependencies.
 
+Publishing a GitHub release starts the `Release Linux client` workflow. It
+checks out the release tag rather than `master`, repeats the pinned core build
+and verification, packages the result with its licences and software bill of
+materials, and attaches the archive and its SHA-256 checksum to that release.
+An existing release can be rebuilt from the Actions page or with:
+
+```sh
+gh workflow run release.yml --ref master -f tag=v0.8.0-beta.1
+```
+
+The manual path replaces assets with the same names, which makes a failed or
+expired release job recoverable without moving the tag.
+
 ### CUDA engine from source
 
 The optimized CUDA fibre engine and worker backend are an off-by-default build.
