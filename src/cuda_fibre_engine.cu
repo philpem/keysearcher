@@ -2412,11 +2412,25 @@ class CudaBackend final : public SearchBackend {
 public:
     CudaBackend() : domain_(build_fibre_domain(full_byte_positions()))
     {
+        int device = 0;
+        die(cudaGetDevice(&device), "identify selected CUDA device");
+        configuration_fingerprint_ =
+            "cuda-word-bitsliced-v1.device-" + std::to_string(device);
     }
 
     std::string_view kind() const noexcept override
     {
         return "cuda";
+    }
+
+    std::string_view backend_version() const noexcept override
+    {
+        return "cuda-word-bitsliced-v1";
+    }
+
+    std::string_view configuration_fingerprint() const noexcept override
+    {
+        return configuration_fingerprint_;
     }
 
     std::uint64_t benchmark() const override
@@ -2464,6 +2478,7 @@ public:
 
 private:
     FibreDomain domain_;
+    std::string configuration_fingerprint_;
 };
 
 }  // namespace

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace keysearcher {
@@ -31,6 +32,12 @@ public:
 
     // Stable protocol identifier retained with executor reputation and results.
     virtual std::string_view kind() const noexcept = 0;
+    // Identifies the backend algorithm and kernel interface independently of
+    // the enclosing worker release.
+    virtual std::string_view backend_version() const noexcept = 0;
+    // Non-secret identity for settings which can affect backend correctness.
+    // A changed value causes the server to require fresh diagnostics.
+    virtual std::string_view configuration_fingerprint() const noexcept = 0;
     virtual std::uint64_t benchmark() const = 0;
     virtual SearchResult search(
         std::uint64_t first_group, std::uint64_t end_group,

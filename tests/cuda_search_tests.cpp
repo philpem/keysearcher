@@ -28,6 +28,11 @@ int main()
         std::cerr << "CUDA backend exposes the wrong protocol kind\n";
         return EXIT_FAILURE;
     }
+    if (backend->backend_version().empty() ||
+        backend->configuration_fingerprint().empty()) {
+        std::cerr << "CUDA backend does not expose configuration identity\n";
+        return EXIT_FAILURE;
+    }
 
     const keysearcher::cmd05::Key expected_key{};
     const keysearcher::cmd05::Output target =

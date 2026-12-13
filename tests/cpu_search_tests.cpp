@@ -34,6 +34,11 @@ int main()
 {
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         keysearcher::make_cpu_backend();
+    if (backend->backend_version().empty() ||
+        backend->configuration_fingerprint().empty()) {
+        std::cerr << "CPU backend does not expose configuration identity\n";
+        return EXIT_FAILURE;
+    }
     if (backend->kind() != "cpu") {
         std::cerr << "CPU backend exposes the wrong protocol kind\n";
         return EXIT_FAILURE;

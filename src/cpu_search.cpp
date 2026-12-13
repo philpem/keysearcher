@@ -194,7 +194,10 @@ namespace {
 
 class CpuBackend final : public SearchBackend {
 public:
-    explicit CpuBackend(unsigned thread_count) : thread_count_(thread_count)
+    explicit CpuBackend(unsigned thread_count)
+        : thread_count_(thread_count),
+          configuration_fingerprint_(
+              "cpu-avx2-bitslice-v1.threads-" + std::to_string(thread_count))
     {
         if (thread_count_ == 0U) {
             throw std::invalid_argument("CPU backend thread count must be positive");
@@ -204,6 +207,16 @@ public:
     std::string_view kind() const noexcept override
     {
         return "cpu";
+    }
+
+    std::string_view backend_version() const noexcept override
+    {
+        return "cpu-avx2-bitslice-v1";
+    }
+
+    std::string_view configuration_fingerprint() const noexcept override
+    {
+        return configuration_fingerprint_;
     }
 
     std::uint64_t benchmark() const override
@@ -222,6 +235,7 @@ public:
 
 private:
     unsigned thread_count_;
+    std::string configuration_fingerprint_;
 };
 
 }  // namespace

@@ -499,7 +499,12 @@ public:
                                  "{\"backend_kind\":\"" +
                                      std::string(backend_.kind()) + "\","
                                  "\"worker_version\":\"" +
-                                     std::string(kWorkerVersion) + "\"}"),
+                                     std::string(kWorkerVersion) + "\","
+                                 "\"backend_version\":\"" +
+                                     std::string(backend_.backend_version()) + "\","
+                                 "\"configuration_fingerprint\":\"" +
+                                     std::string(backend_.configuration_fingerprint()) +
+                                     "\"}"),
                        200, 201);
     }
 
