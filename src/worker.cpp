@@ -17,6 +17,7 @@
 #endif
 
 #include "executor_config.hpp"
+#include "http_retry.hpp"
 #include "node_state.hpp"
 #include "worker_state.hpp"
 
@@ -43,6 +44,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -295,23 +297,7 @@ public:
 
     HttpResponse get(std::string_view path) const
     {
-        CurlHandle handle;
-        CURL* native_handle = handle.get();
-        HeaderList headers;
-        headers.append("Authorization: Bearer " + identity_.credential);
-        std::string response_body;
-        const std::string url = server_ + std::string(path);
-        curl_easy_setopt(native_handle, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(native_handle, CURLOPT_HTTPHEADER, headers.get());
-        configure_common(native_handle, response_body);
-        const CURLcode result = curl_easy_perform(native_handle);
-        long status = 0;
-        curl_easy_getinfo(native_handle, CURLINFO_RESPONSE_CODE, &status);
-        if (result != CURLE_OK) {
-            throw std::runtime_error(std::string("HTTP request failed: ") +
-                                     curl_easy_strerror(result));
-        }
-        return {status, std::move(response_body)};
+        return perform(path, {}, "GET", true, {});
     }
 
 private:
@@ -329,39 +315,89 @@ private:
                          std::string_view body, const char* method,
                          bool authenticate) const
     {
-        CurlHandle handle;
-        CURL* native_handle = handle.get();
-        std::string response_body;
-        HeaderList headers;
-        headers.append("Content-Type: application/json");
         const std::string key = state_.idempotency_key(
             operation, method, path, body, uuid_v4());
-        const std::string idempotency = "Idempotency-Key: " + key;
-        headers.append(idempotency);
-        std::string authorization;
-        if (authenticate) {
-            authorization = "Authorization: Bearer " + identity_.credential;
-            headers.append(authorization);
-        }
-        const std::string url = server_ + std::string(path);
-        curl_easy_setopt(native_handle, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(native_handle, CURLOPT_CUSTOMREQUEST, method);
-        curl_easy_setopt(native_handle, CURLOPT_HTTPHEADER, headers.get());
-        curl_easy_setopt(native_handle, CURLOPT_POSTFIELDS, body.data());
-        curl_easy_setopt(native_handle, CURLOPT_POSTFIELDSIZE_LARGE,
-                         static_cast<curl_off_t>(body.size()));
-        configure_common(native_handle, response_body);
-        const CURLcode result = curl_easy_perform(native_handle);
-        long status = 0;
-        curl_easy_getinfo(native_handle, CURLINFO_RESPONSE_CODE, &status);
-        if (result != CURLE_OK) {
-            throw std::runtime_error(std::string("HTTP request failed: ") +
-                                     curl_easy_strerror(result));
-        }
-        if (status < 500) {
+        const HttpResponse response =
+            perform(path, body, method, authenticate, key);
+        if (!keysearcher::http_retry::is_transient_status(response.status)) {
             state_.complete_operation(operation);
         }
-        return {status, std::move(response_body)};
+        return response;
+    }
+
+    HttpResponse perform(std::string_view path, std::string_view body,
+                         const char* method, bool authenticate,
+                         std::string_view idempotency_key) const
+    {
+        const std::string url = server_ + std::string(path);
+        for (unsigned attempt = 1U;
+             attempt <= keysearcher::http_retry::kMaximumAttempts; ++attempt) {
+            // A fresh handle and response buffer prevent partial state from a
+            // failed transfer leaking into the next attempt.
+            CurlHandle handle;
+            CURL* native_handle = handle.get();
+            HeaderList headers;
+            std::string response_body;
+            const bool idempotent_write = !idempotency_key.empty();
+            if (idempotent_write) {
+                headers.append("Content-Type: application/json");
+                headers.append("Idempotency-Key: " +
+                               std::string(idempotency_key));
+            }
+            if (authenticate) {
+                headers.append("Authorization: Bearer " + identity_.credential);
+            }
+            curl_easy_setopt(native_handle, CURLOPT_URL, url.c_str());
+            curl_easy_setopt(native_handle, CURLOPT_HTTPHEADER, headers.get());
+            if (idempotent_write) {
+                curl_easy_setopt(native_handle, CURLOPT_CUSTOMREQUEST, method);
+                curl_easy_setopt(native_handle, CURLOPT_POSTFIELDS, body.data());
+                curl_easy_setopt(native_handle, CURLOPT_POSTFIELDSIZE_LARGE,
+                                 static_cast<curl_off_t>(body.size()));
+            }
+            configure_common(native_handle, response_body);
+
+            const CURLcode result = curl_easy_perform(native_handle);
+            long status = 0;
+            curl_off_t retry_after_seconds = 0;
+            if (result == CURLE_OK) {
+                const CURLcode status_result = curl_easy_getinfo(
+                    native_handle, CURLINFO_RESPONSE_CODE, &status);
+                if (status_result != CURLE_OK) {
+                    throw std::runtime_error(
+                        "cannot read HTTP response status from libcurl");
+                }
+                static_cast<void>(curl_easy_getinfo(
+                    native_handle, CURLINFO_RETRY_AFTER, &retry_after_seconds));
+            }
+
+            const keysearcher::http_retry::Action action =
+                keysearcher::http_retry::action(attempt, result, status);
+            if (action == keysearcher::http_retry::Action::return_response) {
+                return {status, std::move(response_body)};
+            }
+            if (action == keysearcher::http_retry::Action::fail_transport) {
+                throw std::runtime_error(
+                    std::string("HTTP ") + method + " failed after " +
+                    std::to_string(attempt) + " attempt" +
+                    (attempt == 1U ? "" : "s") + ": " +
+                    curl_easy_strerror(result));
+            }
+
+            const std::chrono::seconds retry_delay =
+                keysearcher::http_retry::delay(attempt, retry_after_seconds);
+            std::cerr << "HTTP " << method << " transient ";
+            if (result == CURLE_OK) {
+                std::cerr << "response " << status;
+            } else {
+                std::cerr << "transport failure " << static_cast<int>(result);
+            }
+            std::cerr << " on attempt " << attempt << "/"
+                      << keysearcher::http_retry::kMaximumAttempts
+                      << "; retrying in " << retry_delay.count() << "s.\n";
+            std::this_thread::sleep_for(retry_delay);
+        }
+        throw std::logic_error("HTTP retry loop exceeded its attempt limit");
     }
 
     std::string server_;

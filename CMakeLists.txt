@@ -184,6 +184,15 @@ if(KEYSEARCHER_BUILD_WORKER)
         src/node_state.cpp
         src/worker_state.cpp
     )
+    add_library(keysearcher_http_retry STATIC src/http_retry.cpp)
+    target_compile_features(keysearcher_http_retry PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_http_retry PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_http_retry PUBLIC CURL::libcurl)
+    target_compile_options(keysearcher_http_retry PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
     target_compile_features(keysearcher_worker_state PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_state PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -203,6 +212,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::cpu
+        keysearcher_http_retry
         keysearcher_worker_config
         keysearcher_worker_state
         CURL::libcurl
@@ -256,6 +266,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
         target_compile_options(keysearcher_worker_config PRIVATE -Werror)
+        target_compile_options(keysearcher_http_retry PRIVATE -Werror)
         target_compile_options(keysearcher_worker_state PRIVATE -Werror)
         target_compile_options(keysearcher_worker PRIVATE -Werror)
     endif()
@@ -384,6 +395,12 @@ if(BUILD_TESTING)
             -fsanitize=address,undefined
         )
         if(TARGET keysearcher_worker)
+            target_compile_options(keysearcher_http_retry PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_http_retry PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_worker_config PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
@@ -445,6 +462,13 @@ if(BUILD_TESTING)
             -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
         )
         add_executable(keysearcher_worker_state_tests tests/worker_state_tests.cpp)
+        add_executable(keysearcher_http_retry_tests tests/http_retry_tests.cpp)
+        target_link_libraries(keysearcher_http_retry_tests PRIVATE
+            keysearcher_http_retry
+        )
+        target_compile_options(keysearcher_http_retry_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
         target_link_libraries(keysearcher_worker_state_tests PRIVATE
             keysearcher_worker_state
         )
@@ -454,6 +478,7 @@ if(BUILD_TESTING)
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
             target_compile_options(keysearcher_executor_config_tests PRIVATE -Werror)
             target_compile_options(keysearcher_worker_state_tests PRIVATE -Werror)
+            target_compile_options(keysearcher_http_retry_tests PRIVATE -Werror)
         endif()
         if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
             target_compile_options(keysearcher_executor_config_tests PRIVATE
@@ -468,10 +493,17 @@ if(BUILD_TESTING)
             target_link_options(keysearcher_worker_state_tests PRIVATE
                 -fsanitize=address,undefined
             )
+            target_compile_options(keysearcher_http_retry_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_http_retry_tests PRIVATE
+                -fsanitize=address,undefined
+            )
         endif()
         add_test(NAME keysearcher_executor_config
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
+        add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
     endif()
 
     if(TARGET keysearcher_fpga)
