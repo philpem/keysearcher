@@ -65,6 +65,9 @@ Publishing a GitHub release starts the `Release Linux client` workflow. It
 checks out the release tag rather than `master`, repeats the pinned core build
 and verification, packages the result with its licences and software bill of
 materials, and attaches the archive and its SHA-256 checksum to that release.
+The archive contains both qualified FPGA images and their operator notes. The
+recommended build `00020004` bitfile and its checksum are also attached as
+standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh

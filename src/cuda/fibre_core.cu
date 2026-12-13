@@ -236,6 +236,7 @@ SearchResult search_fibres(
 
     std::uint64_t tested = 0;
     std::uint64_t total_matches = 0;
+    std::uint64_t reported_groups = 0;
     const auto start_time = std::chrono::steady_clock::now();
     while (limit == 0 || tested < limit) {
         host_work.clear();
@@ -319,8 +320,11 @@ SearchResult search_fibres(
             }
             total_matches += launch_matches;
         }
-        if (progress_callback != nullptr && *progress_callback) {
-            (*progress_callback)(source.completed_groups());
+        const std::uint64_t completed_groups = source.completed_groups();
+        if (completed_groups > reported_groups && progress_callback != nullptr &&
+            *progress_callback) {
+            (*progress_callback)(completed_groups);
+            reported_groups = completed_groups;
         }
 
         const double seconds = std::chrono::duration<double>(
