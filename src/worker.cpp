@@ -2,8 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Linux worker for the CMD05 control plane. It owns a durable anonymous
- * identity, performs a representative benchmark, leases one work unit at a time,
- * reports candidates immediately and submits immutable completion evidence.
+ * identity, performs a representative benchmark and server-driven backend
+ * diagnostics, leases one work unit at a time, reports candidates immediately
+ * and submits immutable completion evidence.
  * Network requests are outbound HTTPS (or local HTTP for development) and use
  * bounded response buffers with strict status and response-field checks.
  */
@@ -33,6 +34,7 @@
 namespace {
 
 constexpr std::size_t kMaximumResponseBytes = 64U * 1024U;
+constexpr std::string_view kWorkerVersion = "0.2.0";
 
 struct HttpResponse {
     long status;
@@ -287,7 +289,7 @@ private:
     {
         curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, append_response);
         curl_easy_setopt(handle, CURLOPT_WRITEDATA, &response_body);
-        curl_easy_setopt(handle, CURLOPT_USERAGENT, "keysearcher/0.1");
+        curl_easy_setopt(handle, CURLOPT_USERAGENT, "keysearcher/0.2");
         curl_easy_setopt(handle, CURLOPT_TIMEOUT, 30L);
         curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
@@ -357,6 +359,11 @@ std::size_t json_value_position(const std::string& json, std::string_view field)
     return value;
 }
 
+bool json_has_field(const std::string& json, std::string_view field)
+{
+    return json.find("\"" + std::string(field) + "\"") != std::string::npos;
+}
+
 std::string json_string(const std::string& json, std::string_view field)
 {
     const std::size_t value = json_value_position(json, field);
@@ -388,6 +395,19 @@ std::uint64_t json_unsigned(const std::string& json, std::string_view field)
         ++position;
     }
     return result;
+}
+
+bool json_boolean(const std::string& json, std::string_view field)
+{
+    const std::size_t value = json_value_position(json, field);
+    if (json.compare(value, 4U, "true") == 0) {
+        return true;
+    }
+    if (json.compare(value, 5U, "false") == 0) {
+        return false;
+    }
+    throw std::runtime_error("server response field is not Boolean: " +
+                             std::string(field));
 }
 
 unsigned hex_digit(char value)
@@ -455,7 +475,8 @@ public:
         require_status(http_.put("register-executor", executor_path,
                                  "{\"backend_kind\":\"" +
                                      std::string(backend_.kind()) + "\","
-                                 "\"worker_version\":\"0.1.0\"}"),
+                                 "\"worker_version\":\"" +
+                                     std::string(kWorkerVersion) + "\"}"),
                        200, 201);
     }
 
@@ -557,24 +578,80 @@ private:
     std::optional<keysearcher::StoredAssignment> request_assignment(
         const std::string& executor_path)
     {
-        const HttpResponse work = http_.post("request-work", executor_path + "/work",
-                                             "{}");
-        require_status(work, 200, 201);
-        if (work.status == 200) {
-            return std::nullopt;
+        for (;;) {
+            const HttpResponse work = http_.post(
+                "request-work", executor_path + "/work", "{}");
+            require_status(work, 200, 201);
+            if (work.status == 200) {
+                return std::nullopt;
+            }
+            if (json_has_field(work.body, "diagnostic_id")) {
+                run_diagnostic(executor_path, work.body);
+                continue;
+            }
+            keysearcher::StoredAssignment assignment{
+                json_string(work.body, "assignment_id"),
+                json_string(work.body, "work_unit_id"),
+                json_unsigned(work.body, "first_group"),
+                json_unsigned(work.body, "end_group"),
+                json_unsigned(work.body, "candidate_count"),
+                json_unsigned(work.body, "heartbeat_interval_seconds"),
+                parse_target(json_string(work.body, "target")),
+            };
+            validate_assignment(assignment);
+            state_.store_assignment(assignment);
+            return assignment;
         }
-        keysearcher::StoredAssignment assignment{
-            json_string(work.body, "assignment_id"),
-            json_string(work.body, "work_unit_id"),
-            json_unsigned(work.body, "first_group"),
-            json_unsigned(work.body, "end_group"),
-            json_unsigned(work.body, "candidate_count"),
-            json_unsigned(work.body, "heartbeat_interval_seconds"),
-            parse_target(json_string(work.body, "target")),
-        };
-        validate_assignment(assignment);
-        state_.store_assignment(assignment);
-        return assignment;
+    }
+
+    void run_diagnostic(const std::string& executor_path,
+                        const std::string& response)
+    {
+        const std::string diagnostic_id = json_string(response, "diagnostic_id");
+        const std::uint64_t generation =
+            json_unsigned(response, "configuration_generation");
+        const std::uint64_t first_group = json_unsigned(response, "first_group");
+        const std::uint64_t end_group = json_unsigned(response, "end_group");
+        const std::uint64_t candidate_count =
+            json_unsigned(response, "candidate_count");
+        const keysearcher::cmd05::Output target =
+            parse_target(json_string(response, "target"));
+        if (first_group >= end_group ||
+            keysearcher::cmd05::candidate_count(first_group, end_group) !=
+                candidate_count) {
+            throw std::runtime_error("server diagnostic is internally inconsistent");
+        }
+
+        std::optional<keysearcher::cmd05::Key> candidate;
+        const keysearcher::SearchResult result = backend_.search(
+            first_group, end_group, target,
+            [&candidate](const keysearcher::cmd05::Key& found) {
+                if (!candidate) {
+                    candidate = found;
+                }
+            });
+        if (result.candidates_tested != candidate_count) {
+            throw std::runtime_error(std::string(backend_.kind()) +
+                                     " backend did not complete its diagnostic");
+        }
+
+        std::string evidence = "{\"configuration_generation\":" +
+                               std::to_string(generation);
+        if (candidate) {
+            evidence += ",\"outcome\":\"candidate_reported\",\"candidate\":\"" +
+                        hex_key(*candidate) + "\"}";
+        } else {
+            evidence += ",\"outcome\":\"not_found\"}";
+        }
+        const HttpResponse completion = http_.post(
+            "diagnostic:" + diagnostic_id + ":" + std::to_string(generation),
+            executor_path + "/diagnostics/" + diagnostic_id, evidence);
+        require_status(completion, 200, 201);
+        if (!json_boolean(completion.body, "passed")) {
+            throw std::runtime_error(std::string(backend_.kind()) +
+                                     " backend failed diagnostic " + diagnostic_id);
+        }
+        std::cout << "Passed backend diagnostic " << diagnostic_id << ".\n";
     }
 
     static void validate_assignment(
