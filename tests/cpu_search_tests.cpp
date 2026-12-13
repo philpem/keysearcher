@@ -8,6 +8,7 @@
 #include <keysearcher/cpu_search.hpp>
 
 #include "cpu_cmd05_bitslice.h"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -99,7 +100,7 @@ bool test_parallel_fibre_recovery()
 
 bool test_sse2_matches_avx2_outputs()
 {
-    if (__builtin_cpu_supports("avx2") == 0) {
+    if (!keysearcher::platform::cpu_supports_avx2()) {
         return true;
     }
 
@@ -194,7 +195,7 @@ int main()
         return EXIT_FAILURE;
     }
 
-    const bool avx2_passed = __builtin_cpu_supports("avx2") == 0 ||
+    const bool avx2_passed = !keysearcher::platform::cpu_supports_avx2() ||
                              test_bitslice_known_candidate(
                                  cmd05_bitslice_verify_after_first_round,
                                  CMD05_BITSLICE_CANDIDATES, "AVX2");

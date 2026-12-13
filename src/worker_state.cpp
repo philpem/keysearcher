@@ -7,42 +7,17 @@
  */
 #include "worker_state.hpp"
 
-#include <sqlite3.h>
-#include <sys/stat.h>
+#include "worker_state_security.hpp"
 
-#include <cerrno>
+#include <sqlite3.h>
+
 #include <cstring>
 #include <limits>
-#include <mutex>
+#include <memory>
 #include <stdexcept>
 
 namespace keysearcher {
 namespace {
-
-std::mutex umask_mutex;
-unsigned umask_users = 0;
-mode_t saved_umask = 0;
-
-void acquire_restrictive_umask()
-{
-    const std::lock_guard<std::mutex> lock(umask_mutex);
-    if (umask_users == 0U) {
-        saved_umask = umask(0077);
-    }
-    ++umask_users;
-}
-
-void release_restrictive_umask() noexcept
-{
-    const std::lock_guard<std::mutex> lock(umask_mutex);
-    if (umask_users == 0U) {
-        return;
-    }
-    --umask_users;
-    if (umask_users == 0U) {
-        umask(saved_umask);
-    }
-}
 
 class Statement {
 public:
@@ -139,23 +114,6 @@ bool table_has_column(sqlite3* database, const char* table, const char* column)
     return false;
 }
 
-void verify_existing_file(const std::filesystem::path& path)
-{
-    struct stat metadata {};
-    if (lstat(path.c_str(), &metadata) != 0) {
-        if (errno == ENOENT) {
-            return;
-        }
-        throw std::runtime_error("cannot inspect worker state " + path.string() +
-                                 ": " + std::strerror(errno));
-    }
-    if (!S_ISREG(metadata.st_mode) || (metadata.st_mode & 0077) != 0) {
-        throw std::runtime_error(
-            "worker state must be a regular file accessible only by its owner: " +
-            path.string());
-    }
-}
-
 void rollback_noexcept(sqlite3* database) noexcept
 {
     // Preserve the exception that caused the transaction to fail. A rollback
@@ -168,15 +126,11 @@ void rollback_noexcept(sqlite3* database) noexcept
 
 WorkerState::WorkerState(const std::filesystem::path& path)
 {
-    verify_existing_file(path);
-    // SQLite may create journal and shared-memory sidecars during any later
-    // transaction, not only while opening the main file. Retain the restrictive
-    // process mask while any executor database is open. The reference-counted
-    // guard prevents concurrent executor destructors from restoring it early.
-    acquire_restrictive_umask();
-    umask_active_ = true;
+    security_ = std::make_unique<WorkerStateSecurity>(path);
+    const std::string database_path = path.u8string();
     const int status = sqlite3_open_v2(
-        path.c_str(), &database_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        database_path.c_str(), &database_,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
     if (status != SQLITE_OK) {
         const std::string detail =
             database_ == nullptr ? "unknown SQLite error" : sqlite3_errmsg(database_);
@@ -184,16 +138,11 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             sqlite3_close(database_);
             database_ = nullptr;
         }
-        release_restrictive_umask();
-        umask_active_ = false;
         throw std::runtime_error("cannot open worker state " + path.string() + ": " +
                                  detail);
     }
     try {
-        if (chmod(path.c_str(), S_IRUSR | S_IWUSR) != 0) {
-            throw std::runtime_error("cannot protect worker state " + path.string() +
-                                     ": " + std::strerror(errno));
-        }
+        security_->protect_opened_file(path);
         sqlite3_busy_timeout(database_, 5000);
         execute("PRAGMA foreign_keys = ON");
         execute("PRAGMA journal_mode = WAL");
@@ -228,8 +177,6 @@ WorkerState::WorkerState(const std::filesystem::path& path)
     } catch (...) {
         sqlite3_close(database_);
         database_ = nullptr;
-        release_restrictive_umask();
-        umask_active_ = false;
         throw;
     }
 }
@@ -238,9 +185,6 @@ WorkerState::~WorkerState()
 {
     if (database_ != nullptr) {
         sqlite3_close(database_);
-    }
-    if (umask_active_) {
-        release_restrictive_umask();
     }
 }
 

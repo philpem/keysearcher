@@ -17,7 +17,7 @@ jobs:
           - os: ubuntu-24.04
             worker: ON
           - os: windows-2025
-            worker: OFF
+            worker: ON
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,15 +26,131 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install --yes
           libcurl4-openssl-dev libsqlite3-dev
-      - name: Configure
+      - name: Configure portable reference CPU
+        if: runner.os == 'Linux'
+        run: >-
+          cmake -S . -B build-portable
+          -DCMAKE_SYSTEM_NAME=Generic
+          -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          -DKEYSEARCHER_BUILD_WORKER=OFF
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DBUILD_TESTING=OFF
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+      - name: Build portable reference CPU
+        if: runner.os == 'Linux'
+        run: cmake --build build-portable --target keysearcher_cpu
+      - name: Prepare Windows vcpkg binary cache
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          New-Item -ItemType Directory -Force -Path $cache
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Restore Windows vcpkg binary cache
+        if: runner.os == 'Windows'
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-
+      - name: Install pinned Windows worker dependencies
+        if: runner.os == 'Windows'
+        run: vcpkg install --triplet x64-windows-static
+      - name: Verify Windows vcpkg cache output
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archives = Get-ChildItem $env:VCPKG_DEFAULT_BINARY_CACHE `
+            -File -Recurse
+          if ($archives.Count -eq 0) {
+            throw 'vcpkg did not populate its persistent binary cache'
+          }
+          Write-Host "vcpkg cache hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}"
+          Write-Host "cached archives: $($archives.Count)"
+      - name: Save Windows vcpkg binary cache
+        if: >-
+          runner.os == 'Windows' &&
+          steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+      - name: Configure Linux
+        if: runner.os == 'Linux'
         run: >-
           cmake -S . -B build
           -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
           -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }}
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: >-
+          cmake -S . -B build
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+          -DKEYSEARCHER_BUILD_WORKER=ON
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
       - name: Build
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Smoke-test Windows worker entry point
+        if: runner.os == 'Windows'
+        run: .\build\Release\keysearcher_worker.exe --list-devices
+      - name: Locate MSVC dependency inspector
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} `
+            'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          $dumpbin = Get-ChildItem `
+            "$installation\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($null -eq $dumpbin) {
+            throw 'cannot locate dumpbin in the selected Visual Studio install'
+          }
+          "KEYSEARCHER_DUMPBIN=$($dumpbin.FullName)" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify Windows runtime dependency closure
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dependencies = & $env:KEYSEARCHER_DUMPBIN /dependents `
+            build/Release/keysearcher_worker.exe
+          $dependencies
+          if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+            throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
+          }
+      - name: Package Windows CPU worker
+        if: >-
+          runner.os == 'Windows' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/master'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/windows
+          Copy-Item build/Release/keysearcher_worker.exe dist/windows/
+          Copy-Item LICENSE dist/windows/
+          & $env:KEYSEARCHER_DUMPBIN /dependents `
+            dist/windows/keysearcher_worker.exe |
+            Set-Content -Encoding ascii dist/windows/DEPENDENCIES.txt
+          Get-FileHash dist/windows/keysearcher_worker.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  keysearcher_worker.exe" } |
+            Set-Content -Encoding ascii dist/windows/SHA256SUMS
+      - name: Upload Windows CPU worker
+        if: >-
+          runner.os == 'Windows' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: keysearcher-cpu-windows-x86_64
+          path: dist/windows/
+          if-no-files-found: error
 
   sanitizers:
     runs-on: ubuntu-24.04

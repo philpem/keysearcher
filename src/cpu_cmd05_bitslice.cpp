@@ -29,6 +29,17 @@
 #include <cstdint>
 #include <cstdlib>
 
+/* Compiler-specific function attributes are isolated here because they form
+ * part of this performance-critical implementation rather than its interface.
+ * Both spellings preserve the same forced-inline and staging-boundary policy. */
+#if defined(_MSC_VER)
+#define KEYSEARCHER_ALWAYS_INLINE __forceinline
+#define KEYSEARCHER_NOINLINE __declspec(noinline)
+#else
+#define KEYSEARCHER_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define KEYSEARCHER_NOINLINE __attribute__((noinline))
+#endif
+
 namespace {
 
 #if defined(KEYSEARCHER_BITSLICE_AVX2)
@@ -214,22 +225,28 @@ inline Bits ternary_word(Bits input2, Bits input1, Bits input0)
 
     if constexpr (cost2 <= cost1 && cost2 <= cost0) {
         Bits low = truth2<input2_low>(input1, input0);
-        if constexpr (input2_low == input2_high)
+        if constexpr (input2_low == input2_high) {
             return low;
-        Bits high = truth2<input2_high>(input1, input0);
-        return low ^ (input2 & (low ^ high));
+        } else {
+            Bits high = truth2<input2_high>(input1, input0);
+            return low ^ (input2 & (low ^ high));
+        }
     } else if constexpr (cost1 <= cost0) {
         Bits low = truth2<input1_low>(input2, input0);
-        if constexpr (input1_low == input1_high)
+        if constexpr (input1_low == input1_high) {
             return low;
-        Bits high = truth2<input1_high>(input2, input0);
-        return low ^ (input1 & (low ^ high));
+        } else {
+            Bits high = truth2<input1_high>(input2, input0);
+            return low ^ (input1 & (low ^ high));
+        }
     } else {
         Bits low = truth2<input0_low>(input2, input1);
-        if constexpr (input0_low == input0_high)
+        if constexpr (input0_low == input0_high) {
             return low;
-        Bits high = truth2<input0_high>(input2, input1);
-        return low ^ (input0 & (low ^ high));
+        } else {
+            Bits high = truth2<input0_high>(input2, input1);
+            return low ^ (input0 & (low ^ high));
+        }
     }
 }
 
@@ -369,7 +386,7 @@ inline Bits select_bits(Bits select, Bits one, Bits zero)
  * byte-output shift compile-time decisions in the 62-clock inner schedule.
  */
 template <bool UpdatePolynomial, bool AppendOutput>
-__attribute__((always_inline)) inline void nlf_clock(NlfState *state)
+KEYSEARCHER_ALWAYS_INLINE void nlf_clock(NlfState *state)
 {
     Bits sbox1_output = sbox1(
         state->b[10],
@@ -459,7 +476,7 @@ __attribute__((always_inline)) inline void nlf_clock(NlfState *state)
 
 /* Keep this boundary out of line so round staging need not remain live in
  * registers throughout the long nonlinear-function calculation. */
-__attribute__((noinline)) void nlf_run(NlfState *state, int clocks)
+KEYSEARCHER_NOINLINE void nlf_run(NlfState *state, int clocks)
 {
     const int output_bits = clocks / CMD05_SLOW_BIT;
     for (int output_bit = 0; output_bit < output_bits; output_bit++) {
@@ -639,12 +656,20 @@ int first_candidate(Bits mask)
     store_words(mask, words);
     for (unsigned word = 0U; word < kVectorWords; ++word) {
         if (words[word] != 0) {
-            const auto bit = static_cast<unsigned>(__builtin_ctzll(words[word]));
+            unsigned bit = 0U;
+            std::uint64_t remaining = words[word];
+            while ((remaining & 1U) == 0U) {
+                remaining >>= 1U;
+                ++bit;
+            }
             return static_cast<int>(word * 64U + bit);
         }
     }
     return CMD05_BITSLICE_NO_MATCH;
 }
+
+#undef KEYSEARCHER_ALWAYS_INLINE
+#undef KEYSEARCHER_NOINLINE
 
 void finish_all_rounds(const Bits key[56], Bits data[64])
 {

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Linux worker for the CMD05 control plane. It owns a durable anonymous
+ * Worker for the CMD05 control plane. It owns a durable anonymous
  * identity, performs a representative benchmark and server-driven backend
  * diagnostics, leases one work unit at a time, reports candidates immediately
  * and submits immutable completion evidence.
@@ -19,21 +19,18 @@
 
 #include "executor_config.hpp"
 #include "http_retry.hpp"
+#include "http_tls.hpp"
 #include "node_state.hpp"
+#include "platform.hpp"
 #include "worker_state.hpp"
 
 #include <curl/curl.h>
-#include <sys/random.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <cctype>
-#include <cerrno>
-#include <cstring>
 #include <filesystem>
 #include <future>
 #include <functional>
@@ -58,27 +55,10 @@ struct HttpResponse {
     std::string body;
 };
 
-void secure_random(void* destination, std::size_t size)
-{
-    auto* bytes = static_cast<unsigned char*>(destination);
-    std::size_t offset = 0;
-    while (offset < size) {
-        const ssize_t received = getrandom(bytes + offset, size - offset, 0);
-        if (received < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            throw std::runtime_error(std::string("getrandom failed: ") +
-                                     std::strerror(errno));
-        }
-        offset += static_cast<std::size_t>(received);
-    }
-}
-
 std::string uuid_v4()
 {
     std::array<unsigned char, 16> bytes{};
-    secure_random(bytes.data(), bytes.size());
+    keysearcher::platform::secure_random(bytes.data(), bytes.size());
     bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0FU) | 0x40U);
     bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3FU) | 0x80U);
     std::ostringstream output;
@@ -97,7 +77,7 @@ std::string base64url_credential()
     constexpr char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::array<unsigned char, 32> input{};
-    secure_random(input.data(), input.size());
+    keysearcher::platform::secure_random(input.data(), input.size());
     std::string output;
     output.reserve(43);
     std::uint32_t accumulator = 0;
@@ -199,6 +179,12 @@ public:
             throw std::runtime_error(std::string("curl initialization failed: ") +
                                      curl_easy_strerror(result));
         }
+        try {
+            keysearcher::http_tls::validate_backend();
+        } catch (...) {
+            curl_global_cleanup();
+            throw;
+        }
     }
 
     ~CurlRuntime()
@@ -275,8 +261,8 @@ public:
             server_.pop_back();
         }
         const bool secure = server_.rfind("https://", 0) == 0;
-        const bool local = server_.rfind("http://127.0.0.1", 0) == 0 ||
-                           server_.rfind("http://localhost", 0) == 0;
+        const bool local = has_http_origin("http://127.0.0.1") ||
+                           has_http_origin("http://localhost");
         if (!secure && !local) {
             throw std::invalid_argument(
                 "server must use HTTPS; plain HTTP is allowed only for localhost");
@@ -302,6 +288,18 @@ public:
     }
 
 private:
+    bool has_http_origin(std::string_view origin) const
+    {
+        if (server_.rfind(origin, 0) != 0) {
+            return false;
+        }
+        if (server_.size() == origin.size()) {
+            return true;
+        }
+        const char separator = server_[origin.size()];
+        return separator == ':' || separator == '/';
+    }
+
     static void configure_common(CURL* handle, std::string& response_body)
     {
         curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, append_response);
@@ -310,6 +308,11 @@ private:
         curl_easy_setopt(handle, CURLOPT_TIMEOUT, 30L);
         curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
+        /* Keep libcurl's certificate and hostname checks explicit. Windows
+         * release builds use Schannel and therefore the native certificate
+         * store; no private CA bundle or insecure fallback is installed. */
+        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 2L);
     }
 
     HttpResponse request(std::string_view operation, std::string_view path,
@@ -950,6 +953,11 @@ Options parse_options(int argc, char** argv)
             "--self-test is an offline mode and cannot be combined with "
             "--server, --state, --state-dir, --register-only or --list-devices");
     }
+    if (has_state_file && keysearcher::platform::requires_private_state_directory()) {
+        throw std::invalid_argument(
+            "this platform requires --state-dir so SQLite sidecars inherit "
+            "private access controls");
+    }
     if (options.backend_option_set &&
         options.gpu_option_mode != GpuOptionMode::unspecified) {
         throw std::invalid_argument(
@@ -1044,20 +1052,6 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
     throw std::runtime_error("selected backend is not present in this worker build");
 }
 
-void apply_cpu_priority(bool idle_priority)
-{
-    if (!idle_priority) {
-        return;
-    }
-    /* Linux threads inherit their creator's nice value. Apply it before the
-     * backend creates worker threads so CPU searching yields to interactive
-     * and normal-priority work on the host. */
-    if (setpriority(PRIO_PROCESS, 0, 19) != 0) {
-        throw std::runtime_error(std::string("cannot set idle CPU priority: ") +
-                                 std::strerror(errno));
-    }
-}
-
 struct ExecutorPresentation {
     std::string stable_id;
     std::string display_name;
@@ -1122,7 +1116,8 @@ bool run_offline_self_tests(
         std::unique_ptr<keysearcher::SearchBackend> backend;
         try {
             if (executor.backend_kind == keysearcher::BackendKind::cpu) {
-                apply_cpu_priority(executor.cpu_idle_priority);
+                keysearcher::platform::apply_cpu_priority(
+                    executor.cpu_idle_priority);
             }
             backend = make_backend(executor);
             const keysearcher::BackendSelfTestReport report =
@@ -1153,27 +1148,6 @@ bool run_offline_self_tests(
         }
     }
     return passed;
-}
-
-void prepare_state_directory(const std::filesystem::path& path)
-{
-    struct stat metadata {};
-    if (lstat(path.c_str(), &metadata) != 0) {
-        if (errno != ENOENT) {
-            throw std::runtime_error("cannot inspect worker state directory " +
-                                     path.string() + ": " + std::strerror(errno));
-        }
-        if (mkdir(path.c_str(), S_IRWXU) != 0) {
-            throw std::runtime_error("cannot create worker state directory " +
-                                     path.string() + ": " + std::strerror(errno));
-        }
-        return;
-    }
-    if (!S_ISDIR(metadata.st_mode) || (metadata.st_mode & 0077) != 0) {
-        throw std::runtime_error(
-            "worker state directory must be accessible only by its owner: " +
-            path.string());
-    }
 }
 
 keysearcher::NodeIdentity load_or_create_shared_node(
@@ -1211,7 +1185,8 @@ struct ExecutorRun {
 bool run_executor(const ExecutorRun& run)
 {
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
-        apply_cpu_priority(run.executor.cpu_idle_priority);
+        keysearcher::platform::apply_cpu_priority(
+            run.executor.cpu_idle_priority);
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor);
@@ -1305,7 +1280,8 @@ int main(int argc, char** argv)
             return admitted ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
-        prepare_state_directory(options.state_directory);
+        keysearcher::platform::prepare_private_state_directory(
+            options.state_directory);
         const keysearcher::NodeIdentity node = load_or_create_shared_node(
             options.state_directory / "node.identity");
         std::vector<std::future<bool>> executors;

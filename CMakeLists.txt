@@ -2,6 +2,19 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
+if(WIN32)
+    # Keep Windows SDK min/max macros out of portable C++ and reduce the header
+    # surface pulled in by the operating-system service implementations.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(MSVC AND VCPKG_TARGET_TRIPLET MATCHES "-static$")
+    # vcpkg static triplets build curl and SQLite against the static MSVC
+    # runtime. Use the same runtime for project targets to avoid mixing heaps
+    # and conflicting default libraries in the release executable.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY
+        "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # Release packaging reads this generated file so the executable and software
 # bill of materials cannot acquire independently maintained version strings.
 file(WRITE "${CMAKE_BINARY_DIR}/keysearcher-version.txt" "${PROJECT_VERSION}\n")
@@ -10,11 +23,21 @@ find_package(Threads REQUIRED)
 
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
-option(KEYSEARCHER_BUILD_WORKER "Build the Linux HTTP worker executable" ON)
+option(KEYSEARCHER_BUILD_WORKER "Build the HTTP worker executable" ON)
 option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
-option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend" ON)
+if(WIN32)
+    set(KEYSEARCHER_FPGA_DEFAULT OFF)
+else()
+    set(KEYSEARCHER_FPGA_DEFAULT ON)
+endif()
+option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend"
+    ${KEYSEARCHER_FPGA_DEFAULT})
 option(KEYSEARCHER_STATIC_RUNTIME_DEPS
     "Prefer static worker dependencies for the core release ELF" OFF)
+
+if(MSVC AND KEYSEARCHER_WARNINGS_AS_ERRORS)
+    add_link_options(/WX)
+endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
     find_package(CUDAToolkit REQUIRED)
@@ -27,6 +50,39 @@ if(KEYSEARCHER_BUILD_CUDA)
         set(CMAKE_CUDA_ARCHITECTURES 75)
     endif()
     enable_language(CUDA)
+endif()
+
+function(keysearcher_enable_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+endfunction()
+
+if(WIN32)
+    add_library(keysearcher_platform STATIC
+        src/platform_windows.cpp
+        src/windows_security.cpp
+    )
+    target_link_libraries(keysearcher_platform PUBLIC bcrypt advapi32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(keysearcher_platform STATIC src/platform_posix.cpp)
+endif()
+if(TARGET keysearcher_platform)
+    target_compile_features(keysearcher_platform PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_platform PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    keysearcher_enable_warnings(keysearcher_platform)
 endif()
 
 add_library(keysearcher_reference STATIC
@@ -72,6 +128,9 @@ target_link_libraries(keysearcher_cpu PUBLIC
     keysearcher::reference
     Threads::Threads
 )
+if(TARGET keysearcher_platform)
+    target_link_libraries(keysearcher_cpu PUBLIC keysearcher_platform)
+endif()
 
 add_library(keysearcher_gpu_provider_adapter STATIC
     src/gpu_provider_adapter.cpp
@@ -99,7 +158,6 @@ else()
         target_compile_options(keysearcher_gpu_provider_adapter PRIVATE -Werror)
     endif()
 endif()
-
 # Optional vendor GPU implementations are shared objects loaded only on Linux.
 # Keeping the loader separate means the core worker has no CUDA, HIP or SYCL
 # runtime dependency when the corresponding provider is not installed.
@@ -115,14 +173,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         keysearcher_gpu_provider_adapter
         ${CMAKE_DL_LIBS}
     )
-    target_compile_options(keysearcher_gpu_provider_loader PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-    )
-    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-        target_compile_options(keysearcher_gpu_provider_loader PRIVATE -Werror)
-    endif()
+    keysearcher_enable_warnings(keysearcher_gpu_provider_loader)
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_library(keysearcher_cpu_bitslice_avx2 OBJECT
         src/cpu_cmd05_bitslice.cpp
@@ -137,21 +190,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         target_include_directories(${bitslice_target} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
-        target_compile_options(${bitslice_target} PRIVATE
-            -O3 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-        )
-        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-            target_compile_options(${bitslice_target} PRIVATE -Werror)
-        endif()
+        keysearcher_enable_warnings(${bitslice_target})
     endforeach()
     target_compile_definitions(keysearcher_cpu_bitslice_avx2 PRIVATE
         KEYSEARCHER_BITSLICE_AVX2=1
     )
-    target_compile_options(keysearcher_cpu_bitslice_avx2 PRIVATE -mavx2)
+    if(MSVC)
+        target_compile_options(keysearcher_cpu_bitslice_avx2 PRIVATE /O2 /arch:AVX2)
+    else()
+        target_compile_options(keysearcher_cpu_bitslice_avx2 PRIVATE -O3 -mavx2)
+    endif()
     target_compile_definitions(keysearcher_cpu_bitslice_sse2 PRIVATE
         KEYSEARCHER_BITSLICE_SSE2=1
     )
-    target_compile_options(keysearcher_cpu_bitslice_sse2 PRIVATE -msse2)
+    if(MSVC)
+        target_compile_options(keysearcher_cpu_bitslice_sse2 PRIVATE /O2)
+    else()
+        target_compile_options(keysearcher_cpu_bitslice_sse2 PRIVATE -O3 -msse2)
+    endif()
     target_sources(keysearcher_cpu PRIVATE
         $<TARGET_OBJECTS:keysearcher_cpu_bitslice_avx2>
         $<TARGET_OBJECTS:keysearcher_cpu_bitslice_sse2>
@@ -213,11 +269,27 @@ else()
 endif()
 
 if(KEYSEARCHER_BUILD_WORKER)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        message(FATAL_ERROR "The network worker currently supports Linux only")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WIN32)
+        message(FATAL_ERROR "The network worker supports Linux and Windows only")
+    endif()
+    if(WIN32 AND KEYSEARCHER_BUILD_FPGA)
+        message(FATAL_ERROR "The FPGA UART backend currently supports Linux only")
     endif()
     find_package(CURL REQUIRED)
-    find_package(SQLite3 REQUIRED)
+    find_package(unofficial-sqlite3 CONFIG QUIET)
+    if(TARGET unofficial::sqlite3::sqlite3)
+        # The vcpkg config target carries distinct Debug and Release archive
+        # paths. CMake's generic FindSQLite3 module can select the Debug archive
+        # while generating a multi-configuration MSVC build.
+        set(KEYSEARCHER_SQLITE_TARGET unofficial::sqlite3::sqlite3)
+    else()
+        find_package(SQLite3 REQUIRED)
+    endif()
+    if(NOT KEYSEARCHER_SQLITE_TARGET AND TARGET SQLite3::SQLite3)
+        set(KEYSEARCHER_SQLITE_TARGET SQLite3::SQLite3)
+    elseif(NOT KEYSEARCHER_SQLITE_TARGET)
+        set(KEYSEARCHER_SQLITE_TARGET SQLite::SQLite3)
+    endif()
     if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
         find_package(OpenSSL REQUIRED)
     endif()
@@ -226,33 +298,51 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_include_directories(keysearcher_worker_config PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_compile_options(keysearcher_worker_config PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-    )
+    keysearcher_enable_warnings(keysearcher_worker_config)
+    if(WIN32)
+        set(KEYSEARCHER_STATE_PLATFORM_SOURCES
+            src/node_state_windows.cpp
+            src/worker_state_security_windows.cpp
+        )
+    else()
+        set(KEYSEARCHER_STATE_PLATFORM_SOURCES
+            src/node_state.cpp
+            src/worker_state_security_posix.cpp
+        )
+    endif()
     add_library(keysearcher_worker_state STATIC
-        src/node_state.cpp
         src/worker_state.cpp
+        ${KEYSEARCHER_STATE_PLATFORM_SOURCES}
     )
     add_library(keysearcher_http_retry STATIC src/http_retry.cpp)
+    add_library(keysearcher_http_tls STATIC src/http_tls.cpp)
     target_compile_features(keysearcher_http_retry PUBLIC cxx_std_17)
     target_include_directories(keysearcher_http_retry PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(keysearcher_http_retry PUBLIC CURL::libcurl)
-    target_compile_options(keysearcher_http_retry PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    keysearcher_enable_warnings(keysearcher_http_retry)
+    target_compile_features(keysearcher_http_tls PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_http_tls PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_link_libraries(keysearcher_http_tls PUBLIC CURL::libcurl)
+    if(WIN32)
+        target_compile_definitions(keysearcher_http_tls PRIVATE
+            KEYSEARCHER_REQUIRE_SCHANNEL=1
+        )
+    endif()
+    keysearcher_enable_warnings(keysearcher_http_tls)
     target_compile_features(keysearcher_worker_state PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_state PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(keysearcher_worker_state PUBLIC
         keysearcher::reference
-        SQLite::SQLite3
+        keysearcher_platform
+        ${KEYSEARCHER_SQLITE_TARGET}
     )
-    target_compile_options(keysearcher_worker_state PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-    )
+    keysearcher_enable_warnings(keysearcher_worker_state)
 
     add_executable(keysearcher_worker src/worker.cpp)
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
@@ -263,6 +353,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher::backend_self_test
         keysearcher::cpu
         keysearcher_http_retry
+        keysearcher_http_tls
         keysearcher_worker_config
         keysearcher_worker_state
         CURL::libcurl
@@ -311,15 +402,7 @@ if(KEYSEARCHER_BUILD_WORKER)
             KEYSEARCHER_HAVE_CUDA_BACKEND=1
         )
     endif()
-    target_compile_options(keysearcher_worker PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-    )
-    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-        target_compile_options(keysearcher_worker_config PRIVATE -Werror)
-        target_compile_options(keysearcher_http_retry PRIVATE -Werror)
-        target_compile_options(keysearcher_worker_state PRIVATE -Werror)
-        target_compile_options(keysearcher_worker PRIVATE -Werror)
-    endif()
+    keysearcher_enable_warnings(keysearcher_worker)
 endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
@@ -571,7 +654,7 @@ if(BUILD_TESTING)
         )
     endif()
 
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
             CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_executable(keysearcher_cpu_tests tests/cpu_search_tests.cpp)
         target_link_libraries(keysearcher_cpu_tests PRIVATE keysearcher::cpu)
@@ -596,28 +679,28 @@ if(BUILD_TESTING)
         target_link_libraries(keysearcher_executor_config_tests PRIVATE
             keysearcher_worker_config
         )
-        target_compile_options(keysearcher_executor_config_tests PRIVATE
-            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-        )
-        add_executable(keysearcher_worker_state_tests tests/worker_state_tests.cpp)
+        keysearcher_enable_warnings(keysearcher_executor_config_tests)
+        if(WIN32)
+            add_executable(keysearcher_worker_state_tests
+                tests/windows_worker_state_tests.cpp)
+        else()
+            add_executable(keysearcher_worker_state_tests
+                tests/worker_state_tests.cpp)
+        endif()
         add_executable(keysearcher_http_retry_tests tests/http_retry_tests.cpp)
+        add_executable(keysearcher_http_tls_tests tests/http_tls_tests.cpp)
         target_link_libraries(keysearcher_http_retry_tests PRIVATE
             keysearcher_http_retry
         )
-        target_compile_options(keysearcher_http_retry_tests PRIVATE
-            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        keysearcher_enable_warnings(keysearcher_http_retry_tests)
+        target_link_libraries(keysearcher_http_tls_tests PRIVATE
+            keysearcher_http_tls
         )
+        keysearcher_enable_warnings(keysearcher_http_tls_tests)
         target_link_libraries(keysearcher_worker_state_tests PRIVATE
             keysearcher_worker_state
         )
-        target_compile_options(keysearcher_worker_state_tests PRIVATE
-            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
-        )
-        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-            target_compile_options(keysearcher_executor_config_tests PRIVATE -Werror)
-            target_compile_options(keysearcher_worker_state_tests PRIVATE -Werror)
-            target_compile_options(keysearcher_http_retry_tests PRIVATE -Werror)
-        endif()
+        keysearcher_enable_warnings(keysearcher_worker_state_tests)
         if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
             target_compile_options(keysearcher_executor_config_tests PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -642,6 +725,7 @@ if(BUILD_TESTING)
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
+        add_test(NAME keysearcher_http_tls COMMAND keysearcher_http_tls_tests)
     endif()
 
     if(TARGET keysearcher_fpga)

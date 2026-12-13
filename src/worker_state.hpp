@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Durable Linux worker state. SQLite transactions keep identity, the current
+ * Durable worker state. SQLite transactions keep identity, the current
  * assignment checkpoint and pending idempotency keys recoverable across process
  * termination without exposing SQL details to the network or compute layers.
  */
@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,8 @@
 struct sqlite3;
 
 namespace keysearcher {
+
+class WorkerStateSecurity;
 
 struct WorkerIdentity {
     std::string node_id;
@@ -68,8 +71,8 @@ public:
 private:
     void execute(std::string_view sql) const;
 
+    std::unique_ptr<WorkerStateSecurity> security_;
     sqlite3* database_ = nullptr;
-    bool umask_active_ = false;
 };
 
 }  // namespace keysearcher
