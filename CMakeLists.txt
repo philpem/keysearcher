@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.5.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.6.0 LANGUAGES CXX)
 
 find_package(Threads REQUIRED)
 
@@ -39,6 +39,33 @@ target_link_libraries(keysearcher_cpu PUBLIC
     keysearcher::reference
     Threads::Threads
 )
+
+add_library(keysearcher_gpu_provider_adapter STATIC
+    src/gpu_provider_adapter.cpp
+)
+target_compile_features(keysearcher_gpu_provider_adapter PUBLIC cxx_std_17)
+target_include_directories(keysearcher_gpu_provider_adapter
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(keysearcher_gpu_provider_adapter PUBLIC
+    keysearcher::reference
+)
+if(MSVC)
+    target_compile_options(keysearcher_gpu_provider_adapter PRIVATE /W4)
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_gpu_provider_adapter PRIVATE /WX)
+    endif()
+else()
+    target_compile_options(keysearcher_gpu_provider_adapter PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_gpu_provider_adapter PRIVATE -Werror)
+    endif()
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_sources(keysearcher_cpu PRIVATE src/cpu_cmd05_bitslice.cpp)
@@ -159,7 +186,11 @@ if(KEYSEARCHER_BUILD_WORKER)
 endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
-    add_library(keysearcher_cuda STATIC src/cuda_fibre_engine.cu)
+    add_library(keysearcher_cuda STATIC
+        src/cuda_backend.cpp
+        src/cuda_fibre_engine.cu
+        src/cuda_provider.cpp
+    )
     target_compile_definitions(keysearcher_cuda PRIVATE
         KEYSEARCHER_CUDA_LIBRARY=1
     )
@@ -179,7 +210,10 @@ if(KEYSEARCHER_BUILD_CUDA)
     target_compile_options(keysearcher_cuda PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:--diag-suppress=177>
     )
-    target_link_libraries(keysearcher_cuda PUBLIC keysearcher::reference)
+    target_link_libraries(keysearcher_cuda PUBLIC
+        keysearcher::reference
+        keysearcher_gpu_provider_adapter
+    )
 
     add_executable(keysearcher_cuda_fibre src/cuda_fibre_engine.cu)
     set_target_properties(keysearcher_cuda_fibre PROPERTIES
@@ -212,12 +246,23 @@ if(BUILD_TESTING)
     target_compile_features(keysearcher_gpu_provider_abi_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_gpu_provider_abi_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
-        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    target_link_libraries(keysearcher_gpu_provider_abi_tests PRIVATE
+        keysearcher_gpu_provider_adapter
     )
-    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE -Werror)
+    if(MSVC)
+        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE /W4)
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE -Werror)
+        endif()
     endif()
     if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
         target_compile_options(keysearcher_reference PRIVATE
@@ -245,6 +290,12 @@ if(BUILD_TESTING)
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
         target_link_options(keysearcher_gpu_provider_abi_tests PRIVATE
+            -fsanitize=address,undefined
+        )
+        target_compile_options(keysearcher_gpu_provider_adapter PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
+        target_link_options(keysearcher_gpu_provider_adapter PRIVATE
             -fsanitize=address,undefined
         )
         if(TARGET keysearcher_worker)

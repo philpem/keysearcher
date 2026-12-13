@@ -7,9 +7,14 @@
  */
 #include <keysearcher/gpu_provider.h>
 
+#include "gpu_provider_adapter.hpp"
+
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
 
 namespace {
 
@@ -20,6 +25,34 @@ struct MockDevice {
 struct CallbackEvidence {
     unsigned candidates;
     uint64_t completed_groups;
+};
+
+struct CandidateCollector {
+    unsigned* count;
+
+    void operator()(const keysearcher::cmd05::Key& candidate) const
+    {
+        if (candidate.front() != 0U || candidate.back() != 6U) {
+            throw std::runtime_error("adapter changed provider candidate bytes");
+        }
+        ++*count;
+    }
+};
+
+struct ProgressCollector {
+    uint64_t* groups;
+
+    void operator()(uint64_t completed_groups) const
+    {
+        *groups = completed_groups;
+    }
+};
+
+struct ThrowingCandidateCollector {
+    void operator()(const keysearcher::cmd05::Key&) const
+    {
+        throw std::runtime_error("intentional callback failure");
+    }
 };
 
 keysearcher_gpu_status enumerate_device(
@@ -87,10 +120,12 @@ keysearcher_gpu_status search(
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
     const uint8_t candidate[7] = {0U, 1U, 2U, 3U, 4U, 5U, 6U};
-    if (callbacks->candidate(callbacks->context, candidate) !=
+    if (callbacks->candidate == nullptr ||
+        callbacks->candidate(callbacks->context, candidate) !=
             KEYSEARCHER_GPU_STATUS_OK ||
-        callbacks->progress(callbacks->context, 2U) !=
-            KEYSEARCHER_GPU_STATUS_OK) {
+        (callbacks->progress != nullptr &&
+         callbacks->progress(callbacks->context, 2U) !=
+             KEYSEARCHER_GPU_STATUS_OK)) {
         return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
     }
     result->candidates_tested = 512U;
@@ -197,6 +232,40 @@ int main()
         result.candidates_tested != 512U || result.candidates_found != 1U ||
         evidence.candidates != 1U || evidence.completed_groups != 2U) {
         std::cerr << "provider operations did not preserve ABI data and callbacks\n";
+        return EXIT_FAILURE;
+    }
+    const keysearcher::ProviderDiscoveryResult discovered =
+        keysearcher::discover_provider_devices(provider);
+    if (discovered.devices.size() != 1U ||
+        discovered.devices.front().stable_id != "mock-device-7") {
+        std::cerr << "host adapter did not preserve provider discovery evidence\n";
+        return EXIT_FAILURE;
+    }
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        keysearcher::make_provider_backend(
+            provider, discovered.devices.front().device_index);
+    unsigned adapter_candidates = 0U;
+    uint64_t adapter_groups = 0U;
+    const keysearcher::SearchResult adapter_result = backend->search(
+        0U, 2U, {}, CandidateCollector{&adapter_candidates},
+        ProgressCollector{&adapter_groups});
+    if (backend->kind() != "mock" || backend->backend_version() != "mock/1" ||
+        backend->configuration_fingerprint() != "mock-v1" ||
+        backend->benchmark() != 123456U ||
+        adapter_result.candidates_tested != 512U || adapter_candidates != 1U ||
+        adapter_groups != 2U) {
+        std::cerr << "host adapter did not preserve provider operations\n";
+        return EXIT_FAILURE;
+    }
+    bool callback_exception_preserved = false;
+    try {
+        (void)backend->search(0U, 2U, {}, ThrowingCandidateCollector{});
+    } catch (const std::runtime_error& error) {
+        callback_exception_preserved =
+            std::string_view(error.what()) == "intentional callback failure";
+    }
+    if (!callback_exception_preserved) {
+        std::cerr << "host adapter did not preserve callback exception context\n";
         return EXIT_FAILURE;
     }
     std::cout << "keysearcher GPU-provider ABI tests passed\n";

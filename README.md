@@ -54,8 +54,9 @@ The standalone diagnostic accepts campaign targets at runtime:
 The versioned C GPU-provider contract is declared in
 `include/keysearcher/gpu_provider.h`. Its conformance test covers ABI
 negotiation, enumeration, handle ownership, benchmarking, search callbacks and
-bounded caller-owned results. CUDA is still linked through its C++ adapter in
-this revision; moving it behind this ABI is the next implementation milestone.
+bounded caller-owned results. CUDA is statically linked in this revision but is
+accessed through the same ABI query and generic host adapter that dynamically
+loaded HIP and SYCL providers will use.
 
 Use the same build's durable network worker with a state directory. It discovers
 each usable CUDA device, identifies it by the CUDA UUID rather than enumeration

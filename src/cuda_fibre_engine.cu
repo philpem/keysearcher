@@ -61,6 +61,8 @@
 
 #include <keysearcher/cuda_backend.hpp>
 
+#include "cuda_native_backend.hpp"
+
 #define POLY_A      0x100D4E63u
 #define POLY_B      0x04C11DB7u
 #define POLY_B_ALT  0x0FC22F87u
@@ -2506,7 +2508,7 @@ std::string cuda_uuid(const cudaUUID_t& uuid)
 
 }  // namespace
 
-CudaDiscoveryResult discover_cuda_devices()
+CudaDiscoveryResult discover_cuda_devices_native()
 {
     CudaDiscoveryResult result;
     int count = 0;
@@ -2542,7 +2544,7 @@ CudaDiscoveryResult discover_cuda_devices()
     return result;
 }
 
-std::unique_ptr<SearchBackend> make_cuda_backend(unsigned device_index)
+std::unique_ptr<SearchBackend> make_cuda_backend_native(unsigned device_index)
 {
     return std::make_unique<CudaBackend>(device_index);
 }
