@@ -206,6 +206,19 @@ if(BUILD_TESTING)
     target_link_libraries(keysearcher_reference_tests PRIVATE
         keysearcher::reference_shared
     )
+    add_executable(keysearcher_gpu_provider_abi_tests
+        tests/gpu_provider_abi_tests.cpp
+    )
+    target_compile_features(keysearcher_gpu_provider_abi_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_gpu_provider_abi_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE -Werror)
+    endif()
     if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
         target_compile_options(keysearcher_reference PRIVATE
             -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -226,6 +239,12 @@ if(BUILD_TESTING)
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
         target_link_options(keysearcher_reference_tests PRIVATE
+            -fsanitize=address,undefined
+        )
+        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
+        target_link_options(keysearcher_gpu_provider_abi_tests PRIVATE
             -fsanitize=address,undefined
         )
         if(TARGET keysearcher_worker)
@@ -250,6 +269,8 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
+    add_test(NAME keysearcher_gpu_provider_abi
+        COMMAND keysearcher_gpu_provider_abi_tests)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
             CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")

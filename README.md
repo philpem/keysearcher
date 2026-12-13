@@ -51,6 +51,12 @@ The standalone diagnostic accepts campaign targets at runtime:
   --fibre-search 5090331686 1 --target d79f844a0369d048
 ```
 
+The versioned C GPU-provider contract is declared in
+`include/keysearcher/gpu_provider.h`. Its conformance test covers ABI
+negotiation, enumeration, handle ownership, benchmarking, search callbacks and
+bounded caller-owned results. CUDA is still linked through its C++ adapter in
+this revision; moving it behind this ABI is the next implementation milestone.
+
 Use the same build's durable network worker with a state directory. It discovers
 each usable CUDA device, identifies it by the CUDA UUID rather than enumeration
 order, and gives it an independent executor database. CUDA searches report every

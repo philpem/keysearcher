@@ -1,0 +1,111 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Versioned C ABI between the worker and optional GPU provider libraries.
+ * Providers own device handles and all vendor-runtime objects. The worker owns
+ * request, result, callback and error-buffer storage. No C++ object, exception,
+ * allocation ownership or vendor type crosses this boundary.
+ */
+#ifndef KEYSEARCHER_GPU_PROVIDER_H
+#define KEYSEARCHER_GPU_PROVIDER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define KEYSEARCHER_GPU_PROVIDER_ABI_V1 UINT32_C(1)
+#define KEYSEARCHER_GPU_STABLE_ID_CAPACITY 64U
+#define KEYSEARCHER_GPU_DISPLAY_NAME_CAPACITY 128U
+#define KEYSEARCHER_GPU_VERSION_CAPACITY 64U
+
+/* Fixed-width status values avoid compiler enum-size options becoming part of
+ * the ABI. */
+typedef int32_t keysearcher_gpu_status;
+#define KEYSEARCHER_GPU_STATUS_OK INT32_C(0)
+#define KEYSEARCHER_GPU_STATUS_END INT32_C(1)
+#define KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT INT32_C(2)
+#define KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR INT32_C(3)
+#define KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR INT32_C(4)
+
+typedef struct keysearcher_gpu_device_info_v1 {
+    uint32_t struct_size;
+    uint32_t provider_device_index;
+    char stable_id[KEYSEARCHER_GPU_STABLE_ID_CAPACITY];
+    char display_name[KEYSEARCHER_GPU_DISPLAY_NAME_CAPACITY];
+    uint32_t compute_major;
+    uint32_t compute_minor;
+} keysearcher_gpu_device_info_v1;
+
+typedef struct keysearcher_gpu_search_request_v1 {
+    uint32_t struct_size;
+    /* Half-open canonical fibre-group interval [first_group, end_group). */
+    uint64_t first_group;
+    uint64_t end_group;
+    uint8_t target[8];
+} keysearcher_gpu_search_request_v1;
+
+typedef struct keysearcher_gpu_search_result_v1 {
+    uint32_t struct_size;
+    uint64_t candidates_tested;
+    uint64_t candidates_found;
+} keysearcher_gpu_search_result_v1;
+
+typedef keysearcher_gpu_status (*keysearcher_gpu_candidate_callback_v1)(
+    void* context, const uint8_t candidate[7]);
+typedef keysearcher_gpu_status (*keysearcher_gpu_progress_callback_v1)(
+    void* context, uint64_t groups_completed);
+
+typedef struct keysearcher_gpu_callbacks_v1 {
+    uint32_t struct_size;
+    void* context;
+    /* candidate is required. progress may be NULL when no checkpoint callback
+     * is needed. A callback error stops the search without crossing the ABI as
+     * a language exception. */
+    keysearcher_gpu_candidate_callback_v1 candidate;
+    keysearcher_gpu_progress_callback_v1 progress;
+} keysearcher_gpu_callbacks_v1;
+
+typedef struct keysearcher_gpu_provider_v1 {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    /* NUL-terminated static storage valid for the provider's loaded lifetime. */
+    const char* provider_name;
+    const char* provider_version;
+
+    keysearcher_gpu_status (*enumerate_device)(
+        uint32_t ordinal, keysearcher_gpu_device_info_v1* device,
+        char* error, size_t error_capacity);
+    keysearcher_gpu_status (*create_device)(
+        uint32_t provider_device_index, void** device_handle,
+        char* error, size_t error_capacity);
+    void (*destroy_device)(void* device_handle);
+    keysearcher_gpu_status (*configuration_fingerprint)(
+        void* device_handle, char* fingerprint, size_t fingerprint_capacity,
+        char* error, size_t error_capacity);
+    keysearcher_gpu_status (*benchmark)(
+        void* device_handle, uint64_t* candidates_per_second,
+        char* error, size_t error_capacity);
+    keysearcher_gpu_status (*search)(
+        void* device_handle, const keysearcher_gpu_search_request_v1* request,
+        const keysearcher_gpu_callbacks_v1* callbacks,
+        keysearcher_gpu_search_result_v1* result,
+        char* error, size_t error_capacity);
+} keysearcher_gpu_provider_v1;
+
+/* Every provider shared library exports this exact symbol. On failure, provider
+ * operations write a NUL-terminated diagnostic when error_capacity is nonzero.
+ * The provider fills
+ * the caller-owned table only when requested_abi is supported and table_size is
+ * large enough for that ABI. */
+keysearcher_gpu_status keysearcher_gpu_provider_query(
+    uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    size_t table_size, char* error, size_t error_capacity);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
