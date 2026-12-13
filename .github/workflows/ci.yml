@@ -92,11 +92,29 @@ jobs:
       - name: Smoke-test Windows worker entry point
         if: runner.os == 'Windows'
         run: .\build\Release\keysearcher_worker.exe --list-devices
+      - name: Locate MSVC dependency inspector
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} `
+            'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          $dumpbin = Get-ChildItem `
+            "$installation\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($null -eq $dumpbin) {
+            throw 'cannot locate dumpbin in the selected Visual Studio install'
+          }
+          "KEYSEARCHER_DUMPBIN=$($dumpbin.FullName)" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Verify Windows runtime dependency closure
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $dependencies = & dumpbin /dependents build/Release/keysearcher_worker.exe
+          $dependencies = & $env:KEYSEARCHER_DUMPBIN /dependents `
+            build/Release/keysearcher_worker.exe
           $dependencies
           if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
             throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
@@ -110,7 +128,8 @@ jobs:
           New-Item -ItemType Directory -Path dist/windows
           Copy-Item build/Release/keysearcher_worker.exe dist/windows/
           Copy-Item LICENSE dist/windows/
-          & dumpbin /dependents dist/windows/keysearcher_worker.exe |
+          & $env:KEYSEARCHER_DUMPBIN /dependents `
+            dist/windows/keysearcher_worker.exe |
             Set-Content -Encoding ascii dist/windows/DEPENDENCIES.txt
           Get-FileHash dist/windows/keysearcher_worker.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  keysearcher_worker.exe" } |

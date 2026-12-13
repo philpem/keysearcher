@@ -35,6 +35,10 @@ option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend"
 option(KEYSEARCHER_STATIC_RUNTIME_DEPS
     "Prefer static worker dependencies for the core release ELF" OFF)
 
+if(MSVC AND KEYSEARCHER_WARNINGS_AS_ERRORS)
+    add_link_options(/WX)
+endif()
+
 if(KEYSEARCHER_BUILD_CUDA)
     find_package(CUDAToolkit REQUIRED)
     include(CheckLanguage)
@@ -272,10 +276,18 @@ if(KEYSEARCHER_BUILD_WORKER)
         message(FATAL_ERROR "The FPGA UART backend currently supports Linux only")
     endif()
     find_package(CURL REQUIRED)
-    find_package(SQLite3 REQUIRED)
-    if(TARGET SQLite3::SQLite3)
-        set(KEYSEARCHER_SQLITE_TARGET SQLite3::SQLite3)
+    find_package(unofficial-sqlite3 CONFIG QUIET)
+    if(TARGET unofficial::sqlite3::sqlite3)
+        # The vcpkg config target carries distinct Debug and Release archive
+        # paths. CMake's generic FindSQLite3 module can select the Debug archive
+        # while generating a multi-configuration MSVC build.
+        set(KEYSEARCHER_SQLITE_TARGET unofficial::sqlite3::sqlite3)
     else()
+        find_package(SQLite3 REQUIRED)
+    endif()
+    if(NOT KEYSEARCHER_SQLITE_TARGET AND TARGET SQLite3::SQLite3)
+        set(KEYSEARCHER_SQLITE_TARGET SQLite3::SQLite3)
+    elseif(NOT KEYSEARCHER_SQLITE_TARGET)
         set(KEYSEARCHER_SQLITE_TARGET SQLite::SQLite3)
     endif()
     if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
