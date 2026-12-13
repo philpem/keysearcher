@@ -2,6 +2,19 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
+if(WIN32)
+    # Keep Windows SDK min/max macros out of portable C++ and reduce the header
+    # surface pulled in by the operating-system service implementations.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(MSVC AND VCPKG_TARGET_TRIPLET MATCHES "-static$")
+    # vcpkg static triplets build curl and SQLite against the static MSVC
+    # runtime. Use the same runtime for project targets to avoid mixing heaps
+    # and conflicting default libraries in the release executable.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY
+        "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # Release packaging reads this generated file so the executable and software
 # bill of materials cannot acquire independently maintained version strings.
 file(WRITE "${CMAKE_BINARY_DIR}/keysearcher-version.txt" "${PROJECT_VERSION}\n")
@@ -260,6 +273,11 @@ if(KEYSEARCHER_BUILD_WORKER)
     endif()
     find_package(CURL REQUIRED)
     find_package(SQLite3 REQUIRED)
+    if(TARGET SQLite3::SQLite3)
+        set(KEYSEARCHER_SQLITE_TARGET SQLite3::SQLite3)
+    else()
+        set(KEYSEARCHER_SQLITE_TARGET SQLite::SQLite3)
+    endif()
     if(KEYSEARCHER_STATIC_RUNTIME_DEPS)
         find_package(OpenSSL REQUIRED)
     endif()
@@ -310,7 +328,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_link_libraries(keysearcher_worker_state PUBLIC
         keysearcher::reference
         keysearcher_platform
-        SQLite::SQLite3
+        ${KEYSEARCHER_SQLITE_TARGET}
     )
     keysearcher_enable_warnings(keysearcher_worker_state)
 
