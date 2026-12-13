@@ -29,6 +29,14 @@
 #include <cstdint>
 #include <cstdlib>
 
+#if defined(_MSC_VER)
+#define KEYSEARCHER_ALWAYS_INLINE __forceinline
+#define KEYSEARCHER_NOINLINE __declspec(noinline)
+#else
+#define KEYSEARCHER_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define KEYSEARCHER_NOINLINE __attribute__((noinline))
+#endif
+
 namespace {
 
 #if defined(KEYSEARCHER_BITSLICE_AVX2)
@@ -369,7 +377,7 @@ inline Bits select_bits(Bits select, Bits one, Bits zero)
  * byte-output shift compile-time decisions in the 62-clock inner schedule.
  */
 template <bool UpdatePolynomial, bool AppendOutput>
-__attribute__((always_inline)) inline void nlf_clock(NlfState *state)
+KEYSEARCHER_ALWAYS_INLINE void nlf_clock(NlfState *state)
 {
     Bits sbox1_output = sbox1(
         state->b[10],
@@ -459,7 +467,7 @@ __attribute__((always_inline)) inline void nlf_clock(NlfState *state)
 
 /* Keep this boundary out of line so round staging need not remain live in
  * registers throughout the long nonlinear-function calculation. */
-__attribute__((noinline)) void nlf_run(NlfState *state, int clocks)
+KEYSEARCHER_NOINLINE void nlf_run(NlfState *state, int clocks)
 {
     const int output_bits = clocks / CMD05_SLOW_BIT;
     for (int output_bit = 0; output_bit < output_bits; output_bit++) {
@@ -639,12 +647,20 @@ int first_candidate(Bits mask)
     store_words(mask, words);
     for (unsigned word = 0U; word < kVectorWords; ++word) {
         if (words[word] != 0) {
-            const auto bit = static_cast<unsigned>(__builtin_ctzll(words[word]));
+            unsigned bit = 0U;
+            std::uint64_t remaining = words[word];
+            while ((remaining & 1U) == 0U) {
+                remaining >>= 1U;
+                ++bit;
+            }
             return static_cast<int>(word * 64U + bit);
         }
     }
     return CMD05_BITSLICE_NO_MATCH;
 }
+
+#undef KEYSEARCHER_ALWAYS_INLINE
+#undef KEYSEARCHER_NOINLINE
 
 void finish_all_rounds(const Bits key[56], Bits data[64])
 {
