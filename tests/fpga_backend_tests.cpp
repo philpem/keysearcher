@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * seven-tile protocol-v2 peer advertises its geometry and reports the fibre
+ * five-tile protocol-v2 peer advertises its geometry and reports the fibre
  * containing the all-zero key. The backend must hold exclusive UART ownership,
  * retry a damaged response without changing its sequence, recheck capabilities
  * between batches, recover and independently verify the exact key, account for
@@ -33,7 +33,7 @@
 namespace {
 
 constexpr std::chrono::seconds kIoTimeout{5};
-constexpr std::size_t kMockTileCount = 7U;
+constexpr std::size_t kMockTileCount = 5U;
 constexpr std::size_t kMockSearchRequestSize = 18U + kMockTileCount * 12U;
 
 class FileDescriptor {
@@ -117,9 +117,9 @@ void answer_information_request(int descriptor)
         throw std::runtime_error("backend sent an invalid information request");
     }
     const std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x02U, 0x00U, 0x02U, 0x00U, 0x07U,
-        0xC0U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x00U, 0xC2U, 0xEBU,
-        0x0BU, 0x1FU, 0x00U, 0x00U, 0x00U, 0x9EU, 0x02U,
+        0xA5U, 0x5AU, 0x02U, 0x00U, 0x04U, 0x00U, 0x02U, 0x00U, 0x05U,
+        0x40U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x00U, 0x68U, 0x89U,
+        0x09U, 0x1FU, 0x00U, 0x00U, 0x00U, 0xA3U, 0x5AU,
     };
     write_all(descriptor, response);
 }
@@ -192,15 +192,14 @@ int main()
         try {
             answer_information_request(master.get());
             answer_information_request(master.get());
-            const std::vector<std::uint64_t> first_batch{0U, 1U, 2U, 3U,
-                                                         4U, 5U, 6U};
+            const std::vector<std::uint64_t> first_batch{0U, 1U, 2U, 3U, 4U};
             expect_search_request(
                 master.get(), first_batch, 1U, target, 0x01U, true);
             expect_search_request(
                 master.get(), first_batch, 1U, target, 0x01U, false);
             answer_information_request(master.get());
             expect_search_request(
-                master.get(), {7U}, 2U, target, 0x00U, false);
+                master.get(), {5U}, 2U, target, 0x00U, false);
         } catch (...) {
             emulator_failure = std::current_exception();
             try {
@@ -218,6 +217,13 @@ int main()
     try {
         std::unique_ptr<keysearcher::SearchBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
+        if (backend->backend_version() != "fpga-uart-v2.build-00020004" ||
+            backend->configuration_fingerprint() !=
+                "fpga-uart-v2.build-00020004.tiles-5.lanes-320.clocks-"
+                "100000000-160000000.features-0000001f") {
+            throw std::runtime_error(
+                "FPGA backend fingerprint omitted discovered image capabilities");
+        }
         errno = 0;
         const int competing_descriptor =
             open(slave_name, O_RDWR | O_NOCTTY | O_CLOEXEC);

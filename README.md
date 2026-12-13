@@ -168,7 +168,10 @@ build IDs must change when logic changes because protocol v2 cannot distinguish
 a same-ID image reloaded through a separate programming interface.
 It accepts one to eight reported tiles with 64 lanes per tile and sizes each
 search request from the capability response, preserving compatibility with the
-four-tile image while supporting the seven-tile image without a separate build.
+four-tile development image while supporting the recommended five-tile image
+and higher-timing-margin seven-tile fallback without separate client builds.
+Qualified images and their checksums are recorded in
+[`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client
 independently enumerates each reported fibre with all host CPU cores before it
 submits candidates. Recovery uses runtime-selected AVX2 or baseline SSE2

@@ -120,6 +120,27 @@ int main()
         std::cerr << "seven-tile request differs from protocol-v2 fixture\n";
         return EXIT_FAILURE;
     }
+
+    // The current maximum-throughput image reports five physical tiles. A
+    // full request therefore contains five descriptors and uses mask 0x1f.
+    const std::vector<std::uint64_t> five_groups{0U, 1U, 2U, 3U, 4U};
+    const std::vector<std::uint8_t> five_tile_request =
+        make_search_request(five_groups, 5U, 4U, target);
+    const std::vector<std::uint8_t> expected_fifth_descriptor{
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x04U, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U};
+    const std::uint16_t five_tile_crc = crc16(five_tile_request.data(), 76U);
+    if (five_tile_request.size() != 78U ||
+        five_tile_request[15] != 0x1FU ||
+        !std::equal(expected_fifth_descriptor.begin(),
+                    expected_fifth_descriptor.end(),
+                    five_tile_request.begin() + 64) ||
+        five_tile_request[76] != static_cast<std::uint8_t>(five_tile_crc) ||
+        five_tile_request[77] !=
+            static_cast<std::uint8_t>(five_tile_crc >> 8U)) {
+        std::cerr << "five-tile request differs from protocol-v2 fixture\n";
+        return EXIT_FAILURE;
+    }
     if (!rejects_search_request({}, 7U, target) ||
         !rejects_search_request({0U}, 0U, target) ||
         !rejects_search_request({0U}, 9U, target) ||
