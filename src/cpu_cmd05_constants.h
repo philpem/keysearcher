@@ -28,12 +28,12 @@
 #define CMD05_ROUND_COUNT 24
 #define CMD05_SLOW_BIT 62
 
-static const uint8_t cmd05_round_key[CMD05_ROUND_COUNT] = {
+inline constexpr uint8_t cmd05_round_key[CMD05_ROUND_COUNT] = {
     1, 6, 2, 5, 1, 4, 0, 3, 6, 4, 0, 2,
     1, 0, 2, 5, 1, 3, 4, 3, 6, 5, 5, 2
 };
 
-static const uint8_t cmd05_round_mode[CMD05_ROUND_COUNT] = {
+inline constexpr uint8_t cmd05_round_mode[CMD05_ROUND_COUNT] = {
     0xE1, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0xE1

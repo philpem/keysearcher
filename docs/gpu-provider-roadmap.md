@@ -3,8 +3,10 @@
 This document records the boundary between the core worker and optional GPU
 runtimes, and the remaining work needed for AMD HIP and Intel providers. The
 current implementation provides the versioned provider ABI, its C++ adapter, a
-safe Linux shared-library loader and the worker's provider registry. It does
-not contain AMD or Intel search kernels.
+safe Linux shared-library loader, the worker's provider registry and an initial
+HIP provider. The HIP provider is compile-tested in a pinned ROCm toolchain;
+AMD hardware qualification remains pending. Intel search kernels are not yet
+implemented.
 
 ## Installation and failure isolation
 
@@ -82,10 +84,10 @@ CUDA supplies that operation with NVIDIA `lop3.b32`; allocation, launch
 configuration, constant memory, error mapping and device identity remain in
 `src/cuda`.
 
-HIP should use this boundary rather than copy the CUDA kernel:
+The HIP provider uses this boundary rather than copying the CUDA kernel:
 
-1. Supply a HIP device primitive with a clear portable ternary expression;
-   add an architecture-specific optimization only after equivalence and
+1. Its device primitive uses a clear portable ternary expression. An
+   architecture-specific optimization remains deferred until equivalence and
    performance measurements justify it.
 2. Keep HIP allocation, event timing, launches, runtime errors and identity in
    the HIP provider. Do not add HIP conditionals to the shared algorithm.
@@ -96,10 +98,18 @@ HIP should use this boundary rather than copy the CUDA kernel:
    fallback, and include provider build, kernel revision and `gfx` architecture
    in its configuration fingerprint.
 
-Build the provider in a pinned ROCm container in CI. The core worker job must
-continue to build without ROCm. The HIP provider job should compile and run ABI
-and loader tests in CI; absence of an AMD device is a reported skip, not a
-successful on-target qualification.
+The provider is built in the pinned ROCm 7.2.1 Ubuntu 24.04 development image
+recorded by immutable digest in `.github/workflows/hip-provider.yml`. The core
+worker continues to build without ROCm. CI compiles the real shared object,
+tests its ABI and normal zero-device discovery, and checks its exported symbol,
+runtime dependencies and origin-relative runpath. Absence of an AMD device is
+compile-only evidence, not successful on-target qualification.
+
+The initial implementation computes the shared round-23 output once per fibre
+with the portable host reference before launching the remaining bitsliced
+rounds. This is correct but deliberately not presented as the final performance
+design. On-target profiling must show whether a HIP preparation kernel is
+necessary before a production release.
 
 ## AMD acceptance gates
 
