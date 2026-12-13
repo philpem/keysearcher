@@ -1,0 +1,126 @@
+# Optional GPU provider architecture
+
+This document records the boundary between the core worker and optional GPU
+runtimes, and the remaining work needed for AMD HIP and Intel providers. The
+current implementation provides the versioned provider ABI, its C++ adapter,
+and a safe Linux shared-library loader. It does not yet load providers from the
+worker or contain an AMD search kernel.
+
+## Installation and failure isolation
+
+The core CPU/FPGA worker must start normally on systems with no GPU runtime, an
+unsupported display adapter, or a different vendor's GPU. Vendor SDKs are build
+dependencies of provider libraries only; they are not dependencies of the core
+executable.
+
+Providers are installed beside the worker in `keysearcher-providers/`. The
+worker derives that absolute directory from `/proc/self/exe`; the current
+directory, `LD_LIBRARY_PATH`, `LD_PRELOAD`, and provider-path environment
+variables do not participate in discovery. A future provider registry will try
+an explicit allowlist of package-owned filenames. A missing allowlisted file is
+normal absence. An insecure, malformed, unloadable or ABI-incompatible file is
+isolated to that provider and reported as an operator-visible diagnostic.
+
+The loader rejects symbolic links, non-regular files, files writable by group
+or other users, and provider directories writable by group or other users. It
+loads the already inspected file descriptor through `/proc/self/fd` to avoid a
+path replacement between validation and `dlopen()`. A created backend retains
+shared ownership of the library until its provider-owned device handle has been
+destroyed.
+
+Package provider runtime dependencies with a relative runpath such as
+`$ORIGIN/amd` or an AppImage-local equivalent. The user must not need to alter
+the dynamic loader environment. The package must remain usable when the AMD or
+Intel runtime is absent.
+
+## Registry and worker integration
+
+The next shared infrastructure change should add a provider registry above the
+loader and the existing built-in CUDA provider. Executor configuration should
+represent a GPU structurally as provider name plus provider device index,
+rather than adding one closed-enum branch for every vendor. `SearchBackend`
+continues to expose the server-visible provider kind (`cuda`, `hip` or `sycl`),
+version and configuration fingerprint.
+
+Automatic discovery should enumerate every available allowlisted provider,
+retain stable provider-specific device identities, and continue after one
+provider fails. Explicit selection remains useful for disabling a device or
+choosing a subset on multi-GPU hosts. Existing CUDA configuration and identity
+must remain compatible while CUDA moves from its built-in registration to the
+same registry model.
+
+## Common offline qualification
+
+Every provider must pass one shared local self-test before its first benchmark
+or node registration. The same test must be available as an explicit offline
+command for qualification on machines outside the project operator's control.
+It prints the provider kind and version, stable device identity, configuration
+fingerprint, expected and actual candidate counts, and pass/fail status.
+
+The self-test must use the existing immutable protocol-v2 diagnostic vectors,
+defined once in common client code:
+
+- Positive: target `eef6b057f92c7692`, canonical interval `[0, 1)`, expected
+  candidate `00000000000000`, expected candidate count 1.
+- Negative: the same target, canonical interval `[1, 2)`, expected no candidate,
+  expected candidate count 1.
+
+This detects common kernel, runtime and hardware failures. It is evidence of a
+working local device, never evidence that a remote worker is trustworthy.
+Server-issued diagnostics, the first three duplicated canonical work units,
+ongoing audits, and trusted verification remain authoritative.
+
+The self-test belongs in a follow-up shared registry change, not in each vendor
+provider and not in the low-level loader. `GpuProviderInstance` already carries
+the library lifetime required to create and test a backend after discovery.
+
+## AMD HIP implementation
+
+The CUDA engine currently embeds NVIDIA-specific `lop3.b32` operations in a
+large kernel implementation. Copying it into a HIP file would create two
+diverging implementations of canonical fibre arithmetic and the CMD05 search.
+Before adding HIP, separate these responsibilities:
+
+1. Move canonical fibre scheduling, key reconstruction, result accounting and
+   provider-independent bitsliced Boolean logic into shared device-compatible
+   source.
+2. Keep launch configuration, allocation, event timing, runtime error mapping
+   and device identity behind small CUDA and HIP runtime adapters.
+3. Supply a backend-specific Boolean ternary primitive: NVIDIA may retain
+   `lop3.b32`; AMD should begin with a clear portable expression and add a
+   measured architecture-specific optimization only when it preserves the
+   reference result.
+4. Implement the HIP provider ABI in a shared object. Derive stable identity
+   from the HIP device UUID where available, with an explicitly documented
+   fallback, and include provider build, kernel revision and `gfx` architecture
+   in its configuration fingerprint.
+
+Build the provider in a pinned ROCm container in CI. The core worker job must
+continue to build without ROCm. The HIP provider job should compile and run ABI
+and loader tests in CI; absence of an AMD device is a reported skip, not a
+successful on-target qualification.
+
+## AMD acceptance gates
+
+An AMD provider is release-ready only after all of the following evidence is
+recorded:
+
+1. Warning-clean provider build in the pinned ROCm toolchain and successful ABI
+   and dynamic-loader tests.
+2. Randomized and boundary interval equivalence against the scalar reference,
+   including exact candidate reconstruction and canonical candidate counts.
+3. Both common offline qualification vectors pass on each supported AMD GPU
+   architecture.
+4. Repeated searches survive cancellation, device errors and process restart
+   without corrupting checkpoints or leaking provider state.
+5. Sustained benchmark and soak results are recorded with GPU model, stable
+   identity, runtime version, provider fingerprint and package digest.
+6. A packaged release starts normally on NVIDIA-only, Intel-only, no-GPU and
+   unsupported-display-adapter hosts without ROCm installed.
+7. Staging completes server diagnostics, the first three duplicated canonical
+   work units and normal audit traffic before the node receives unrestricted
+   campaign work.
+
+On-target AMD verification has not been performed in the current development
+environment. It requires access to an AMD GPU after the portable engine and HIP
+provider are implemented.

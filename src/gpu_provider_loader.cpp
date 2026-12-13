@@ -1,0 +1,226 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Load optional Linux GPU providers from a trusted installation directory.
+ * The loader validates path and file permissions before dlopen(), negotiates
+ * the versioned C ABI immediately, and attaches dlclose() ownership to the
+ * returned provider instance. A missing provider is an expected configuration;
+ * every other failure is retained as an operator-visible diagnostic.
+ */
+#include "gpu_provider_loader.hpp"
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace keysearcher {
+namespace {
+
+constexpr std::size_t kProviderErrorCapacity = 512U;
+constexpr std::size_t kInitialExecutablePathCapacity = 256U;
+constexpr std::size_t kMaximumExecutablePathCapacity = 64U * 1024U;
+
+using ProviderQuery = keysearcher_gpu_status (*)(
+    uint32_t, keysearcher_gpu_provider_v1*, size_t, char*, size_t);
+
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int descriptor) : descriptor_(descriptor) {}
+    ~FileDescriptor()
+    {
+        if (descriptor_ >= 0) {
+            (void)close(descriptor_);
+        }
+    }
+    FileDescriptor(const FileDescriptor&) = delete;
+    FileDescriptor& operator=(const FileDescriptor&) = delete;
+    FileDescriptor(FileDescriptor&& other) noexcept
+        : descriptor_(std::exchange(other.descriptor_, -1))
+    {
+    }
+
+    int get() const noexcept
+    {
+        return descriptor_;
+    }
+
+private:
+    int descriptor_;
+};
+
+std::string dynamic_loader_error(std::string_view operation)
+{
+    const char* detail = dlerror();
+    return std::string(operation) +
+           (detail == nullptr ? " failed without a diagnostic" :
+                                ": " + std::string(detail));
+}
+
+ProviderLibraryLoadResult rejected(const std::filesystem::path& path,
+                                   std::string detail)
+{
+    return ProviderLibraryLoadResult{
+        ProviderLibraryStatus::rejected,
+        std::nullopt,
+        "GPU provider " + path.string() + " rejected: " + std::move(detail),
+    };
+}
+
+std::filesystem::path running_executable()
+{
+    std::vector<char> buffer(kInitialExecutablePathCapacity);
+    while (buffer.size() <= kMaximumExecutablePathCapacity) {
+        const ssize_t count =
+            readlink("/proc/self/exe", buffer.data(), buffer.size());
+        if (count < 0) {
+            throw std::system_error(
+                errno, std::generic_category(), "cannot resolve /proc/self/exe");
+        }
+        const std::size_t length = static_cast<std::size_t>(count);
+        if (length < buffer.size()) {
+            return std::filesystem::path(std::string(buffer.data(), length));
+        }
+        buffer.resize(buffer.size() * 2U);
+    }
+    throw std::runtime_error("installed executable path exceeds 64 KiB");
+}
+
+FileDescriptor open_verified_library_file(const std::filesystem::path& path)
+{
+    FileDescriptor file(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    if (file.get() < 0) {
+        throw std::system_error(errno, std::generic_category(), "cannot open");
+    }
+    struct stat metadata {};
+    if (fstat(file.get(), &metadata) != 0) {
+        throw std::system_error(errno, std::generic_category(), "cannot inspect");
+    }
+    if (!S_ISREG(metadata.st_mode)) {
+        throw std::runtime_error("path is not a regular file");
+    }
+    if ((metadata.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        throw std::runtime_error("file is writable by group or other users");
+    }
+
+    const std::filesystem::path directory = path.parent_path();
+    struct stat directory_metadata {};
+    if (lstat(directory.c_str(), &directory_metadata) != 0) {
+        throw std::system_error(
+            errno, std::generic_category(), "cannot inspect parent directory");
+    }
+    if (!S_ISDIR(directory_metadata.st_mode)) {
+        throw std::runtime_error("parent path is not a physical directory");
+    }
+    if ((directory_metadata.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        throw std::runtime_error(
+            "parent directory is writable by group or other users");
+    }
+    return file;
+}
+
+ProviderQuery provider_query_symbol(void* library)
+{
+    dlerror();
+    void* symbol = dlsym(library, "keysearcher_gpu_provider_query");
+    if (symbol == nullptr) {
+        throw std::runtime_error(dynamic_loader_error(
+            "find keysearcher_gpu_provider_query symbol"));
+    }
+    static_assert(sizeof(ProviderQuery) == sizeof(symbol));
+    ProviderQuery query = nullptr;
+    std::memcpy(&query, &symbol, sizeof(query));
+    return query;
+}
+
+}  // namespace
+
+std::filesystem::path gpu_provider_directory_for_executable(
+    const std::filesystem::path& executable)
+{
+    if (!executable.is_absolute() || executable.filename().empty()) {
+        throw std::invalid_argument("worker executable path must be absolute");
+    }
+    return executable.parent_path() / "keysearcher-providers";
+}
+
+std::filesystem::path installed_gpu_provider_directory()
+{
+    return gpu_provider_directory_for_executable(running_executable());
+}
+
+ProviderLibraryLoadResult load_gpu_provider_library(
+    const std::filesystem::path& path)
+{
+    if (!path.is_absolute() || path.filename().empty()) {
+        return rejected(path, "provider path must be absolute");
+    }
+    try {
+        const FileDescriptor file = open_verified_library_file(path);
+
+        /* Load the descriptor that was inspected rather than reopening path.
+         * This prevents a concurrent rename from replacing the file between
+         * the permission check and dlopen(). Linux keeps the descriptor-backed
+         * object alive while the dynamic loader maps it. */
+        const std::filesystem::path descriptor_path =
+            std::filesystem::path("/proc/self/fd") /
+            std::to_string(file.get());
+        dlerror();
+        void* raw_library =
+            dlopen(descriptor_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (raw_library == nullptr) {
+            return rejected(path, dynamic_loader_error("load shared library"));
+        }
+        std::shared_ptr<void> library(raw_library, [](void* handle) {
+            if (handle != nullptr) {
+                (void)dlclose(handle);
+            }
+        });
+
+        const ProviderQuery query = provider_query_symbol(library.get());
+        keysearcher_gpu_provider_v1 table{};
+        std::array<char, kProviderErrorCapacity> error{};
+        const keysearcher_gpu_status status = query(
+            KEYSEARCHER_GPU_PROVIDER_ABI_V1, &table, sizeof(table), error.data(),
+            error.size());
+        if (status != KEYSEARCHER_GPU_STATUS_OK) {
+            const std::size_t detail_length =
+                strnlen(error.data(), error.size());
+            std::string detail;
+            if (detail_length == 0U) {
+                detail = "ABI v1 query failed without a diagnostic";
+            } else if (detail_length == error.size()) {
+                detail = "ABI v1 query returned an unterminated diagnostic";
+            } else {
+                detail = "ABI v1 query failed: " +
+                         std::string(error.data(), detail_length);
+            }
+            return rejected(path, detail);
+        }
+        validate_gpu_provider(table);
+        return ProviderLibraryLoadResult{
+            ProviderLibraryStatus::loaded,
+            GpuProviderInstance{table, std::move(library)},
+            {},
+        };
+    } catch (const std::system_error& error) {
+        if (error.code().value() == ENOENT) {
+            return ProviderLibraryLoadResult{
+                ProviderLibraryStatus::absent, std::nullopt, {}};
+        }
+        return rejected(path, error.what());
+    } catch (const std::exception& error) {
+        return rejected(path, error.what());
+    }
+}
+
+}  // namespace keysearcher
