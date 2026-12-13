@@ -6,11 +6,26 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
+#include <vector>
 
 namespace {
 
 void ignore_candidate(const keysearcher::cmd05::Key&)
 {
+}
+
+std::vector<keysearcher::cmd05::Key> recorded_candidates;
+std::uint64_t recorded_groups = 0;
+
+void record_candidate(const keysearcher::cmd05::Key& key)
+{
+    recorded_candidates.push_back(key);
+}
+
+void record_progress(std::uint64_t groups)
+{
+    recorded_groups = groups;
 }
 
 }  // namespace
@@ -38,6 +53,34 @@ int main()
     if (backend_search.candidates_tested != small_search.candidates_tested ||
         backend_search.candidates_found != small_search.candidates_found) {
         std::cerr << "CPU backend contract disagrees with the CPU search API\n";
+        return EXIT_FAILURE;
+    }
+
+    /* Parallel workers may finish out of order internally, but externally the
+     * backend must report candidates and checkpoint only a contiguous batch of
+     * complete fibres. The first three canonical fibres each contain one key. */
+    const std::unique_ptr<keysearcher::SearchBackend> parallel_backend =
+        keysearcher::make_cpu_backend(3U);
+    recorded_candidates.clear();
+    recorded_groups = 0;
+    const keysearcher::SearchResult parallel_search = parallel_backend->search(
+        0U, 3U, zero_target, record_candidate, record_progress);
+    if (parallel_search.candidates_tested != 3U ||
+        parallel_search.candidates_found != 1U ||
+        recorded_candidates.size() != 1U ||
+        recorded_candidates.front() != zero_key || recorded_groups != 3U) {
+        std::cerr << "parallel CPU search did not publish a complete ordered batch\n";
+        return EXIT_FAILURE;
+    }
+
+    bool rejected_zero_threads = false;
+    try {
+        keysearcher::search_cpu(0U, 1U, zero_target, ignore_candidate, {}, 0U);
+    } catch (const std::invalid_argument&) {
+        rejected_zero_threads = true;
+    }
+    if (!rejected_zero_threads) {
+        std::cerr << "CPU search accepted a zero thread count\n";
         return EXIT_FAILURE;
     }
 

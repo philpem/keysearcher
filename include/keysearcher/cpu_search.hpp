@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Portable exhaustive CPU search over canonical complete-fibre intervals.
- * Candidate callbacks run synchronously and may report more than one matching
- * key; the search deliberately continues because a CMD05 target can collide.
+ * Exhaustive CPU search over canonical complete-fibre intervals. Candidate and
+ * progress callbacks run synchronously on the coordinating thread and may
+ * report more than one matching key; the search deliberately continues because
+ * a CMD05 target can collide.
  */
 #ifndef KEYSEARCHER_CPU_SEARCH_HPP
 #define KEYSEARCHER_CPU_SEARCH_HPP
@@ -14,14 +15,16 @@
 
 namespace keysearcher {
 
-// Search every candidate in [first_group, end_group) exactly once.
+// Search every candidate in [first_group, end_group) exactly once. Threads own
+// independent fibres; callbacks are emitted in complete contiguous batches.
 SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
                         const cmd05::Output& target,
                         const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback = {});
+                        const ProgressCallback& progress_callback = {},
+                        unsigned thread_count = 1U);
 
-// Measure the portable backend using a representative complete fibre.
-std::uint64_t benchmark_cpu();
+// Measure aggregate throughput using one representative fibre per CPU thread.
+std::uint64_t benchmark_cpu(unsigned thread_count = 1U);
 
 }  // namespace keysearcher
 

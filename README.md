@@ -62,8 +62,16 @@ and must remain private. Plain HTTP is rejected except for localhost development
 ```sh
 ./build/keysearcher_worker \
   --server https://search.example.org \
-  --state "$HOME/.local/state/keysearcher/worker.db"
+  --state "$HOME/.local/state/keysearcher/worker.db" \
+  --backend cpu --cpu-threads 4 --cpu-priority idle
 ```
+
+`--cpu-threads` runs that many complete fibres in parallel. Candidate reports
+and durable checkpoints remain ordered and single-threaded after each batch.
+`--cpu-priority idle` applies Linux nice level 19 before creating search threads,
+so the worker yields CPU time to normal-priority applications. Both options are
+valid only with the CPU backend; their defaults are one thread and normal
+priority.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
 executor as trusted before it begins work. Each invocation performs one benchmark

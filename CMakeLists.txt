@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.1.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.3.0 LANGUAGES CXX)
+
+find_package(Threads REQUIRED)
 
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
@@ -33,7 +35,10 @@ target_include_directories(keysearcher_cpu PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(keysearcher_cpu PUBLIC keysearcher::reference)
+target_link_libraries(keysearcher_cpu PUBLIC
+    keysearcher::reference
+    Threads::Threads
+)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_sources(keysearcher_cpu PRIVATE src/cpu_cmd05_bitslice.cpp)
@@ -117,6 +122,9 @@ if(KEYSEARCHER_BUILD_WORKER)
 
     add_executable(keysearcher_worker src/worker.cpp)
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
+    target_compile_definitions(keysearcher_worker PRIVATE
+        KEYSEARCHER_VERSION="${PROJECT_VERSION}"
+    )
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::cpu
         keysearcher_worker_state

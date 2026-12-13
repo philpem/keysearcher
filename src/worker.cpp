@@ -14,8 +14,10 @@
 
 #include <curl/curl.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cerrno>
@@ -34,7 +36,7 @@
 namespace {
 
 constexpr std::size_t kMaximumResponseBytes = 64U * 1024U;
-constexpr std::string_view kWorkerVersion = "0.2.0";
+constexpr std::string_view kWorkerVersion = KEYSEARCHER_VERSION;
 
 struct HttpResponse {
     long status;
@@ -483,6 +485,8 @@ public:
     bool run_once()
     {
         const std::uint64_t rate = backend_.benchmark();
+        std::cout << "Benchmarked " << backend_.kind() << " backend at " << rate
+                  << " candidates/s.\n";
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
         require_status(http_.post("benchmark:" + std::to_string(rate),
@@ -728,8 +732,25 @@ struct Options {
     std::string server;
     std::filesystem::path state_path;
     std::string backend = "cpu";
+    unsigned cpu_threads = 1U;
+    bool cpu_idle_priority = false;
+    bool cpu_options_set = false;
     bool register_only = false;
 };
+
+unsigned parse_cpu_thread_count(std::string_view value)
+{
+    constexpr unsigned kMaximumCpuThreads = 256U;
+    unsigned count = 0;
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), value.data() + value.size(), count);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+        count == 0U || count > kMaximumCpuThreads) {
+        throw std::invalid_argument(
+            "--cpu-threads must be an integer between 1 and 256");
+    }
+    return count;
+}
 
 Options parse_options(int argc, char** argv)
 {
@@ -737,15 +758,26 @@ Options parse_options(int argc, char** argv)
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if ((argument == "--server" || argument == "--state" ||
-             argument == "--backend") &&
+             argument == "--backend" || argument == "--cpu-threads" ||
+             argument == "--cpu-priority") &&
             index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
                 options.server = value;
             } else if (argument == "--state") {
                 options.state_path = value;
-            } else {
+            } else if (argument == "--backend") {
                 options.backend = value;
+            } else if (argument == "--cpu-threads") {
+                options.cpu_threads = parse_cpu_thread_count(value);
+                options.cpu_options_set = true;
+            } else {
+                if (value != "normal" && value != "idle") {
+                    throw std::invalid_argument(
+                        "--cpu-priority must be normal or idle");
+                }
+                options.cpu_idle_priority = value == "idle";
+                options.cpu_options_set = true;
             }
         } else if (argument == "--register-only") {
             options.register_only = true;
@@ -756,19 +788,24 @@ Options parse_options(int argc, char** argv)
     if (options.server.empty() || options.state_path.empty()) {
         throw std::invalid_argument(
             "usage: keysearcher_worker --server URL --state FILE "
-            "[--backend cpu|cuda] [--register-only]");
+            "[--backend cpu|cuda] [--cpu-threads N] "
+            "[--cpu-priority normal|idle] [--register-only]");
     }
     if (options.backend != "cpu" && options.backend != "cuda") {
         throw std::invalid_argument("backend must be cpu or cuda");
+    }
+    if (options.backend != "cpu" && options.cpu_options_set) {
+        throw std::invalid_argument(
+            "--cpu-threads and --cpu-priority require --backend cpu");
     }
     return options;
 }
 
 std::unique_ptr<keysearcher::SearchBackend> make_backend(
-    std::string_view backend_kind)
+    std::string_view backend_kind, unsigned cpu_threads)
 {
     if (backend_kind == "cpu") {
-        return keysearcher::make_cpu_backend();
+        return keysearcher::make_cpu_backend(cpu_threads);
     }
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
     if (backend_kind == "cuda") {
@@ -779,14 +816,29 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
         "CUDA backend was selected but this worker was built without CUDA support");
 }
 
+void apply_cpu_priority(const Options& options)
+{
+    if (options.backend != "cpu" || !options.cpu_idle_priority) {
+        return;
+    }
+    /* Linux threads inherit their creator's nice value. Apply it before the
+     * backend creates worker threads so CPU searching yields to interactive
+     * and normal-priority work on the host. */
+    if (setpriority(PRIO_PROCESS, 0, 19) != 0) {
+        throw std::runtime_error(std::string("cannot set idle CPU priority: ") +
+                                 std::strerror(errno));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
+        apply_cpu_priority(options);
         const std::unique_ptr<keysearcher::SearchBackend> backend =
-            make_backend(options.backend);
+            make_backend(options.backend, options.cpu_threads);
         keysearcher::WorkerState state(options.state_path);
         const keysearcher::WorkerIdentity identity =
             load_or_create_identity(state, backend->kind());
