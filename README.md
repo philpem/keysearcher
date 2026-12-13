@@ -160,6 +160,34 @@ node and does not require server or state arguments. The legacy `--backend`
 option remains available for compatibility and treats selecting CUDA as an
 explicit requirement.
 
+Every selected executor runs two immutable one-candidate self-test vectors
+before it is benchmarked, its executor state database is opened, or it is
+registered. The positive vector must recover `00000000000000`; the negative
+vector must recover no key. Both must report exact canonical candidate counts
+and completed-fibre progress, and every candidate is checked independently with
+the portable reference implementation. A failure prevents that executor from
+contacting the server.
+
+The same check can be run locally without a server, identity or state database.
+Normal backend selection options apply; each result reports the executor's
+stable ID and display name, backend kind/version/fingerprint, exact vector
+counts and PASS/FAIL status:
+
+```sh
+# Host CPU plus every automatically discovered GPU.
+./build/keysearcher_worker --self-test
+
+# One explicitly configured FPGA, without admitting the host CPU.
+./build/keysearcher_worker --self-test --backend fpga \
+  --fpga fpga-a=uart:/dev/serial/by-id/usb-example-a
+```
+
+This local test detects configuration, driver and hardware faults. Passing it
+does not change server reputation or trust, replace server-issued diagnostics,
+or bypass initial duplicate work and later audit policy. In particular, an
+untrusted host can fabricate local output, so operators must not use a PASS as
+evidence that a third-party node is honest.
+
 FPGAs are never probed or inferred from generic serial devices. Each repeated
 `--fpga NAME=uart:/absolute/path` option creates an independently recoverable
 executor named by the operator; stable `/dev/serial/by-id` paths are strongly

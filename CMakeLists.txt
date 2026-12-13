@@ -35,6 +35,32 @@ add_library(keysearcher_reference STATIC
 )
 add_library(keysearcher::reference ALIAS keysearcher_reference)
 
+add_library(keysearcher_backend_self_test STATIC
+    src/backend_self_test.cpp
+)
+add_library(keysearcher::backend_self_test ALIAS keysearcher_backend_self_test)
+target_compile_features(keysearcher_backend_self_test PUBLIC cxx_std_17)
+target_include_directories(keysearcher_backend_self_test PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(keysearcher_backend_self_test PUBLIC
+    keysearcher::reference
+)
+if(MSVC)
+    target_compile_options(keysearcher_backend_self_test PRIVATE /W4)
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_backend_self_test PRIVATE /WX)
+    endif()
+else()
+    target_compile_options(keysearcher_backend_self_test PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+    )
+    if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+        target_compile_options(keysearcher_backend_self_test PRIVATE -Werror)
+    endif()
+endif()
+
 add_library(keysearcher_cpu STATIC src/cpu_search.cpp)
 add_library(keysearcher::cpu ALIAS keysearcher_cpu)
 target_compile_features(keysearcher_cpu PUBLIC cxx_std_17)
@@ -234,6 +260,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         KEYSEARCHER_VERSION="${PROJECT_VERSION}"
     )
     target_link_libraries(keysearcher_worker PRIVATE
+        keysearcher::backend_self_test
         keysearcher::cpu
         keysearcher_http_retry
         keysearcher_worker_config
@@ -339,6 +366,27 @@ if(BUILD_TESTING)
     target_link_libraries(keysearcher_reference_tests PRIVATE
         keysearcher::reference_shared
     )
+    add_executable(keysearcher_backend_self_test_tests
+        tests/backend_self_test_tests.cpp
+    )
+    target_link_libraries(keysearcher_backend_self_test_tests PRIVATE
+        keysearcher::backend_self_test
+    )
+    if(MSVC)
+        target_compile_options(keysearcher_backend_self_test_tests PRIVATE /W4)
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_backend_self_test_tests PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(keysearcher_backend_self_test_tests PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+        )
+        if(KEYSEARCHER_WARNINGS_AS_ERRORS)
+            target_compile_options(keysearcher_backend_self_test_tests PRIVATE
+                -Werror
+            )
+        endif()
+    endif()
     add_executable(keysearcher_gpu_provider_abi_tests
         tests/gpu_provider_abi_tests.cpp
     )
@@ -437,6 +485,18 @@ if(BUILD_TESTING)
         target_link_options(keysearcher_reference_tests PRIVATE
             -fsanitize=address,undefined
         )
+        target_compile_options(keysearcher_backend_self_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
+        target_link_options(keysearcher_backend_self_test PRIVATE
+            -fsanitize=address,undefined
+        )
+        target_compile_options(keysearcher_backend_self_test_tests PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
+        target_link_options(keysearcher_backend_self_test_tests PRIVATE
+            -fsanitize=address,undefined
+        )
         target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
             -fsanitize=address,undefined -fno-omit-frame-pointer
         )
@@ -499,6 +559,8 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
+    add_test(NAME keysearcher_backend_self_test
+        COMMAND keysearcher_backend_self_test_tests)
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)
     if(TARGET keysearcher_gpu_provider_loader_tests)
