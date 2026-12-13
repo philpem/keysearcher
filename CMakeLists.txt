@@ -278,9 +278,6 @@ if(KEYSEARCHER_BUILD_CUDA)
         src/cuda_fibre_engine.cu
         src/cuda_provider.cpp
     )
-    target_compile_definitions(keysearcher_cuda PRIVATE
-        KEYSEARCHER_CUDA_LIBRARY=1
-    )
     set_target_properties(keysearcher_cuda PROPERTIES
         CUDA_STANDARD 17
         CUDA_STANDARD_REQUIRED ON
@@ -291,27 +288,19 @@ if(KEYSEARCHER_BUILD_CUDA)
     target_include_directories(keysearcher_cuda PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    # The same translation unit also contains diagnostic-only commands. They
-    # are intentionally unreachable in the library build; suppress only that
-    # CUDA frontend diagnostic and retain all other warnings.
-    target_compile_options(keysearcher_cuda PRIVATE
-        $<$<COMPILE_LANGUAGE:CUDA>:--diag-suppress=177>
-    )
     target_link_libraries(keysearcher_cuda PUBLIC
         keysearcher::reference
         keysearcher_gpu_provider_adapter
     )
 
-    add_executable(keysearcher_cuda_fibre src/cuda_fibre_engine.cu)
-    set_target_properties(keysearcher_cuda_fibre PROPERTIES
-        CUDA_STANDARD 17
-        CUDA_STANDARD_REQUIRED ON
-    )
+    # The diagnostic CLI calls into the engine already compiled for the worker
+    # library. This avoids a second, expensive NVCC pass over the same kernels.
+    add_executable(keysearcher_cuda_fibre src/cuda_fibre_main.cpp)
+    target_compile_features(keysearcher_cuda_fibre PRIVATE cxx_std_17)
     target_include_directories(keysearcher_cuda_fibre PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(keysearcher_cuda_fibre PRIVATE keysearcher::reference)
+    target_link_libraries(keysearcher_cuda_fibre PRIVATE keysearcher_cuda)
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
         foreach(cuda_target IN ITEMS keysearcher_cuda keysearcher_cuda_fibre)
             target_compile_options(${cuda_target} PRIVATE
