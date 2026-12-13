@@ -65,6 +65,9 @@ Publishing a GitHub release starts the `Release Linux client` workflow. It
 checks out the release tag rather than `master`, repeats the pinned core build
 and verification, packages the result with its licences and software bill of
 materials, and attaches the archive and its SHA-256 checksum to that release.
+The archive contains both qualified FPGA images and their operator notes. The
+recommended build `00020004` bitfile and its checksum are also attached as
+standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh
@@ -190,18 +193,21 @@ and does not require server or state arguments. The legacy `--backend cuda`
 option remains available and selects only the built-in CUDA provider as an
 explicit requirement.
 
-Every selected executor runs two immutable one-candidate self-test vectors
+Every selected executor runs two immutable one-candidate smoke-test vectors
 before it is benchmarked, its executor state database is opened, or it is
 registered. The positive vector must recover `00000000000000`; the negative
-vector must recover no key. Both must report exact canonical candidate counts
-and completed-fibre progress, and every candidate is checked independently with
-the portable reference implementation. A failure prevents that executor from
-contacting the server.
+vector must recover no key. GPU executors then receive a fresh random 56-bit
+key, search its complete canonical fibre for the corresponding reference
+output, and search a separately constructed one-candidate fibre which cannot
+match. Exact candidate counts and completed-fibre progress are required, and
+every reported candidate is checked independently with the portable reference
+implementation. A failure prevents that executor from contacting the server.
 
 The same check can be run locally without a server, identity or state database.
 Normal backend selection options apply; each result reports the executor's
 stable ID and display name, backend kind/version/fingerprint, exact vector
-counts and PASS/FAIL status:
+counts and PASS/FAIL status. GPU results also include the randomized positive
+and negative counts; the ephemeral challenge key is never logged:
 
 ```sh
 # Host CPU plus every automatically discovered GPU.

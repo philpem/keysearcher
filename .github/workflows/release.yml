@@ -46,12 +46,23 @@ jobs:
           package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
           mkdir -p "dist/release/$package_name"
           cp -a dist/core/. "dist/release/$package_name/"
+          # The workflow can rebuild an older tag. Copy from the tagged source
+          # here as well as in the current build script so such releases still
+          # contain every qualified image present at that tag.
+          mkdir -p "dist/release/$package_name/fpga/bitstreams"
+          cp -a fpga/bitstreams/. \
+            "dist/release/$package_name/fpga/bitstreams/"
           tar -C dist/release -czf "dist/release/$package_name.tar.gz" \
             "$package_name"
           (
             cd dist/release
             sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256"
             sha256sum --check "$package_name.tar.gz.sha256"
+            cp "../../fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit" .
+            sha256sum cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit > \
+              cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit.sha256
+            sha256sum --check \
+              cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit.sha256
           )
 
       - name: Attach verified client to release
@@ -61,4 +72,6 @@ jobs:
           gh release upload "$RELEASE_TAG" \
             "dist/release/$package_name.tar.gz" \
             "dist/release/$package_name.tar.gz.sha256" \
+            "dist/release/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit" \
+            "dist/release/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit.sha256" \
             --clobber --repo "$GITHUB_REPOSITORY"

@@ -1,10 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Small, deterministic backend qualification above the SearchBackend
- * interface. The same vectors exercise CPU, accelerator-provider and FPGA
- * implementations while the portable CMD05 reference independently validates
- * their accounting, progress and candidate results.
+ * Backend qualification above the SearchBackend interface. Cheap immutable
+ * vectors exercise every backend. GPU startup additionally uses an ephemeral
+ * random-key challenge to exercise a representative complete fibre while the
+ * portable CMD05 reference independently validates accounting, progress and
+ * candidate results.
  */
 #ifndef KEYSEARCHER_BACKEND_SELF_TEST_HPP
 #define KEYSEARCHER_BACKEND_SELF_TEST_HPP
@@ -35,6 +36,19 @@ struct BackendSelfTestReport {
  * and must not be treated as server trust, reputation or probation evidence.
  */
 BackendSelfTestReport run_backend_self_test(const SearchBackend& backend);
+
+/*
+ * Search the complete fibre containing challenge_key for its reference output,
+ * then search a one-candidate fibre which is known not to match that output.
+ * The caller must supply a newly generated, uniformly random key for each GPU
+ * provider initialisation and must not log or persist it.
+ *
+ * Taking the challenge as an argument keeps entropy ownership at the process
+ * boundary and makes the qualification contract independently testable. This
+ * is still local fault detection, not proof that a remote node is honest.
+ */
+BackendSelfTestReport run_backend_randomized_self_test(
+    const SearchBackend& backend, const cmd05::Key& challenge_key);
 
 }  // namespace keysearcher
 

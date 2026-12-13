@@ -209,8 +209,8 @@ or fingerprint and therefore fresh server diagnostics.
 One provider-neutral self-test command is required for Intel and AMD
 qualification. It is implemented above the provider ABI, not in this library,
 and prints provider name/version, stable device ID, display name, configuration
-fingerprint, exact candidate counts, and pass/fail status. It uses the immutable
-server diagnostic-v2 vectors unchanged:
+fingerprint, exact candidate counts, and pass/fail status. Its smoke stage uses
+the immutable server diagnostic-v2 vectors unchanged:
 
 ```text
 target:                 eef6b057f92c7692
@@ -226,7 +226,14 @@ negative search must report no key. The host independently verifies candidate
 bytes. Any provider error, count mismatch, missing/extra key, or fingerprint
 failure fails the command.
 
-The worker automatically runs the same self-test for every selected GPU before
+The GPU qualification stage then generates an ephemeral random 56-bit key and
+searches its complete canonical fibre for the portable reference output. A
+second, one-candidate fibre is selected only after the reference confirms that
+it cannot match the same output. The random key is neither printed nor sent to
+the control plane. This tests ordinary fibre enumeration and runtime target
+handling in addition to the cheap fixed smoke vectors.
+
+The worker automatically runs both stages for every selected GPU before
 registration. A changed node-visible client version or configuration
 fingerprint will still cause server diagnostics. Passing the local test proves
 only that a device/kernel path can execute these vectors; it does not establish

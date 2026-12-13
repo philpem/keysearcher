@@ -58,7 +58,7 @@ command for qualification on machines outside the project operator's control.
 It prints the provider kind and version, stable device identity, configuration
 fingerprint, expected and actual candidate counts, and pass/fail status.
 
-The self-test must use the existing immutable protocol-v2 diagnostic vectors,
+The smoke test uses the existing immutable protocol-v2 diagnostic vectors,
 defined once in common client code:
 
 - Positive: target `eef6b057f92c7692`, canonical interval `[0, 1)`, expected
@@ -66,8 +66,14 @@ defined once in common client code:
 - Negative: the same target, canonical interval `[1, 2)`, expected no candidate,
   expected candidate count 1.
 
-This detects common kernel, runtime and hardware failures. It is evidence of a
-working local device, never evidence that a remote worker is trustworthy.
+Each GPU initialisation then creates a uniformly random 56-bit key. The provider
+must exhaust the key's complete canonical fibre and return the exact key for its
+portable reference output. It must also exhaust a separately constructed
+one-candidate fibre which the reference proves cannot match. The key and target
+remain local and are not logged or persisted. This broader check detects common
+kernel, runtime and hardware failures without making one public known-answer
+case the only exercised path. It is evidence of a working local device, never
+evidence that a remote worker is trustworthy.
 Server-issued diagnostics, the first three duplicated canonical work units,
 ongoing audits, and trusted verification remain authoritative.
 

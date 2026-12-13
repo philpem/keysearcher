@@ -7,6 +7,7 @@
  */
 #include <keysearcher/cuda_backend.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -71,6 +72,35 @@ int main()
         diagnostic_matches.size() != 1U ||
         diagnostic_matches.front() != expected_key) {
         std::cerr << "CUDA diagnostic search disagrees with reference model\n";
+        return EXIT_FAILURE;
+    }
+
+    /* A central fibre spans several bounded kernel launches. Progress must
+     * describe only complete fibres: publishing zero after an intermediate
+     * launch would make a durable checkpoint regress or repeat work. */
+    const keysearcher::cmd05::Key large_fibre_key = {
+        0x80U, 0x80U, 0x80U, 0x42U, 0x7FU, 0x7FU, 0x7FU,
+    };
+    const std::uint64_t large_fibre_group =
+        keysearcher::cmd05::encode_fibre_group(large_fibre_key);
+    const keysearcher::cmd05::Output large_fibre_target =
+        keysearcher::cmd05::transform(large_fibre_key);
+    std::vector<keysearcher::cmd05::Key> large_fibre_matches;
+    std::vector<std::uint64_t> progress_updates;
+    const keysearcher::SearchResult large_fibre_result = backend->search(
+        large_fibre_group, large_fibre_group + 1U, large_fibre_target,
+        [&large_fibre_matches](const keysearcher::cmd05::Key& key) {
+            large_fibre_matches.push_back(key);
+        },
+        [&progress_updates](std::uint64_t groups) {
+            progress_updates.push_back(groups);
+        });
+    if (large_fibre_result.candidates_tested !=
+            keysearcher::cmd05::fibre_size(large_fibre_group) ||
+        std::find(large_fibre_matches.begin(), large_fibre_matches.end(),
+                  large_fibre_key) == large_fibre_matches.end() ||
+        progress_updates != std::vector<std::uint64_t>{1U}) {
+        std::cerr << "CUDA multi-launch fibre progress is not monotonic\n";
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
