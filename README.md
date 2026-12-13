@@ -90,6 +90,11 @@ bounded caller-owned results. CUDA is statically linked in this revision but is
 accessed through the same ABI query and generic host adapter that dynamically
 loaded HIP and SYCL providers will use.
 
+The review-ready design and qualification gates for the Intel implementation
+are documented in
+[`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md). Intel support is
+not implemented or hardware-qualified in this revision.
+
 Use the same build's durable network worker with a state directory. It discovers
 each usable CUDA device, identifies it by the CUDA UUID rather than enumeration
 order, and gives it an independent executor database. CUDA searches report every

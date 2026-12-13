@@ -1,0 +1,359 @@
+# Intel GPU provider implementation design
+
+## Status and scope
+
+This document defines the first production implementation of the Intel GPU
+provider. It is intentionally not accompanied by a provider skeleton. The
+development host used for this design has neither an Intel GPU nor a locally
+installed SYCL compiler or Level Zero runtime. A pinned container can compile a
+future implementation, but it cannot exercise the Level Zero GPU path here.
+Adding discovery without a qualified search kernel would make support appear
+complete while leaving the important correctness boundary untested.
+
+The provider will be a dynamically loaded Linux shared library. It will:
+
+- discover Intel GPU root devices through the SYCL Level Zero backend;
+- give each physical device an identity derived from its Level Zero UUID;
+- search complete canonical CMD05 fibre intervals for a runtime target;
+- report every matching key and only checkpoint complete fibres;
+- treat an absent runtime, driver, or supported device as a normal empty
+  discovery result; and
+- require no `LD_LIBRARY_PATH`, `LD_PRELOAD`, or vendor environment variable.
+
+The implementation is a separate release component rather than part of the
+core CPU, FPGA, and NVIDIA ELF. It depends on the generic provider loader and a
+provider-neutral executor registry described below. The C ABI in
+`include/keysearcher/gpu_provider.h` remains the boundary between the worker and
+vendor code.
+
+## Responsibilities and trust boundary
+
+The provider owns all SYCL objects, queues, device allocations, asynchronous
+exceptions, and kernel launches. Those objects must not cross the provider ABI.
+The worker owns the request, callback, result, and diagnostic buffers. The
+generic host adapter owns the loaded-library lifetime for at least as long as
+any provider device handle.
+
+The provider is an optimization, not a source of trusted evidence. Every key it
+reports is checked with `cmd05::verifies` in the host adapter before it is sent
+to the control plane. Candidate-count evidence is derived independently with
+`cmd05::candidate_count`; the worker rejects a successful provider result whose
+`candidates_tested` differs. The server's startup diagnostics, initial duplicate
+work units, and continuing audits remain authoritative.
+
+Provider errors are local executor failures. A failed Intel device must not stop
+CPU, FPGA, NVIDIA, AMD, or another Intel executor. Explicit device selection or
+`--require-gpu` changes an unavailable device into a clear startup error.
+
+## Prerequisite host changes
+
+The generic dynamic-loader change should land first. It returns a provider
+instance containing the validated ABI table and a shared library-lifetime token;
+the token must be retained by every `ProviderBackend` created from that table.
+Search paths are application-owned and trusted, and a missing optional library
+is non-fatal. Loading arbitrary libraries from the current directory or an
+environment-provided path is not acceptable.
+
+The existing `BackendKind` enum is also too narrow: it treats CUDA as both an
+executor category and a provider identity. Replace the GPU-specific enum cases
+in executor configuration with a structural GPU executor carrying:
+
+```text
+executor category: gpu
+provider name:      sycl
+provider instance:  loaded ABI table and lifetime token
+provider device:    provider-local index selected by stable ID
+```
+
+`SearchBackend::kind()` remains the server-visible algorithm family (`cuda`,
+`hip`, or `sycl`). Automatic discovery iterates the loaded provider registry,
+then resolves requested stable IDs across that registry. The legacy
+`--backend cuda` spelling remains compatibility policy in the command parser;
+it must not be the internal representation used for every GPU provider.
+
+This registry refactor should be one shared change, not repeated in the Intel
+and AMD provider branches.
+
+## Device discovery and stable identity
+
+The library initializes SYCL lazily when `enumerate_device` is first called.
+It selects platforms whose backend is
+`sycl::backend::ext_oneapi_level_zero`, enumerates only the root devices returned
+by those platforms, and retains devices satisfying all of these conditions:
+
+- `device.is_gpu()` is true;
+- the vendor ID is Intel's PCI vendor ID `0x8086`;
+- the underlying Level Zero handle returns a valid 16-byte device UUID from
+  `zeDeviceGetProperties`.
+
+Enumeration order is never persistent identity. The ABI stable ID is:
+
+```text
+sycl-<32 lowercase hexadecimal Level Zero UUID digits>
+```
+
+For example, a UUID beginning `00112233-4455-6677-8899-aabbccddeeff`
+produces `sycl-00112233445566778899aabbccddeeff`. The 37-byte result fits the
+ABI's 64-byte field and the worker's stable-ID character restrictions. A device
+without a usable UUID makes Intel discovery fail with a diagnostic rather than
+receive an ordinal or PCI-address identity that could change after reboot. The
+provider ABI has no per-device warning channel, so silently omitting such a
+device would make an explicitly requested device impossible to diagnose.
+
+Only root devices are exposed initially. Partitioning one physical GPU into
+sub-devices would otherwise create duplicate executors contending for the same
+hardware. If explicit partition support is added later, the Level Zero
+sub-device UUID becomes its stable ID and the scheduling policy must ensure that
+the root device and its children cannot be selected together.
+
+`provider_device_index` is an index into the provider's immutable discovery
+snapshot for the current process. `create_device` rechecks the chosen device's
+UUID before returning a handle, so an invalid or stale index fails rather than
+opening a different GPU.
+
+The Level Zero specification exposes UUIDs through `ze_device_properties_t` and
+`zeDeviceGetProperties`; SYCL obtains the native Level Zero device handle with
+`get_native<sycl::backend::ext_oneapi_level_zero>`. See the
+[Level Zero device API](https://oneapi-src.github.io/level-zero-spec/level-zero/1.20.41/core/api/apis/device.html)
+and the [Intel SYCL Level Zero backend specification](https://www.intel.com/content/www/us/en/docs/dpcpp-cpp-compiler/developer-guide-reference/2026-0/intel-oneapi-level-zero-backend-specification.html).
+
+## Search engine
+
+### Canonical input
+
+`search` validates the ABI structure sizes, callback requirements, target, and
+half-open interval before touching the device. It rejects reversed intervals or
+an endpoint above `cmd05::kCanonicalGroupCount`. Empty intervals succeed with
+zero counts and no progress callback.
+
+The engine consumes the same bounded fibre work records as the CUDA engine:
+group number, first ordinal, ordinal count, pair choices, centre byte, and the
+round-23 output shared by the fibre. The host creates records using the
+canonical functions in `cmd05.cpp`; the provider must not introduce another
+mixed-radix mapping. A record never spans a fibre boundary.
+
+### Kernel
+
+The first kernel is a portable SYCL port of the 32-candidate word-bitsliced CUDA
+fibre algorithm, not a scalar CMD05 implementation and not a host-expanded list
+of seven-byte keys. Each work-item:
+
+1. reconstructs as many as 32 canonical keys from a fibre record;
+2. transposes their 56 key bits into 32-bit planes;
+3. starts from the shared state after round 23;
+4. evaluates rounds 22 through 8 for all active candidates;
+5. compares each output byte while evaluating rounds 7 through 0, eliminating
+   non-matching candidates as soon as the byte is final; and
+6. atomically appends every surviving group/ordinal pair to a bounded result
+   buffer.
+
+The Boolean operations must use ordinary portable integer operations for the
+first implementation. NVIDIA-specific `lop3`, warp intrinsics, launch bounds,
+and CUDA shared-memory declarations do not belong in common code. Algebraic
+changes intended to exploit Intel hardware are a later measured optimization,
+after equivalence is established.
+
+The match buffer is deliberately bounded. Exhaustion fails the entire batch;
+it must never return a successful partial result. On success the host rebuilds
+each key from its group and ordinal, verifies it with the scalar reference, and
+only then invokes the candidate callback. Duplicate or out-of-range match
+records are provider errors. Match records are sorted by group and ordinal so
+callback order is deterministic.
+
+### Batching, completion, and errors
+
+A launch contains whole fibres whenever memory permits. A very large fibre may
+be split into ordinal records, but progress is published only after all records
+for that fibre have completed, their result buffers have been copied, and all
+matches have passed reference verification. Restart may repeat the current
+fibre; it can never checkpoint past unfinished work.
+
+The provider uses an in-order SYCL queue for the initial implementation. Every
+submission is followed through its event, and asynchronous exceptions are
+captured into provider-owned state before returning across the C ABI. A failed
+allocation, launch, copy, synchronization, or callback reports the failed
+operation and stable device ID in the bounded error buffer. No C++ exception
+crosses the ABI.
+
+`candidates_tested` is accumulated from successful canonical work records, then
+checked against `cmd05::candidate_count(first_group, end_group)`. A provider
+cannot claim completion from the number of work-items launched, because the
+last bit-plane can contain inactive lanes.
+
+## Provider metadata
+
+The ABI values are:
+
+```text
+provider_name:    sycl
+provider_version: sycl-bitslice-v1
+```
+
+The configuration fingerprint is a bounded, deterministic string containing:
+
+```text
+sycl-bitslice-v1;ze=<driver-version>;dev=<uuid>;wg=<work-group-size>
+```
+
+It includes only settings that can affect kernel correctness. It excludes the
+enumeration ordinal, benchmark result, display name, and transient memory size.
+If the ABI's current 64-byte fingerprint field cannot hold the exact driver
+version and UUID, encode the fixed fields in a versioned SHA-256 digest rather
+than truncating them. Changing kernel arithmetic or launch geometry requires a
+new algorithm version or fingerprint and therefore fresh server diagnostics.
+
+## Offline self-test and pre-registration gate
+
+One provider-neutral self-test command is required for Intel and AMD
+qualification. It is implemented above the provider ABI, not in this library,
+and prints provider name/version, stable device ID, display name, configuration
+fingerprint, exact candidate counts, and pass/fail status. It uses the immutable
+server diagnostic-v2 vectors unchanged:
+
+```text
+target:                 eef6b057f92c7692
+positive interval:      [0, 1)
+positive expected key:  00000000000000
+negative interval:      [1, 2)
+candidate count:         1 for each interval
+```
+
+Both searches must report the reference `cmd05::candidate_count` for their
+interval. The positive search must report exactly the expected key, and the
+negative search must report no key. The host independently verifies candidate
+bytes. Any provider error, count mismatch, missing/extra key, or fingerprint
+failure fails the command.
+
+The worker automatically runs the same self-test for every selected GPU before
+registration. A changed node-visible client version or configuration
+fingerprint will still cause server diagnostics. Passing the local test proves
+only that a device/kernel path can execute these vectors; it does not establish
+node reputation, replace the server's first three canonical duplicate work
+units, or reduce subsequent audit policy.
+
+## Build and packaging
+
+The provider is opt-in and built with a pinned Intel oneAPI DPC++ toolchain. The
+proposed CMake surface is:
+
+```sh
+cmake -S providers/sycl -B build-sycl \
+  -DCMAKE_CXX_COMPILER=icpx \
+  -DKEYSEARCHER_SOURCE_DIR="$PWD"
+cmake --build build-sycl --config Release
+```
+
+It produces `libkeysearcher_gpu_sycl.so` with hidden visibility except for
+`keysearcher_gpu_provider_query`. The provider links to the SYCL runtime and
+Level Zero loader supplied in its package. It must not be linked into the core
+ELF, and the ordinary build must not require oneAPI headers or libraries.
+
+Compile CI runs in Intel's pinned Ubuntu 24.04 oneAPI development container.
+The container tag and immutable digest are recorded together in the workflow;
+updates are reviewed like compiler upgrades. CI performs:
+
+1. provider compilation with warnings as errors;
+2. an exported-symbol check;
+3. the generic ABI conformance suite against the real shared library, without
+   requiring a device;
+4. host-compiled equivalence tests for vendor-neutral bit-plane primitives and
+   canonical work-record construction; and
+5. an ELF dependency and RPATH inspection.
+
+The current Intel DPC++ compiler and Linux container are documented in Intel's
+[DPC++ getting-started guide](https://intel.github.io/llvm/GetStartedGuide.html)
+and [2026 compiler release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-dpcpp/2026.html).
+Container compilation is not hardware qualification and CI output must not call
+it that.
+
+The AppImage places the provider and its reviewed redistributable runtime
+closure under an application-owned directory, for example:
+
+```text
+usr/bin/keysearcher_worker
+usr/lib/keysearcher/providers/libkeysearcher_gpu_sycl.so
+usr/lib/keysearcher/sycl/<runtime libraries>
+```
+
+The provider uses an origin-relative RPATH to find its private runtime. The
+worker's provider directory is resolved relative to its own executable. Users
+must not set loader environment variables. Before publishing an AppImage, the
+release engineer must record the runtime dependency closure, licences,
+checksums, and Intel redistribution terms. Redistribution has not been approved
+by this design and is a release gate, not an assumption.
+
+If the provider library, packaged runtime, host Level Zero driver, or Intel GPU
+is absent, automatic discovery logs one concise warning and continues. A server
+with an unrelated display adapter must not fail startup.
+
+## Verification gates
+
+### Compile and reference gates
+
+The provider PR is not ready for merge until the pinned toolchain compiles it
+and the following device-independent tests pass:
+
+- all provider ABI structure, string-bound, callback, error-buffer, and
+  lifetime tests;
+- work-record generation at empty, first, largest-fibre, and final canonical
+  boundaries;
+- generated key/group/ordinal round trips against `cmd05.cpp`;
+- bit-plane transpose and inverse-transpose vectors;
+- nonlinear-function and complete post-round-23 output equivalence against the
+  scalar reference over fixed edge vectors and deterministic random vectors;
+- bounded match-buffer overflow and malformed match-record rejection; and
+- exact candidate accounting across split batches and fibres.
+
+Tests must report the first differing group, ordinal, expected output, and
+actual output. The CUDA implementation is useful comparison evidence but is not
+the oracle; `cmd05.cpp` remains authoritative.
+
+### Intel Arc Pro hardware gate
+
+Before release, an unowned Intel Arc Pro machine must run:
+
+- provider enumeration twice across a reboot, confirming the same Level Zero
+  UUID-derived ID;
+- the generic offline self-test and automatic pre-registration self-test;
+- server-issued positive and negative diagnostics;
+- the first three duplicated canonical work units with matching counts and
+  results from an independently verified backend;
+- boundary intervals containing partial launch batches and a largest fibre;
+- a sustained search long enough to expose asynchronous failures, throttling,
+  and result-buffer reuse defects; and
+- startup with the Intel device disabled or driver unavailable, confirming
+  graceful CPU/FPGA-only operation.
+
+Record the GPU model, PCI ID, Level Zero driver version, provider version,
+configuration fingerprint, commands, rates, duration, and complete pass/fail
+output. Until this gate passes, release notes must say “compile-tested; Intel
+hardware qualification pending.”
+
+## Interaction with other platform work
+
+The dynamic loader, provider registry, executor selection, and generic
+self-test are shared with the HIP provider. They should land once and be
+consumed by both provider branches. Intel-specific code must not add another
+loader, another GPU CLI syntax, or provider-specific duplicate-work policy.
+
+Windows support is independent of the SYCL kernel but not of provider loading.
+The Linux provider uses ELF RPATH and `dlopen`; a future Windows worker needs the
+same provider-instance lifetime model with `LoadLibraryEx` and an
+application-owned DLL directory. Do not weaken the Linux trusted-path policy to
+make that future port superficially similar.
+
+## Implementation sequence
+
+1. Land the generic dynamic loader and provider lifetime ownership.
+2. Land the provider-neutral executor registry and offline/automatic self-test.
+3. Implement canonical work-record construction and its reference tests.
+4. Implement the portable SYCL bitsliced kernel and host-side result validation.
+5. Add provider enumeration, UUID identity, fingerprinting, benchmark, and ABI
+   error translation.
+6. Add the pinned oneAPI compile workflow and AppImage staging checks.
+7. Qualify on Intel Arc Pro hardware and attach the evidence to the provider PR.
+8. Review runtime redistribution terms, then enable the provider in the
+   multimode AppImage release.
+
+Steps 3 through 6 may be developed before hardware is available, but the
+provider must not be advertised or merged as supported until step 7 passes.
