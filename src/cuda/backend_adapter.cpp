@@ -8,7 +8,7 @@
 #include <keysearcher/cuda_backend.hpp>
 #include <keysearcher/gpu_provider.h>
 
-#include "gpu_provider_adapter.hpp"
+#include "../gpu_provider_adapter.hpp"
 
 #include <array>
 #include <stdexcept>

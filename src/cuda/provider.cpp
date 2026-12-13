@@ -7,7 +7,7 @@
  */
 #include <keysearcher/gpu_provider.h>
 
-#include "cuda_native_backend.hpp"
+#include "native_backend.hpp"
 
 #include <algorithm>
 #include <cstring>

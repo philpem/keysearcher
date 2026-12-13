@@ -5,7 +5,7 @@
  * command parsing and diagnostics that require its private kernels; this file
  * only translates an uncaught engine failure into a stable process result.
  */
-#include "cuda_fibre_cli.hpp"
+#include "diagnostic_cli.hpp"
 
 #include <cstdio>
 #include <exception>
