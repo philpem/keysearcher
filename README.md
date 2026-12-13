@@ -5,6 +5,10 @@ contains the independent canonical transform, a runtime-target AVX2 CPU backend,
 and the Linux worker that registers, benchmarks, leases work, reports candidates
 and completes work through worker API v1.
 
+The planned automatic GPU discovery, multiple-FPGA configuration, provider ABI
+and ELF/AppImage distribution model are maintained in the control-plane
+repository's [worker execution specification](https://github.com/philpem/keysearcher-dash/blob/master/docs/worker-execution.md).
+
 The recovered nonlinear function is derived from `hacktv/src/eurocypher.c` at
 commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-later.
 
