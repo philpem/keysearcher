@@ -2,10 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * FPGA SearchBackend implementation for the version-2 UART image. The backend
- * validates capabilities before use, sends at most four complete canonical
- * fibres per command and retries only idempotent sequence-numbered requests.
- * A tile match identifies a fibre rather than an exact key, so software
- * independently enumerates and verifies that fibre before reporting keys.
+ * validates capabilities before use, sizes each request from the reported tile
+ * count and retries only idempotent sequence-numbered requests. A tile match
+ * identifies a fibre rather than an exact key, so software independently
+ * enumerates and verifies that fibre before reporting keys.
  */
 #include <keysearcher/fpga_backend.hpp>
 
@@ -17,7 +17,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cerrno>
 #include <cstring>
@@ -222,8 +221,12 @@ fpga_protocol::DeviceInformation query_information(SerialPort& port)
 
 void validate_information(const fpga_protocol::DeviceInformation& information)
 {
-    if (information.tile_count != fpga_protocol::kTileCount ||
-        information.lane_count != 256U) {
+    const bool supported_tile_count =
+        information.tile_count > 0U &&
+        information.tile_count <= fpga_protocol::kMaximumTileCount;
+    const std::uint16_t expected_lane_count = static_cast<std::uint16_t>(
+        information.tile_count * fpga_protocol::kLanesPerTile);
+    if (!supported_tile_count || information.lane_count != expected_lane_count) {
         throw std::runtime_error(
             "FPGA image has incompatible geometry: " +
             std::to_string(information.tile_count) + " tiles, " +
@@ -239,6 +242,18 @@ void validate_information(const fpga_protocol::DeviceInformation& information)
     if (information.slow_clock_hz == 0U || information.fast_clock_hz == 0U) {
         throw std::runtime_error("FPGA image reported an invalid clock frequency");
     }
+}
+
+bool has_same_capabilities(
+    const fpga_protocol::DeviceInformation& left,
+    const fpga_protocol::DeviceInformation& right)
+{
+    return left.build_id == right.build_id &&
+           left.tile_count == right.tile_count &&
+           left.lane_count == right.lane_count &&
+           left.slow_clock_hz == right.slow_clock_hz &&
+           left.fast_clock_hz == right.fast_clock_hz &&
+           left.features == right.features;
 }
 
 fpga_protocol::SearchResponse exchange_search(
@@ -362,7 +377,7 @@ public:
         const auto start = std::chrono::steady_clock::now();
         const SearchResult result = search(
             kBenchmarkFirstGroup,
-            kBenchmarkFirstGroup + fpga_protocol::kTileCount, unlikely_target,
+            kBenchmarkFirstGroup + information_.tile_count, unlikely_target,
             {}, {});
         const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now() - start)
@@ -388,9 +403,9 @@ public:
         const fpga_protocol::DeviceInformation current_information =
             query_information(port);
         validate_information(current_information);
-        if (current_information.build_id != information_.build_id) {
+        if (!has_same_capabilities(current_information, information_)) {
             throw std::runtime_error(
-                "FPGA image changed after executor registration");
+                "FPGA capabilities changed after executor registration");
         }
 
         SearchResult result{};
@@ -398,14 +413,14 @@ public:
         for (std::uint64_t batch_first = first_group; batch_first < end_group;) {
             const std::size_t group_count = static_cast<std::size_t>(
                 std::min<std::uint64_t>(end_group - batch_first,
-                                        fpga_protocol::kTileCount));
-            std::array<std::uint64_t, fpga_protocol::kTileCount> groups{};
+                                        information_.tile_count));
+            std::vector<std::uint64_t> groups(group_count);
             for (std::size_t tile = 0U; tile < group_count; ++tile) {
                 groups[tile] = batch_first + tile;
             }
             const std::vector<std::uint8_t> request =
-                fpga_protocol::make_search_request(groups, group_count, sequence,
-                                                   target);
+                fpga_protocol::make_search_request(
+                    groups, information_.tile_count, sequence, target);
             const std::uint8_t active_mask =
                 static_cast<std::uint8_t>((1U << group_count) - 1U);
             const fpga_protocol::SearchResponse response = exchange_search(

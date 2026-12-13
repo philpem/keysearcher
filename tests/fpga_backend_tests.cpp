@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * protocol-v2 peer advertises the production geometry and reports the fibre
- * containing the all-zero key. The backend must recover and independently
- * verify the exact key, account for the complete fibre and publish progress.
+ * seven-tile protocol-v2 peer advertises its geometry and reports the fibre
+ * containing the all-zero key. The backend must size the request from the
+ * capability response, recover and independently verify the exact key, account
+ * for every active fibre and publish progress.
  */
 #include <keysearcher/cmd05.hpp>
 #include <keysearcher/fpga_backend.hpp>
@@ -16,7 +17,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -32,6 +32,10 @@
 namespace {
 
 constexpr std::chrono::seconds kIoTimeout{5};
+constexpr std::size_t kMockTileCount = 7U;
+constexpr std::size_t kMockSearchRequestSize = 18U + kMockTileCount * 12U;
+constexpr std::uint8_t kMockActiveMask =
+    static_cast<std::uint8_t>((1U << kMockTileCount) - 1U);
 
 class FileDescriptor {
 public:
@@ -114,9 +118,9 @@ void answer_information_request(int descriptor)
         throw std::runtime_error("backend sent an invalid information request");
     }
     const std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x01U, 0x00U, 0x02U, 0x00U, 0x04U,
-        0x00U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x00U, 0xC2U, 0xEBU,
-        0x0BU, 0x1FU, 0x00U, 0x00U, 0x00U, 0x7AU, 0xEFU,
+        0xA5U, 0x5AU, 0x02U, 0x00U, 0x02U, 0x00U, 0x02U, 0x00U, 0x07U,
+        0xC0U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x00U, 0xC2U, 0xEBU,
+        0x0BU, 0x1FU, 0x00U, 0x00U, 0x00U, 0x9EU, 0x02U,
     };
     write_all(descriptor, response);
 }
@@ -124,29 +128,36 @@ void answer_information_request(int descriptor)
 void answer_matching_search(int descriptor,
                             const keysearcher::cmd05::Output& expected_target)
 {
-    const std::vector<std::uint8_t> request = read_exact(descriptor, 66U);
+    const std::vector<std::uint8_t> request =
+        read_exact(descriptor, kMockSearchRequestSize);
     const std::uint16_t expected_crc =
         keysearcher::fpga_protocol::crc16(request.data(), request.size() - 2U);
     const std::uint16_t received_crc =
-        static_cast<std::uint16_t>(request[64]) |
+        static_cast<std::uint16_t>(request[kMockSearchRequestSize - 2U]) |
         static_cast<std::uint16_t>(
-            static_cast<unsigned>(request[65]) << 8U);
+            static_cast<unsigned>(request[kMockSearchRequestSize - 1U]) << 8U);
     if (request[0] != 0xA5U || request[1] != 0x02U || request[2] != 0x01U ||
-        request[15] != 0x01U || received_crc != expected_crc ||
+        request[15] != kMockActiveMask || received_crc != expected_crc ||
         !std::equal(expected_target.begin(), expected_target.end(),
                     request.begin() + 7U)) {
         throw std::runtime_error("backend sent an invalid search request");
     }
-    for (std::size_t index = 16U; index < 64U; ++index) {
-        if (request[index] != 0U) {
-            throw std::runtime_error("group-zero descriptor is not canonical");
+    for (std::size_t tile = 0U; tile < kMockTileCount; ++tile) {
+        const std::size_t descriptor_offset = 16U + tile * 12U;
+        if (request[descriptor_offset + 7U] != tile ||
+            request[descriptor_offset + 8U] != 0U ||
+            request[descriptor_offset + 9U] != 0U ||
+            request[descriptor_offset + 10U] != 0U ||
+            request[descriptor_offset + 11U] != 0U) {
+            throw std::runtime_error(
+                "backend encoded the wrong group for a seven-tile request");
         }
     }
 
     std::vector<std::uint8_t> response{
         0xA5U, 0x5AU, 0x02U, 0x01U,
         request[3], request[4], request[5], request[6],
-        0x01U, 0x01U,
+        kMockActiveMask, 0x01U,
         0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
     };
@@ -189,6 +200,12 @@ int main()
             answer_matching_search(master.get(), target);
         } catch (...) {
             emulator_failure = std::current_exception();
+            try {
+                std::rethrow_exception(emulator_failure);
+            } catch (const std::exception& error) {
+                std::cerr << "mock FPGA failed while backend was active: "
+                          << error.what() << '\n';
+            }
         }
     });
 
@@ -199,13 +216,18 @@ int main()
         const std::unique_ptr<keysearcher::SearchBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
         const keysearcher::SearchResult result = backend->search(
-            0U, 1U, target,
+            0U, kMockTileCount, target,
             [&](const keysearcher::cmd05::Key& candidate) {
                 candidate_reported = candidate == expected_key;
             },
             [&](std::uint64_t groups) { completed_groups = groups; });
-        if (result.candidates_tested != 1U || result.candidates_found != 1U ||
-            !candidate_reported || completed_groups != 1U) {
+        std::uint64_t expected_candidates = 0U;
+        for (std::uint64_t group = 0U; group < kMockTileCount; ++group) {
+            expected_candidates += keysearcher::cmd05::fibre_size(group);
+        }
+        if (result.candidates_tested != expected_candidates ||
+            result.candidates_found != 1U || !candidate_reported ||
+            completed_groups != kMockTileCount) {
             std::cerr << "FPGA backend did not recover the mock match\n";
             status = EXIT_FAILURE;
         }

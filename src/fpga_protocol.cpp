@@ -1,8 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Encoder and decoder for the fixed-length FPGA protocol-v2 frames. Parsing
- * rejects malformed framing and CRCs before any field reaches backend policy.
+ * Encoder and decoder for FPGA protocol-v2 frames. Search request length is
+ * determined by the tile count reported during capability discovery; response
+ * frames remain fixed length. Parsing rejects malformed framing and CRCs before
+ * any field reaches backend policy.
  */
 #include "fpga_protocol.hpp"
 
@@ -15,7 +17,9 @@ constexpr std::uint8_t kRequestMagic = 0xA5U;
 constexpr std::uint8_t kResponseMagic = 0x5AU;
 constexpr std::uint8_t kInformationType = 0U;
 constexpr std::uint8_t kSearchType = 1U;
-constexpr std::size_t kSearchRequestSize = 66U;
+constexpr std::size_t kSearchRequestPrefixSize = 16U;
+constexpr std::size_t kDescriptorSize = 12U;
+constexpr std::size_t kCrcSize = 2U;
 
 void append_u16(std::vector<std::uint8_t>& output, std::uint16_t value)
 {
@@ -110,23 +114,29 @@ std::vector<std::uint8_t> make_information_request()
 }
 
 std::vector<std::uint8_t> make_search_request(
-    const std::array<std::uint64_t, kTileCount>& groups,
-    std::size_t group_count, std::uint32_t sequence,
+    const std::vector<std::uint64_t>& groups, std::size_t tile_count,
+    std::uint32_t sequence,
     const cmd05::Output& target)
 {
-    if (group_count == 0U || group_count > kTileCount) {
-        throw std::invalid_argument("FPGA request requires one to four groups");
+    if (tile_count == 0U || tile_count > kMaximumTileCount) {
+        throw std::invalid_argument("FPGA tile count must be between one and eight");
+    }
+    if (groups.empty() || groups.size() > tile_count) {
+        throw std::invalid_argument(
+            "FPGA request group count exceeds the reported tile count");
     }
 
+    const std::size_t request_size =
+        kSearchRequestPrefixSize + tile_count * kDescriptorSize + kCrcSize;
     std::vector<std::uint8_t> frame{kRequestMagic, kProtocolVersion, kSearchType};
-    frame.reserve(kSearchRequestSize);
+    frame.reserve(request_size);
     append_u32(frame, sequence);
     frame.insert(frame.end(), target.begin(), target.end());
-    frame.push_back(static_cast<std::uint8_t>((1U << group_count) - 1U));
+    frame.push_back(static_cast<std::uint8_t>((1U << groups.size()) - 1U));
 
-    for (std::size_t tile = 0U; tile < kTileCount; ++tile) {
-        if (tile >= group_count) {
-            frame.insert(frame.end(), 12U, 0U);
+    for (std::size_t tile = 0U; tile < tile_count; ++tile) {
+        if (tile >= groups.size()) {
+            frame.insert(frame.end(), kDescriptorSize, 0U);
             continue;
         }
         const cmd05::FibreCoordinates coordinates =
@@ -141,7 +151,7 @@ std::vector<std::uint8_t> make_search_request(
         }
     }
     append_crc(frame);
-    if (frame.size() != kSearchRequestSize) {
+    if (frame.size() != request_size) {
         throw std::logic_error("FPGA search request encoder produced wrong length");
     }
     return frame;

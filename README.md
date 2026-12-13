@@ -146,6 +146,9 @@ FPGAs are never probed or inferred from generic serial devices. Each repeated
 executor named by the operator; stable `/dev/serial/by-id` paths are strongly
 preferred over `/dev/ttyUSBN`. The client requires protocol version 2 and checks
 the image geometry, feature flags, CRC and sequence echo before accepting work.
+It accepts one to eight reported tiles with 64 lanes per tile and sizes each
+search request from the capability response, preserving compatibility with the
+four-tile image while supporting the seven-tile image without a separate build.
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client
 independently enumerates and verifies each reported fibre in software before it
 submits candidates. A failed board does not stop CPU, GPU or other FPGA
