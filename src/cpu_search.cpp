@@ -1,14 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CPU backend for complete canonical fibre intervals. Linux x86-64 builds use
- * the AVX2 bitsliced verifier; other builds retain the auditable reference
- * transform. Configured worker threads search separate fibres concurrently,
- * while the coordinator publishes candidates and progress in group order.
+ * CPU backend for complete canonical fibre intervals. Linux x86-64 builds
+ * select AVX2 or baseline SSE2 word-bitslicing at runtime; other builds retain
+ * the auditable reference transform. Ordinary CPU workers assign complete
+ * fibres to threads so checkpoints remain contiguous. FPGA candidate recovery
+ * can instead divide one matching fibre by ordinal, then publish independently
+ * reference-verified candidates in ordinal order.
  */
 #include <keysearcher/cpu_search.hpp>
 
-#ifdef KEYSEARCHER_HAVE_AVX2_BITSLICE
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
 #include "cpu_cmd05_bitslice.h"
 #endif
 
@@ -24,30 +26,52 @@
 namespace keysearcher {
 namespace {
 
-void ignore_candidate(const cmd05::Key&)
-{
-}
-
 struct FibreSearchResult {
     SearchResult totals{};
     std::vector<cmd05::Key> candidates;
 };
 
-#ifdef KEYSEARCHER_HAVE_AVX2_BITSLICE
-void search_fibre_bitsliced(std::uint64_t group, const cmd05::Output& target,
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
+                               unsigned, std::uint8_t, const std::uint8_t*);
+
+struct BitsliceImplementation {
+    std::string_view version;
+    unsigned batch_size;
+    BitsliceVerify verify;
+};
+
+const BitsliceImplementation& bitslice_implementation()
+{
+    static const BitsliceImplementation implementation = [] {
+        if (__builtin_cpu_supports("avx2") != 0) {
+            return BitsliceImplementation{
+                "cpu-avx2-bitslice-v1", CMD05_BITSLICE_CANDIDATES,
+                cmd05_bitslice_verify_after_first_round};
+        }
+        return BitsliceImplementation{
+            "cpu-sse2-bitslice-v1", CMD05_SSE2_BITSLICE_CANDIDATES,
+            cmd05_sse2_bitslice_verify_after_first_round};
+    }();
+    return implementation;
+}
+
+void search_fibre_bitsliced(std::uint64_t group, std::uint32_t first_ordinal,
+                            std::uint32_t end_ordinal,
+                            const cmd05::Output& target,
                             FibreSearchResult& result)
 {
     std::uint8_t keys[CMD05_BITSLICE_CANDIDATES][CMD05_KEY_BYTES]{};
-    const std::uint32_t fibre_candidates = cmd05::fibre_size(group);
+    const BitsliceImplementation& implementation = bitslice_implementation();
     const cmd05::Key representative = cmd05::key_for_ordinal(group, 0U);
     const std::uint8_t common_first_round =
         cmd05::first_round_output(representative);
 
-    for (std::uint32_t first = 0; first < fibre_candidates;
-         first += CMD05_BITSLICE_CANDIDATES) {
+    for (std::uint32_t first = first_ordinal; first < end_ordinal;
+         first += implementation.batch_size) {
         const unsigned candidate_count = static_cast<unsigned>(std::min(
-            fibre_candidates - first,
-            static_cast<std::uint32_t>(CMD05_BITSLICE_CANDIDATES)));
+            end_ordinal - first,
+            static_cast<std::uint32_t>(implementation.batch_size)));
         for (unsigned candidate = 0; candidate < candidate_count; ++candidate) {
             const cmd05::Key key =
                 cmd05::key_for_ordinal(group, first + candidate);
@@ -56,7 +80,7 @@ void search_fibre_bitsliced(std::uint64_t group, const cmd05::Output& target,
         result.totals.candidates_tested += candidate_count;
         unsigned searched = 0;
         while (searched < candidate_count) {
-            const int relative_match = cmd05_bitslice_verify_after_first_round(
+            const int relative_match = implementation.verify(
                 keys + searched, candidate_count - searched, common_first_round,
                 target.data());
             if (relative_match == CMD05_BITSLICE_NO_MATCH) {
@@ -78,15 +102,18 @@ void search_fibre_bitsliced(std::uint64_t group, const cmd05::Output& target,
 }
 #endif
 
-FibreSearchResult search_one_fibre(std::uint64_t group,
-                                   const cmd05::Output& target)
+FibreSearchResult search_fibre_ordinals(std::uint64_t group,
+                                        std::uint32_t first_ordinal,
+                                        std::uint32_t end_ordinal,
+                                        const cmd05::Output& target)
 {
     FibreSearchResult result;
-#ifdef KEYSEARCHER_HAVE_AVX2_BITSLICE
-    search_fibre_bitsliced(group, target, result);
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+    search_fibre_bitsliced(
+        group, first_ordinal, end_ordinal, target, result);
 #else
-    const std::uint32_t candidates = cmd05::fibre_size(group);
-    for (std::uint32_t ordinal = 0; ordinal < candidates; ++ordinal) {
+    for (std::uint32_t ordinal = first_ordinal; ordinal < end_ordinal;
+         ++ordinal) {
         const cmd05::Key key = cmd05::key_for_ordinal(group, ordinal);
         ++result.totals.candidates_tested;
         if (cmd05::verifies(key, target)) {
@@ -96,6 +123,12 @@ FibreSearchResult search_one_fibre(std::uint64_t group,
     }
 #endif
     return result;
+}
+
+FibreSearchResult search_one_fibre(std::uint64_t group,
+                                   const cmd05::Output& target)
+{
+    return search_fibre_ordinals(group, 0U, cmd05::fibre_size(group), target);
 }
 
 void consume_fibre_result(FibreSearchResult fibre,
@@ -127,12 +160,6 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
     }
 
     SearchResult result{};
-#ifdef KEYSEARCHER_HAVE_AVX2_BITSLICE
-    if (__builtin_cpu_supports("avx2") == 0) {
-        throw std::runtime_error("CPU search backend requires AVX2 support");
-    }
-#endif
-
     /* A batch contains at most one complete fibre per CPU thread. Results are
      * joined and consumed in group order, keeping candidate reporting and the
      * durable progress callback single-threaded. A failure before the join may
@@ -168,16 +195,76 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
     return result;
 }
 
+SearchResult search_fibre_cpu(std::uint64_t group,
+                              const cmd05::Output& target,
+                              const CandidateCallback& candidate_callback,
+                              unsigned thread_count)
+{
+    if (thread_count == 0U) {
+        throw std::invalid_argument("CPU search thread count must be positive");
+    }
+
+    const std::uint32_t candidate_count = cmd05::fibre_size(group);
+    const unsigned task_count = static_cast<unsigned>(std::min<std::uint64_t>(
+        thread_count, static_cast<std::uint64_t>(candidate_count)));
+    SearchResult result{};
+    if (task_count == 1U) {
+        consume_fibre_result(
+            search_fibre_ordinals(group, 0U, candidate_count, target),
+            candidate_callback, result);
+        return result;
+    }
+
+    /* Each task owns a contiguous ordinal interval. Futures are consumed in
+     * interval order so multiple colliding keys have deterministic reporting
+     * even when later intervals finish first. */
+    std::vector<std::future<FibreSearchResult>> searches;
+    searches.reserve(task_count);
+    for (unsigned task = 0U; task < task_count; ++task) {
+        const auto first = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(candidate_count) * task / task_count);
+        const auto end = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(candidate_count) * (task + 1U) /
+            task_count);
+        searches.push_back(std::async(
+            std::launch::async, search_fibre_ordinals, group, first, end,
+            std::cref(target)));
+    }
+    for (std::future<FibreSearchResult>& search : searches) {
+        consume_fibre_result(search.get(), candidate_callback, result);
+    }
+    return result;
+}
+
 std::uint64_t benchmark_cpu(unsigned thread_count)
 {
     constexpr std::uint64_t kBenchmarkGroup = 0x12F684C26ULL;
+    constexpr std::uint32_t kBenchmarkCandidates = 16384U;
     const cmd05::Output impossible_target = {
         0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
     };
+    if (thread_count == 0U) {
+        throw std::invalid_argument("CPU benchmark thread count must be positive");
+    }
+
     const auto start = std::chrono::steady_clock::now();
-    const SearchResult result = search_cpu(
-        kBenchmarkGroup, kBenchmarkGroup + thread_count, impossible_target,
-        ignore_candidate, {}, thread_count);
+    std::uint64_t candidates_tested = 0U;
+    if (thread_count == 1U) {
+        candidates_tested = search_fibre_ordinals(
+            kBenchmarkGroup, 0U, kBenchmarkCandidates, impossible_target)
+                                .totals.candidates_tested;
+    } else {
+        std::vector<std::future<FibreSearchResult>> searches;
+        searches.reserve(thread_count);
+        for (unsigned thread = 0U; thread < thread_count; ++thread) {
+            searches.push_back(std::async(
+                std::launch::async, search_fibre_ordinals, kBenchmarkGroup,
+                0U, kBenchmarkCandidates, std::cref(impossible_target)));
+        }
+        for (std::future<FibreSearchResult>& search : searches) {
+            candidates_tested += search.get().totals.candidates_tested;
+        }
+    }
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const auto nanoseconds =
         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
@@ -185,7 +272,7 @@ std::uint64_t benchmark_cpu(unsigned thread_count)
         throw std::runtime_error("CPU benchmark clock did not advance");
     }
     const std::uint64_t rate =
-        result.candidates_tested * 1000000000ULL /
+        candidates_tested * 1000000000ULL /
         static_cast<std::uint64_t>(nanoseconds);
     return rate == 0U ? 1U : rate;
 }
@@ -196,8 +283,15 @@ class CpuBackend final : public SearchBackend {
 public:
     explicit CpuBackend(unsigned thread_count)
         : thread_count_(thread_count),
+          backend_version_(
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+              bitslice_implementation().version
+#else
+              "cpu-reference-v1"
+#endif
+          ),
           configuration_fingerprint_(
-              "cpu-avx2-bitslice-v1.threads-" + std::to_string(thread_count))
+              backend_version_ + ".threads-" + std::to_string(thread_count))
     {
         if (thread_count_ == 0U) {
             throw std::invalid_argument("CPU backend thread count must be positive");
@@ -211,7 +305,7 @@ public:
 
     std::string_view backend_version() const noexcept override
     {
-        return "cpu-avx2-bitslice-v1";
+        return backend_version_;
     }
 
     std::string_view configuration_fingerprint() const noexcept override
@@ -235,6 +329,7 @@ public:
 
 private:
     unsigned thread_count_;
+    std::string backend_version_;
     std::string configuration_fingerprint_;
 };
 

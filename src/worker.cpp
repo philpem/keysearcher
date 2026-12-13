@@ -515,9 +515,10 @@ public:
                        200, 201);
     }
 
-    bool run_once()
+    bool run_once(std::optional<std::uint64_t> measured_rate = std::nullopt)
     {
-        const std::uint64_t rate = backend_.benchmark();
+        const std::uint64_t rate = measured_rate ? *measured_rate
+                                                 : backend_.benchmark();
         std::cout << "Benchmarked " << backend_.kind() << " backend at " << rate
                   << " candidates/s.\n";
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
@@ -796,6 +797,18 @@ unsigned parse_cpu_thread_count(std::string_view value)
     return count;
 }
 
+std::uint64_t parse_cpu_minimum_rate(std::string_view value)
+{
+    std::uint64_t rate = 0U;
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), value.data() + value.size(), rate);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+        throw std::invalid_argument(
+            "--cpu-min-rate must be a non-negative integer");
+    }
+    return rate;
+}
+
 Options parse_options(int argc, char** argv)
 {
     Options options;
@@ -805,7 +818,7 @@ Options parse_options(int argc, char** argv)
              argument == "--state-dir" || argument == "--gpus" ||
              argument == "--gpu" || argument == "--fpga" ||
              argument == "--backend" || argument == "--cpu-threads" ||
-             argument == "--cpu-priority") &&
+             argument == "--cpu-priority" || argument == "--cpu-min-rate") &&
             index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
@@ -841,6 +854,10 @@ Options parse_options(int argc, char** argv)
                     keysearcher::parse_fpga_configuration(value));
             } else if (argument == "--cpu-threads") {
                 options.cpu_threads = parse_cpu_thread_count(value);
+                options.cpu_options_set = true;
+            } else if (argument == "--cpu-min-rate") {
+                options.executor_selection.minimum_cpu_rate =
+                    parse_cpu_minimum_rate(value);
                 options.cpu_options_set = true;
             } else {
                 if (value != "normal" && value != "idle") {
@@ -880,7 +897,8 @@ Options parse_options(int argc, char** argv)
             "usage: keysearcher_worker --server URL "
             "(--state FILE | --state-dir DIRECTORY) "
             "[--backend cpu|cuda|fpga|LIST] [--cpu-threads N] "
-            "[--cpu-priority normal|idle] [--gpus auto | --no-gpus] "
+            "[--cpu-priority normal|idle] [--cpu-min-rate N] "
+            "[--gpus auto | --no-gpus] "
             "[--gpu DEVICE-ID] [--require-gpu] "
             "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
             "[--register-only]");
@@ -901,6 +919,7 @@ Options parse_options(int argc, char** argv)
             std::find(options.backends.begin(), options.backends.end(),
                       keysearcher::BackendKind::fpga) != options.backends.end();
         options.executor_selection.enable_cpu = has_cpu;
+        options.executor_selection.require_cpu = has_cpu;
         options.executor_selection.enable_gpus = has_cuda;
         options.executor_selection.enable_fpgas = has_fpga;
         options.executor_selection.require_gpu = has_cuda;
@@ -918,10 +937,14 @@ Options parse_options(int argc, char** argv)
         // multi-device discovery requires the independently recoverable state
         // files provided by --state-dir.
         options.executor_selection.enable_gpus = false;
+        options.executor_selection.require_cpu = true;
     }
     if (!options.executor_selection.enable_cpu && options.cpu_options_set) {
         throw std::invalid_argument(
-            "--cpu-threads and --cpu-priority require the CPU backend");
+            "CPU configuration options require the CPU backend");
+    }
+    if (options.executor_selection.enable_cpu && options.cpu_options_set) {
+        options.executor_selection.require_cpu = true;
     }
     return options;
 }
@@ -1040,13 +1063,34 @@ struct ExecutorRun {
     bool register_only;
 };
 
-void run_executor(const ExecutorRun& run)
+bool run_executor(const ExecutorRun& run)
 {
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         apply_cpu_priority(run.executor.cpu_idle_priority);
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor);
+    std::optional<std::uint64_t> measured_rate;
+    if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
+        measured_rate = backend->benchmark();
+        const keysearcher::CpuAdmissionDecision admission =
+            keysearcher::evaluate_cpu_admission(
+                *measured_rate, run.executor.minimum_rate,
+                run.executor.required);
+        if (admission != keysearcher::CpuAdmissionDecision::admit) {
+            const std::string reason =
+                "CPU benchmark " + std::to_string(*measured_rate) +
+                " candidates/s across " +
+                std::to_string(run.executor.cpu_threads) +
+                " configured thread(s) is below the aggregate minimum " +
+                std::to_string(run.executor.minimum_rate) + " candidates/s";
+            if (admission == keysearcher::CpuAdmissionDecision::reject) {
+                throw std::runtime_error(reason);
+            }
+            std::cout << "Skipping CPU executor: " << reason << ".\n";
+            return false;
+        }
+    }
     keysearcher::WorkerState state(run.state_path);
     const keysearcher::WorkerIdentity identity =
         load_or_create_identity(state, backend->kind(), run.shared_node);
@@ -1056,8 +1100,9 @@ void run_executor(const ExecutorRun& run)
               << run.executor.instance_name << " executor "
               << identity.executor_id << " registered.\n";
     if (!run.register_only) {
-        worker.run_once();
+        worker.run_once(measured_rate);
     }
+    return true;
 }
 
 }  // namespace
@@ -1093,20 +1138,20 @@ int main(int argc, char** argv)
         const CurlRuntime curl_runtime;
 
         if (!options.state_path.empty()) {
-            run_executor(ExecutorRun{
+            const bool admitted = run_executor(ExecutorRun{
                 options.server,
                 options.state_path,
                 executor_specs.front(),
                 std::nullopt,
                 options.register_only,
             });
-            return EXIT_SUCCESS;
+            return admitted ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
         prepare_state_directory(options.state_directory);
         const keysearcher::NodeIdentity node = load_or_create_shared_node(
             options.state_directory / "node.identity");
-        std::vector<std::future<void>> executors;
+        std::vector<std::future<bool>> executors;
         executors.reserve(executor_specs.size());
         for (const keysearcher::ExecutorSpec& executor : executor_specs) {
             const ExecutorRun run{
@@ -1122,15 +1167,23 @@ int main(int argc, char** argv)
         }
 
         bool failed = false;
+        std::size_t admitted = 0U;
         for (std::size_t index = 0; index < executors.size(); ++index) {
             try {
-                executors[index].get();
+                if (executors[index].get()) {
+                    ++admitted;
+                }
             } catch (const std::exception& error) {
                 failed = true;
                 std::cerr << "keysearcher_worker ("
                           << executor_specs[index].instance_name
                           << "): " << error.what() << '\n';
             }
+        }
+        if (!failed && admitted == 0U) {
+            std::cerr << "keysearcher_worker: no executor met its admission "
+                         "requirements\n";
+            failed = true;
         }
         return failed ? EXIT_FAILURE : EXIT_SUCCESS;
     } catch (const std::exception& error) {
