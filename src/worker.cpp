@@ -54,6 +54,8 @@ namespace {
 constexpr std::size_t kMaximumResponseBytes = 64U * 1024U;
 constexpr std::string_view kWorkerVersion = KEYSEARCHER_VERSION;
 constexpr std::string_view kSourceRevision = KEYSEARCHER_SOURCE_REVISION;
+constexpr std::string_view kDefaultServer =
+    "https://keysearcher.philpem.me.uk";
 
 struct HttpResponse {
     long status;
@@ -854,7 +856,7 @@ struct Options {
         keysearcher::BackendKind::cpu};
     keysearcher::ExecutorSelection executor_selection;
     unsigned cpu_threads = 1U;
-    bool cpu_idle_priority = false;
+    bool cpu_idle_priority = true;
     bool cpu_options_set = false;
     bool backend_option_set = false;
     GpuOptionMode gpu_option_mode = GpuOptionMode::unspecified;
@@ -958,21 +960,32 @@ std::uint64_t parse_cpu_minimum_rate(std::string_view value)
     return rate;
 }
 
+bool option_requires_value(std::string_view argument)
+{
+    return argument == "--server" || argument == "--state" ||
+           argument == "--state-dir" || argument == "--gpus" ||
+           argument == "--gpu" || argument == "--fpga" ||
+           argument == "--backend" || argument == "--cpu-threads" ||
+           argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
+           argument == "--qualification-backend" ||
+           argument == "--qualification-cpu-implementation" ||
+           argument == "--diagnostic-bundle" ||
+           argument == "--artifact-sha256";
+}
+
 Options parse_options(int argc, char** argv)
 {
     Options options;
+    const keysearcher::platform::CpuTopology topology =
+        keysearcher::platform::available_cpu_topology();
+    options.cpu_threads = keysearcher::recommended_cpu_threads(
+        topology.logical_processors, topology.physical_cores);
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
-        if ((argument == "--server" || argument == "--state" ||
-             argument == "--state-dir" || argument == "--gpus" ||
-             argument == "--gpu" || argument == "--fpga" ||
-             argument == "--backend" || argument == "--cpu-threads" ||
-             argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
-             argument == "--qualification-backend" ||
-             argument == "--qualification-cpu-implementation" ||
-             argument == "--diagnostic-bundle" ||
-             argument == "--artifact-sha256") &&
-            index + 1 < argc) {
+        if (option_requires_value(argument)) {
+            if (index + 1 >= argc) {
+                throw std::invalid_argument(argument + " requires a value");
+            }
             const std::string value = argv[++index];
             if (argument == "--server") {
                 options.server = value;
@@ -1076,23 +1089,9 @@ Options parse_options(int argc, char** argv)
     const bool has_state_file = !options.state_path.empty();
     const bool has_state_directory = !options.state_directory.empty();
     const bool diagnostic_mode = !options.diagnostic_bundle_path.empty();
-    if (!options.list_devices && options.offline_test == OfflineTestMode::none &&
-        !diagnostic_mode &&
-        (options.server.empty() || has_state_file == has_state_directory)) {
+    if (has_state_file && has_state_directory) {
         throw std::invalid_argument(
-            "usage: keysearcher_worker --server URL "
-            "(--state FILE | --state-dir DIRECTORY) "
-            "[--backend cpu|cuda|fpga|LIST] [--cpu-threads N] "
-            "[--cpu-priority normal|idle] [--cpu-min-rate N] "
-            "[--gpus auto | --no-gpus] "
-            "[--gpu DEVICE-ID] [--require-gpu] "
-            "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
-            "[--self-test | --self-test-json | --qualification-test-json] "
-            "[--qualification-backend KIND] "
-            "[--qualification-cpu-implementation sse2|avx2] "
-            "[--diagnostic-bundle FILE --artifact-sha256 HEX "
-            "[--state-dir DIRECTORY]] "
-            "[--register-only] [--once]");
+            "--state and --state-dir cannot be combined; choose one state location");
     }
     if (diagnostic_mode) {
         if (options.artifact_sha256.empty()) {
@@ -1154,9 +1153,10 @@ Options parse_options(int argc, char** argv)
             "private access controls");
     }
     if (options.backend_option_set &&
-        options.gpu_option_mode != GpuOptionMode::unspecified) {
+        options.gpu_option_mode == GpuOptionMode::enabled) {
         throw std::invalid_argument(
-            "--backend cannot be combined with GPU discovery options");
+            "--backend cannot be combined with --gpus, --gpu or --require-gpu; "
+            "select GPU backends in the --backend list");
     }
     if (options.offline_test == OfflineTestMode::conformance_json) {
         configure_qualification_selection(options);
@@ -1171,6 +1171,10 @@ Options parse_options(int argc, char** argv)
         const bool has_fpga =
             std::find(options.backends.begin(), options.backends.end(),
                       keysearcher::BackendKind::fpga) != options.backends.end();
+        if (has_cuda && options.gpu_option_mode == GpuOptionMode::disabled) {
+            throw std::invalid_argument(
+                "--backend includes cuda but --no-gpus disables GPU execution");
+        }
         options.executor_selection.enable_cpu = has_cpu;
         options.executor_selection.require_cpu = has_cpu;
         options.executor_selection.enable_gpus = has_cuda;
@@ -1201,6 +1205,18 @@ Options parse_options(int argc, char** argv)
     }
     if (options.executor_selection.enable_cpu && options.cpu_options_set) {
         options.executor_selection.require_cpu = true;
+    }
+    const bool campaign_mode = !options.list_devices &&
+                               options.offline_test == OfflineTestMode::none &&
+                               !diagnostic_mode;
+    if (campaign_mode) {
+        if (options.server.empty()) {
+            options.server = kDefaultServer;
+        }
+        if (!has_state_file && !has_state_directory) {
+            options.state_directory =
+                keysearcher::platform::default_state_directory();
+        }
     }
     return options;
 }
@@ -1865,8 +1881,15 @@ int main(int argc, char** argv)
 {
     try {
         const Options options = parse_options(argc, argv);
-        const keysearcher::GpuProviderRegistry gpu_providers =
-            discover_gpu_providers();
+        /* Explicit CPU/FPGA-only campaign runs must not initialise unrelated
+         * GPU runtimes. Device listing and GPU diagnostics still discover all
+         * providers because discovery is the purpose of those modes. */
+        const bool discover_gpus = options.executor_selection.enable_gpus ||
+                                   options.list_devices ||
+                                   !options.diagnostic_bundle_path.empty();
+        keysearcher::GpuProviderRegistry gpu_providers = discover_gpus
+            ? discover_gpu_providers()
+            : keysearcher::GpuProviderRegistry::from_builtin({});
         for (const std::string& warning : gpu_providers.warnings()) {
             std::cerr << "keysearcher_worker: " << warning << '\n';
         }

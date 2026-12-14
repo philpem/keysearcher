@@ -320,9 +320,8 @@ Diagnostic parse_diagnostic(std::string_view response)
         unsigned_property(response, "end_group"),
         unsigned_property(response, "candidate_count"),
     };
-    if (diagnostic.diagnostic_id.empty() ||
-        diagnostic.configuration_generation == 0U) {
-        throw std::runtime_error("server diagnostic has an invalid identity");
+    if (diagnostic.diagnostic_id.empty()) {
+        throw std::runtime_error("server diagnostic has an empty diagnostic_id");
     }
     validate_interval(diagnostic.first_group, diagnostic.end_group,
                       diagnostic.candidate_count, "diagnostic");

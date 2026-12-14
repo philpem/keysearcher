@@ -539,9 +539,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    if(UNIX)
-        find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(keysearcher_gpu_bitslice_tests tests/gpu_bitslice_tests.cpp)
     target_compile_features(keysearcher_gpu_bitslice_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_gpu_bitslice_tests PRIVATE
@@ -991,6 +989,19 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
         add_test(NAME keysearcher_http_tls COMMAND keysearcher_http_tls_tests)
+        add_test(NAME keysearcher_worker_cpu_no_gpus_cli
+            COMMAND keysearcher_worker
+                --server https://keysearcher.philpem.me.uk
+                --backend cpu
+                --cpu-threads 12
+                --cpu-priority idle
+                --no-gpus
+                --list-devices)
+        add_test(NAME keysearcher_worker_cli_errors
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_cli_tests.py
+                $<TARGET_FILE:keysearcher_worker>
+        )
     endif()
 
     if(TARGET keysearcher_fpga)
