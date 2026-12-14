@@ -106,13 +106,25 @@ through the same provider registry as optional shared libraries. On Linux the
 registry checks only adjacent `keysearcher-providers/libkeysearcher_gpu_hip.so`
 and `keysearcher-providers/libkeysearcher_gpu_sycl.so` files. Missing files are
 silent; rejected providers produce a warning without preventing CPU, FPGA or
-another GPU provider from starting. The HIP provider is compile-tested but not
-yet hardware-qualified; a SYCL kernel is not included in this revision.
+another GPU provider from starting. The HIP and SYCL providers are
+compile-tested but not yet hardware-qualified.
 
-The review-ready design and qualification gates for the Intel implementation
-are documented in
-[`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md). Intel support is
-not implemented or hardware-qualified in this revision.
+The Intel provider is built separately with the pinned oneAPI toolchain:
+
+```sh
+cmake -S providers/sycl -B build-sycl \
+  -DCMAKE_CXX_COMPILER=icpx \
+  -DKEYSEARCHER_SOURCE_DIR="$PWD"
+cmake --build build-sycl
+ctest --test-dir build-sycl --output-on-failure
+```
+
+This produces `libkeysearcher_gpu_sycl.so`; installing it in the adjacent
+`keysearcher-providers/` directory makes it discoverable by the ordinary
+worker. Its runtime is deliberately not bundled yet. The implementation is
+compile-tested, but Intel hardware qualification and runtime redistribution
+approval remain pending. The exact gates are documented in
+[`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md).
 
 Use the same build's durable network worker with a state directory. It discovers
 each usable registered GPU, retains the provider's stable identity rather than

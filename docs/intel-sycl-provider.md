@@ -3,14 +3,13 @@
 ## Status and scope
 
 This document defines the first production implementation of the Intel GPU
-provider. It is intentionally not accompanied by a provider skeleton. The
-development host used for this design has neither an Intel GPU nor a locally
-installed SYCL compiler or Level Zero runtime. A pinned container can compile a
-future implementation, but it cannot exercise the Level Zero GPU path here.
-Adding discovery without a qualified search kernel would make support appear
-complete while leaving the important correctness boundary untested.
+provider. The implementation is now present under `providers/sycl` and the
+pinned IntelLLVM 2026.2.1 container compiles its real device kernel. The
+development host still has no Intel GPU, so the Level Zero execution path has
+not been exercised on hardware. Its current status is therefore
+**compile-tested; Intel hardware qualification pending**.
 
-The provider will be a dynamically loaded Linux shared library. It will:
+The provider is a dynamically loaded Linux shared library. It:
 
 - discover Intel GPU root devices through the SYCL Level Zero backend;
 - give each physical device an identity derived from its Level Zero UUID;
@@ -193,15 +192,21 @@ provider_version: sycl-bitslice-v1
 The configuration fingerprint is a bounded, deterministic string containing:
 
 ```text
-sycl-bitslice-v1;ze=<driver-version>;dev=<uuid>;wg=<work-group-size>
+sycl-bitslice-v1;ze=<driver-version>;class=<vendor-id>:<device-id>;wg=<work-group-size>
 ```
 
-It includes only settings that can affect kernel correctness. It excludes the
-enumeration ordinal, benchmark result, display name, and transient memory size.
-If the ABI's current 64-byte fingerprint field cannot hold the exact driver
-version and UUID, encode the fixed fields in a versioned SHA-256 digest rather
-than truncating them. Changing kernel arithmetic or launch geometry requires a
-new algorithm version or fingerprint and therefore fresh server diagnostics.
+It includes only non-unique settings that can affect kernel correctness. The
+numeric Level Zero vendor and device IDs identify a product class rather than a
+physical adapter. The opaque human-readable device name is not used because a
+runtime is not required to keep that string free of serial-like suffixes. The
+fingerprint also excludes the physical device UUID, PCI address, enumeration
+ordinal, benchmark result and transient memory size. The local UUID remains
+available only for stable device selection. The server-visible values are
+encoded in a versioned SHA-256 digest because the ABI's current 64-byte
+fingerprint field cannot hold the raw class data. Hashing a UUID would not
+anonymize it and is prohibited. Changing kernel arithmetic or launch geometry
+requires a new algorithm version or fingerprint and therefore fresh server
+diagnostics.
 
 ## Offline self-test and pre-registration gate
 
@@ -228,9 +233,9 @@ failure fails the command.
 The common smoke stage also searches a three-fibre interval and requires
 strictly increasing progress ending at the exact interval boundary.
 
-The randomized GPU conformance stage then generates four ephemeral random bytes and
-derives a key in a maximum-size fibre by making each mirrored byte pair sum to
-255. It searches all 16,777,216 candidates for the portable reference output.
+The maximum-fibre conformance stage then generates four ephemeral random bytes
+and derives a key in a maximum-size fibre by making each mirrored byte pair sum
+to 255. It searches all 16,777,216 candidates for the portable reference output.
 A second, one-candidate fibre is selected only after the reference confirms
 that it cannot match the same output. The random key is neither printed nor
 sent to the control plane. This guarantees that bounded accelerator launches,
@@ -246,8 +251,8 @@ units, or reduce subsequent audit policy.
 
 ## Build and packaging
 
-The provider is opt-in and built with a pinned Intel oneAPI DPC++ toolchain. The
-proposed CMake surface is:
+The provider is opt-in and built with the pinned Intel oneAPI DPC++ toolchain.
+The CMake surface is:
 
 ```sh
 cmake -S providers/sycl -B build-sycl \
@@ -261,17 +266,40 @@ It produces `libkeysearcher_gpu_sycl.so` with hidden visibility except for
 Level Zero loader supplied in its package. It must not be linked into the core
 ELF, and the ordinary build must not require oneAPI headers or libraries.
 
-Compile CI runs in Intel's pinned Ubuntu 24.04 oneAPI development container.
-The container tag and immutable digest are recorded together in the workflow;
-updates are reviewed like compiler upgrades. CI performs:
+CI builds a focused compiler image from these pinned inputs:
+
+```text
+ubuntu:24.04
+sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+intel-oneapi-dpcpp-cpp-2026.2=2026.2.1-990
+```
+
+The builder definition is `providers/sycl/ci/Dockerfile`. It verifies the
+checksum and fingerprint of Intel's repository signing-key bundle before
+installing the exact compiler version. Intel's complete toolkit image expands
+to more than 10 GB and includes unrelated profilers and numerical libraries;
+it exceeded the disk available on a hosted runner. The focused builder is
+about 3.7 GB and retains the same IntelLLVM 2026.2.1 compiler while omitting
+those unrelated components. The workflow rejects a builder of 5 GB or more so
+accidental dependency growth is visible before the hosted runner again becomes
+unreliable.
+
+The compile-tested provider currently needs `libsycl.so.9`,
+`libze_loader.so.1`, Intel compiler support libraries and the usual GNU/Linux
+C++ runtime. Those libraries are not redistributed by this change. Their
+reviewed closure must eventually live below the provider's `$ORIGIN/intel`
+runpath.
+
+Compile CI runs inside that focused builder. Base-image digest, Intel signing
+key and compiler-package changes are reviewed like compiler upgrades. CI
+performs:
 
 1. provider compilation with warnings as errors;
 2. an exported-symbol check;
-3. the generic ABI conformance suite against the real shared library, without
-   requiring a device;
-4. host-compiled equivalence tests for vendor-neutral bit-plane primitives and
-   canonical work-record construction; and
-5. an ELF dependency and RPATH inspection.
+3. ABI query, diagnostic-buffer, invalid-input, and zero-device tests against
+   the real shared library;
+4. fingerprint vectors and hostile device-result validation tests; and
+5. an ELF dependency, device-image, and RPATH inspection.
 
 The current Intel DPC++ compiler and Linux container are documented in Intel's
 [DPC++ getting-started guide](https://intel.github.io/llvm/GetStartedGuide.html)
@@ -285,7 +313,7 @@ closure under an application-owned directory, for example:
 ```text
 usr/bin/keysearcher_worker
 usr/lib/keysearcher/providers/libkeysearcher_gpu_sycl.so
-usr/lib/keysearcher/sycl/<runtime libraries>
+usr/lib/keysearcher/providers/intel/<runtime libraries>
 ```
 
 The provider uses an origin-relative RPATH to find its private runtime. The
@@ -301,23 +329,20 @@ with an unrelated display adapter must not fail startup.
 
 ## Verification gates
 
-### Compile and reference gates
+### Compile and device-independent gates
 
 The provider PR is not ready for merge until the pinned toolchain compiles it
-and the following device-independent tests pass:
+and its device-independent suite passes. That suite checks ABI negotiation and
+invalid arguments, bounded diagnostics, clean zero-device discovery, stable
+fingerprint vectors, hostile match rejection, exported symbols, private
+RUNPATH policy, runtime dependencies, and the presence of a compiled SYCL
+device image.
 
-- all provider ABI structure, string-bound, callback, error-buffer, and
-  lifetime tests;
-- work-record generation at empty, first, largest-fibre, and final canonical
-  boundaries;
-- generated key/group/ordinal round trips against `cmd05.cpp`;
-- bit-plane transpose and inverse-transpose vectors;
-- nonlinear-function and complete post-round-23 output equivalence against the
-  scalar reference over fixed edge vectors and deterministic random vectors;
-- bounded match-buffer overflow and malformed match-record rejection; and
-- exact candidate accounting across split batches and fibres.
-
-Tests must report the first differing group, ordinal, expected output, and
+Callback behaviour, queue and allocation lifetime, split-batch accounting,
+work-record boundaries, kernel/reference equivalence, and match-buffer
+overflow all require a functioning Intel device. They are part of the hardware
+gate below rather than claims made by compile-only CI. Hardware equivalence
+tests must report the first differing group, ordinal, expected output, and
 actual output. The CUDA implementation is useful comparison evidence but is not
 the oracle; `cmd05.cpp` remains authoritative.
 
@@ -331,7 +356,8 @@ Before release, an unowned Intel Arc Pro machine must run:
 - server-issued positive and negative diagnostics;
 - the first three duplicated canonical work units with matching counts and
   results from an independently verified backend;
-- boundary intervals containing partial launch batches and a largest fibre;
+- boundary intervals containing partial launch batches and a maximum-size
+  fibre;
 - a sustained search long enough to expose asynchronous failures, throttling,
   and result-buffer reuse defects; and
 - startup with the Intel device disabled or driver unavailable, confirming

@@ -1,0 +1,66 @@
+name: Intel SYCL provider
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/sycl-provider.yml'
+      - 'providers/sycl/**'
+      - 'src/gpu/**'
+      - 'src/cmd05.cpp'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+  pull_request:
+    paths:
+      - '.github/workflows/sycl-provider.yml'
+      - 'providers/sycl/**'
+      - 'src/gpu/**'
+      - 'src/cmd05.cpp'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    name: Compile-tested; Intel hardware qualification pending
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build focused IntelLLVM image
+        shell: bash
+        run: |
+          docker build \
+            --file providers/sycl/ci/Dockerfile \
+            --tag keysearcher-sycl-ci:2026.2.1 \
+            .
+          image_size="$(docker image inspect \
+            --format '{{.Size}}' keysearcher-sycl-ci:2026.2.1)"
+          if (( image_size >= 5000000000 )); then
+            echo "Focused IntelLLVM image is unexpectedly large: ${image_size} bytes" >&2
+            exit 1
+          fi
+      - name: Compile and run device-independent tests
+        shell: bash
+        run: |
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            --workdir /workspace \
+            keysearcher-sycl-ci:2026.2.1 \
+            bash -lc '
+              cmake -S providers/sycl -B build-sycl \
+                -DCMAKE_CXX_COMPILER=icpx \
+                -DKEYSEARCHER_SOURCE_DIR=/workspace \
+                -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+              && cmake --build build-sycl --parallel \
+              && ctest --test-dir build-sycl --output-on-failure
+            '
