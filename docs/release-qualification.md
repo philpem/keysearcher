@@ -47,6 +47,8 @@ client but are deliberately absent from the report.
 
 CPU qualification automatically runs the packaged SSE2 and AVX2 implementations
 with one thread and four threads. `--cpu-multi-threads` changes the latter count.
+The multi-thread configurations divide each maximum-size fibre into disjoint
+ordinal intervals, so every configured thread participates in the large vector.
 The core Linux profile requires all four configurations; AVX2 absence or a
 fallback to another implementation is a failure rather than a skip. Normal
 worker startup remains automatically dispatched and does not require AVX2.

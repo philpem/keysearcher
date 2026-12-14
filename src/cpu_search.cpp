@@ -4,9 +4,10 @@
  * CPU backend for complete canonical fibre intervals. x86-64 builds
  * select AVX2 or baseline SSE2 word-bitslicing at runtime; other builds retain
  * the auditable reference transform. Ordinary CPU workers assign complete
- * fibres to threads so checkpoints remain contiguous. FPGA candidate recovery
- * can instead divide one matching fibre by ordinal, then publish independently
- * reference-verified candidates in ordinal order.
+ * fibres to threads so checkpoints remain contiguous. A single-fibre backend
+ * request instead divides that fibre by ordinal, which lets release
+ * conformance and FPGA candidate recovery use every configured thread. Both
+ * paths publish independently reference-verified candidates in ordinal order.
  */
 #include <keysearcher/cpu_search.hpp>
 
@@ -236,31 +237,19 @@ SearchResult search_cpu_with_implementation(
     return result;
 }
 
-}  // namespace
-
-SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
-                        const cmd05::Output& target,
-                        const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback,
-                        unsigned thread_count)
+SearchResult search_fibre_cpu_with_implementation(
+    std::uint64_t group, const cmd05::Output& target,
+    const CandidateCallback& candidate_callback, unsigned thread_count,
+    const CpuSearchImplementation& implementation)
 {
-    return search_cpu_with_implementation(
-        first_group, end_group, target, candidate_callback, progress_callback,
-        thread_count, automatic_cpu_implementation());
-}
-
-SearchResult search_fibre_cpu(std::uint64_t group,
-                              const cmd05::Output& target,
-                              const CandidateCallback& candidate_callback,
-                              unsigned thread_count)
-{
+    if (group >= cmd05::kCanonicalGroupCount) {
+        throw std::out_of_range("CPU search fibre is outside the keyspace");
+    }
     if (thread_count == 0U) {
         throw std::invalid_argument("CPU search thread count must be positive");
     }
 
     const std::uint32_t candidate_count = cmd05::fibre_size(group);
-    const CpuSearchImplementation& implementation =
-        automatic_cpu_implementation();
     const unsigned task_count = static_cast<unsigned>(std::min<std::uint64_t>(
         thread_count, static_cast<std::uint64_t>(candidate_count)));
     SearchResult result{};
@@ -291,6 +280,29 @@ SearchResult search_fibre_cpu(std::uint64_t group,
         consume_fibre_result(search.get(), candidate_callback, result);
     }
     return result;
+}
+
+}  // namespace
+
+SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
+                        const cmd05::Output& target,
+                        const CandidateCallback& candidate_callback,
+                        const ProgressCallback& progress_callback,
+                        unsigned thread_count)
+{
+    return search_cpu_with_implementation(
+        first_group, end_group, target, candidate_callback, progress_callback,
+        thread_count, automatic_cpu_implementation());
+}
+
+SearchResult search_fibre_cpu(std::uint64_t group,
+                              const cmd05::Output& target,
+                              const CandidateCallback& candidate_callback,
+                              unsigned thread_count)
+{
+    return search_fibre_cpu_with_implementation(
+        group, target, candidate_callback, thread_count,
+        automatic_cpu_implementation());
 }
 
 namespace {
@@ -388,6 +400,15 @@ public:
                         const CandidateCallback& candidate_callback,
                         const ProgressCallback& progress_callback) const override
     {
+        if (end_group > first_group && end_group - first_group == 1U) {
+            SearchResult result = search_fibre_cpu_with_implementation(
+                first_group, target, candidate_callback, thread_count_,
+                implementation_);
+            if (progress_callback) {
+                progress_callback(1U);
+            }
+            return result;
+        }
         return search_cpu_with_implementation(
             first_group, end_group, target, candidate_callback,
             progress_callback, thread_count_, implementation_);
