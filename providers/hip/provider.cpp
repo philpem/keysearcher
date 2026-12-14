@@ -16,6 +16,7 @@
 #include "../../src/gpu/fibre_schedule.hpp"
 #include "../../src/gpu/fibre_work.hpp"
 #include "../../src/gpu/execution_profiles.hpp"
+#include "build_identity.hpp"
 #include "fingerprint.hpp"
 #include "identity.hpp"
 #include "kernel.hpp"
@@ -36,10 +37,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#ifndef KEYSEARCHER_HIP_PROVIDER_BUILD
-#define KEYSEARCHER_HIP_PROVIDER_BUILD "unknown"
-#endif
 
 namespace keysearcher::hip_provider {
 namespace {
@@ -231,7 +228,7 @@ public:
         /* Hash all variable-length configuration fields into a versioned,
          * fixed-size value which always fits the node-visible ABI field. */
         const std::string fingerprint = configuration_fingerprint(
-            kProviderVersion, KEYSEARCHER_HIP_PROVIDER_BUILD,
+            kProviderVersion, provider_build_id(),
             static_cast<std::uint32_t>(runtime_version),
             properties_.gcnArchName, 128U);
         if (fingerprint.size() >= KEYSEARCHER_GPU_VERSION_CAPACITY) {

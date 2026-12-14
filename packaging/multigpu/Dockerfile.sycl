@@ -48,19 +48,31 @@ RUN curl --fail --location --show-error --silent \
 ENV ONEAPI_ROOT=/opt/intel/oneapi
 ENV PATH=/opt/intel/oneapi/compiler/2026.2/bin:${PATH}
 ENV LD_LIBRARY_PATH=/opt/intel/oneapi/compiler/2026.2/lib
-ARG KEYSEARCHER_SOURCE_REVISION
 WORKDIR /source
 COPY include/ ./include/
 COPY src/ ./src/
 COPY providers/sycl/ ./providers/sycl/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
-RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
-    cmake -S providers/sycl -B /build -G Ninja \
+
+# Keep the SYCL device image in a revision-independent cache layer. The exact
+# revision is linked below and still covered by the final tests and manifest.
+RUN cmake -S providers/sycl -B /build -G Ninja \
         -DCMAKE_CXX_COMPILER=icpx \
         -DKEYSEARCHER_SOURCE_DIR=/source \
-        -DKEYSEARCHER_SYCL_BUILD_ID="${KEYSEARCHER_SOURCE_REVISION}" \
+        -DKEYSEARCHER_SYCL_BUILD_ID=source \
         -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /build --parallel
+
+COPY packaging/multigpu/check-build-id-boundary.py ./packaging/multigpu/check-build-id-boundary.py
+ARG KEYSEARCHER_SOURCE_REVISION
+RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
+    cmake -S providers/sycl -B /build \
+        -DKEYSEARCHER_SYCL_BUILD_ID="${KEYSEARCHER_SOURCE_REVISION}" && \
+    python3 packaging/multigpu/check-build-id-boundary.py \
+        /build/compile_commands.json "${KEYSEARCHER_SOURCE_REVISION}" \
+        build_identity.cpp && \
     cmake --build /build --parallel && \
     ctest --test-dir /build --output-on-failure
 

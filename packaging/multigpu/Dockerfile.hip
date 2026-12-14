@@ -8,17 +8,30 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
         pax-utils python3 && \
     rm -rf /var/lib/apt/lists/*
 
-ARG KEYSEARCHER_SOURCE_REVISION
 WORKDIR /source
 COPY include/ ./include/
 COPY src/ ./src/
 COPY providers/hip/ ./providers/hip/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
-RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
-    cmake -S providers/hip -B /build -G Ninja \
+
+# Compile every expensive source with a stable placeholder identity. This layer
+# depends on the pinned SDK, architecture list, flags, sources and headers, but
+# not on the packaging commit which will be recorded in the following layer.
+RUN cmake -S providers/hip -B /build -G Ninja \
         -DKEYSEARCHER_SOURCE_DIR=/source \
-        -DKEYSEARCHER_HIP_BUILD_ID="${KEYSEARCHER_SOURCE_REVISION}" \
+        -DKEYSEARCHER_HIP_BUILD_ID=source \
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /build --parallel
+
+COPY packaging/multigpu/check-build-id-boundary.py ./packaging/multigpu/check-build-id-boundary.py
+ARG KEYSEARCHER_SOURCE_REVISION
+RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
+    cmake -S providers/hip -B /build \
+        -DKEYSEARCHER_HIP_BUILD_ID="${KEYSEARCHER_SOURCE_REVISION}" && \
+    python3 packaging/multigpu/check-build-id-boundary.py \
+        /build/compile_commands.json "${KEYSEARCHER_SOURCE_REVISION}" \
+        build_identity.cpp && \
     cmake --build /build --parallel && \
     ctest --test-dir /build --output-on-failure && \
     python3 providers/hip/check_provider_elf.py \

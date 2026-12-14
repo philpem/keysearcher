@@ -39,6 +39,7 @@ function(keysearcher_sycl_warnings target)
 endfunction()
 
 add_library(keysearcher_sycl_support STATIC
+    build_identity.cpp
     engine.cpp
     fingerprint.cpp
     result_validation.cpp
@@ -60,7 +61,7 @@ target_include_directories(keysearcher_sycl_support
         "${KEYSEARCHER_SOURCE_DIR}/src"
 )
 target_compile_options(keysearcher_sycl_support PRIVATE -fsycl)
-target_compile_definitions(keysearcher_sycl_support PRIVATE
+set_property(SOURCE build_identity.cpp PROPERTY COMPILE_DEFINITIONS
     KEYSEARCHER_SYCL_PROVIDER_BUILD="${KEYSEARCHER_SYCL_BUILD_ID}"
 )
 target_link_options(keysearcher_sycl_support PUBLIC -fsycl)
@@ -92,13 +93,13 @@ keysearcher_sycl_warnings(keysearcher_gpu_sycl)
 include(CTest)
 if(BUILD_TESTING)
     add_executable(keysearcher_sycl_fingerprint_tests
-        tests/fingerprint_tests.cpp fingerprint.cpp)
+        tests/fingerprint_tests.cpp
+        build_identity.cpp
+        fingerprint.cpp
+    )
     target_compile_features(keysearcher_sycl_fingerprint_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_sycl_fingerprint_tests PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}")
-    target_compile_definitions(keysearcher_sycl_fingerprint_tests PRIVATE
-        KEYSEARCHER_SYCL_PROVIDER_BUILD="${KEYSEARCHER_SYCL_BUILD_ID}"
-    )
     keysearcher_sycl_warnings(keysearcher_sycl_fingerprint_tests)
 
     add_executable(keysearcher_sycl_result_validation_tests
@@ -125,7 +126,8 @@ if(BUILD_TESTING)
     keysearcher_sycl_warnings(keysearcher_sycl_provider_abi_tests)
 
     add_test(NAME keysearcher_sycl_fingerprint
-        COMMAND keysearcher_sycl_fingerprint_tests)
+        COMMAND keysearcher_sycl_fingerprint_tests
+                "${KEYSEARCHER_SYCL_BUILD_ID}")
     add_test(NAME keysearcher_sycl_result_validation
         COMMAND keysearcher_sycl_result_validation_tests)
     add_test(NAME keysearcher_sycl_provider_abi

@@ -6,6 +6,8 @@
  */
 #include "fingerprint.hpp"
 
+#include "build_identity.hpp"
+
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -40,8 +42,22 @@ bool expect_digest(std::string_view input, std::string_view expected)
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc != 2) {
+        std::cerr << "usage: fingerprint_tests EXPECTED_BUILD_ID\n";
+        return 1;
+    }
+    const std::string_view expected_build_id = argv[1];
+    const std::string_view actual_build_id =
+        keysearcher::sycl_provider::provider_build_id();
+    if (actual_build_id != expected_build_id) {
+        std::cerr << "SYCL provider build identity mismatch: expected "
+                  << expected_build_id << ", actual " << actual_build_id
+                  << '\n';
+        return 1;
+    }
+
     if (!expect_digest(
             "",
             "e3b0c44298fc1c149afbf4c8996fb924"

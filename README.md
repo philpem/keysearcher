@@ -197,6 +197,13 @@ GPU SDKs locally; Docker performs the pinned ROCm and oneAPI builds:
 ./scripts/build-multigpu-appimage.sh dist/multigpu
 ```
 
+GitHub Actions retains BuildKit layers for the HIP, SYCL and final assembly
+stages. Provider sources, headers, compiler options, target architectures and
+pinned SDK images are all cache inputs, so changing any of them performs a full
+provider rebuild. The exact Git revision is compiled into a small identity
+source after that boundary; packaging-only commits therefore reuse the device
+code while still relinking and running the complete provider test suite.
+
 The output includes SHA-256 checksums, an SPDX 2.3 software bill of materials
 and third-party notices. Pull requests and `master` builds exercise the same
 packaging path; prereleases attach the AppImage beside the core Linux archive.
