@@ -89,7 +89,7 @@ public:
         const SearchResult result = cuda::search_fibres(
             domain_, first_group, domain_.group_count - first_group,
             kCandidateCount, target, "cuda-benchmark",
-            cuda::FibreKernel::word_bitsliced);
+            cuda::FibreKernel::word_bitsliced, cuda::SearchOutput::quiet);
         const auto nanoseconds = std::chrono::duration_cast<
             std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
                                      .count();
@@ -113,6 +113,7 @@ public:
         return cuda::search_fibres(
             domain_, first_group, end_group - first_group, 0, target,
             "cuda-search", cuda::FibreKernel::word_bitsliced,
+            cuda::SearchOutput::quiet,
             &candidate_callback, &progress_callback);
     }
 

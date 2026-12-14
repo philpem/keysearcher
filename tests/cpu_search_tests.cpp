@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -33,6 +34,9 @@ constexpr keysearcher::cmd05::Key kKnownKey = {
 };
 constexpr keysearcher::cmd05::Output kKnownTarget = {
     0xD7U, 0x9FU, 0x84U, 0x4AU, 0x03U, 0x69U, 0xD0U, 0x48U,
+};
+constexpr keysearcher::cmd05::Key kThreadedKey = {
+    0x01U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U,
 };
 
 using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
@@ -134,6 +138,63 @@ bool test_sse2_matches_avx2_outputs()
     return true;
 }
 
+bool test_explicit_backend(keysearcher::CpuImplementation implementation,
+                           unsigned thread_count,
+                           std::string_view expected_version)
+{
+    const std::uint64_t group =
+        keysearcher::cmd05::encode_fibre_group(kThreadedKey);
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(kThreadedKey);
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        keysearcher::make_cpu_backend_for_qualification(
+            thread_count, implementation);
+    const std::string expected_fingerprint =
+        std::string(expected_version) + ".threads-" +
+        std::to_string(thread_count);
+    recorded_candidates.clear();
+    recorded_groups = 0U;
+    const keysearcher::SearchResult result = backend->search(
+        group, group + 1U, target, record_candidate, record_progress);
+    if (backend->backend_version() != expected_version ||
+        backend->configuration_fingerprint() != expected_fingerprint ||
+        result.candidates_tested != keysearcher::cmd05::fibre_size(group) ||
+        result.candidates_found != 1U || recorded_candidates.size() != 1U ||
+        recorded_candidates.front() != kThreadedKey || recorded_groups != 1U) {
+        std::cerr << "explicit " << expected_version
+                  << " qualification backend with " << thread_count
+                  << " threads did not complete one fibre correctly\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_explicit_qualification_implementations()
+{
+    if (!test_explicit_backend(keysearcher::CpuImplementation::sse2, 1U,
+                               "cpu-sse2-bitslice-v1") ||
+        !test_explicit_backend(keysearcher::CpuImplementation::sse2, 4U,
+                               "cpu-sse2-bitslice-v1")) {
+        return false;
+    }
+
+    if (!keysearcher::platform::cpu_supports_avx2()) {
+        try {
+            static_cast<void>(keysearcher::make_cpu_backend_for_qualification(
+                1U, keysearcher::CpuImplementation::avx2));
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        std::cerr << "explicit AVX2 qualification accepted unsupported hardware\n";
+        return false;
+    }
+
+    return test_explicit_backend(keysearcher::CpuImplementation::avx2, 1U,
+                                 "cpu-avx2-bitslice-v1") &&
+           test_explicit_backend(keysearcher::CpuImplementation::avx2, 4U,
+                                 "cpu-avx2-bitslice-v1");
+}
+
 }  // namespace
 
 int main()
@@ -199,7 +260,8 @@ int main()
                              test_bitslice_known_candidate(
                                  cmd05_bitslice_verify_after_first_round,
                                  CMD05_BITSLICE_CANDIDATES, "AVX2");
-    if (!avx2_passed || !test_bitslice_known_candidate(
+    if (!avx2_passed || !test_explicit_qualification_implementations() ||
+        !test_bitslice_known_candidate(
             cmd05_sse2_bitslice_verify_after_first_round,
             CMD05_SSE2_BITSLICE_CANDIDATES, "SSE2") ||
         !test_sse2_matches_avx2_outputs() || !test_parallel_fibre_recovery()) {

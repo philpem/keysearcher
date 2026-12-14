@@ -15,6 +15,11 @@
 
 namespace keysearcher {
 
+enum class CpuImplementation {
+    sse2,
+    avx2,
+};
+
 // Search every candidate in [first_group, end_group) exactly once. Threads own
 // independent fibres; callbacks are emitted in complete contiguous batches.
 SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
@@ -34,6 +39,12 @@ SearchResult search_fibre_cpu(std::uint64_t group,
 // Measure aggregate throughput using one bounded representative sample per
 // configured CPU thread.
 std::uint64_t benchmark_cpu(unsigned thread_count = 1U);
+
+/* Construct an explicitly selected x86 CPU implementation for release
+ * conformance testing. Normal workers continue to use make_cpu_backend() and
+ * automatic runtime selection. Unsupported implementations fail explicitly. */
+std::unique_ptr<SearchBackend> make_cpu_backend_for_qualification(
+    unsigned thread_count, CpuImplementation implementation);
 
 }  // namespace keysearcher
 

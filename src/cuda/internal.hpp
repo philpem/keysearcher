@@ -36,6 +36,13 @@ enum class FibreKernel {
     word_bitsliced,
 };
 
+enum class SearchOutput {
+    // Library users receive results only; the diagnostic CLI also prints
+    // throughput and matches for an operator running it interactively.
+    quiet,
+    progress,
+};
+
 using gpu::build_fibre_domain;
 using gpu::canonical_group_number;
 using gpu::full_byte_positions;
@@ -46,7 +53,7 @@ void initialize_cuda_context();
 SearchResult search_fibres(
     const FibreDomain& domain, std::uint64_t first_group,
     std::uint64_t group_count, std::uint64_t limit, const Target& target,
-    const char* label, FibreKernel kernel,
+    const char* label, FibreKernel kernel, SearchOutput output,
     const CandidateCallback* candidate_callback = nullptr,
     const ProgressCallback* progress_callback = nullptr);
 

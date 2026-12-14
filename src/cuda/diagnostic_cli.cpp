@@ -491,7 +491,7 @@ int run_cuda_fibre_cli_impl(int argc, char **argv)
                                  diagnostic_target,
                                  kernel == FibreKernel::word_bitsliced
                                      ? "fibre-mask" : "scalar-fibre-mask",
-                                 kernel);
+                                 kernel, SearchOutput::progress);
             return result.candidates_found != 0 ? 0 : 1;
         } catch (const std::exception &e) {
             fprintf(stderr, "%s: %s\n", argv[1] + 2, e.what());
@@ -590,7 +590,7 @@ int run_cuda_fibre_cli_impl(int argc, char **argv)
                                  diagnostic_target,
                                  kernel == FibreKernel::word_bitsliced
                                      ? "fibre-bench" : "scalar-fibre-bench",
-                                 kernel);
+                                 kernel, SearchOutput::progress);
             return 0;
         } catch (const std::exception &e) {
             fprintf(stderr, "%s: %s\n", argv[1] + 2, e.what());
@@ -625,7 +625,7 @@ int run_cuda_fibre_cli_impl(int argc, char **argv)
                                  diagnostic_target,
                                  kernel == FibreKernel::word_bitsliced
                                      ? "fibre-search" : "scalar-fibre-search",
-                                 kernel);
+                                 kernel, SearchOutput::progress);
             return result.candidates_found != 0 ? 0 : 1;
         } catch (const std::exception &e) {
             fprintf(stderr, "%s: %s\n", argv[1] + 2, e.what());

@@ -117,6 +117,18 @@ else()
     endif()
 endif()
 
+add_library(keysearcher_self_test_report STATIC
+    src/self_test_report.cpp
+)
+target_compile_features(keysearcher_self_test_report PUBLIC cxx_std_17)
+target_include_directories(keysearcher_self_test_report PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(keysearcher_self_test_report PUBLIC
+    keysearcher::backend_self_test
+)
+keysearcher_enable_warnings(keysearcher_self_test_report)
+
 add_library(keysearcher_cpu STATIC src/cpu_search.cpp)
 add_library(keysearcher::cpu ALIAS keysearcher_cpu)
 target_compile_features(keysearcher_cpu PUBLIC cxx_std_17)
@@ -383,6 +395,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::backend_self_test
+        keysearcher_self_test_report
         keysearcher::cpu
         keysearcher_http_retry
         keysearcher_http_tls
@@ -489,6 +502,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(UNIX)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    endif()
     add_executable(keysearcher_gpu_bitslice_tests tests/gpu_bitslice_tests.cpp)
     target_compile_features(keysearcher_gpu_bitslice_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_gpu_bitslice_tests PRIVATE
@@ -541,6 +557,13 @@ if(BUILD_TESTING)
             )
         endif()
     endif()
+    add_executable(keysearcher_self_test_report_tests
+        tests/self_test_report_tests.cpp
+    )
+    target_link_libraries(keysearcher_self_test_report_tests PRIVATE
+        keysearcher_self_test_report
+    )
+    keysearcher_enable_warnings(keysearcher_self_test_report_tests)
     add_executable(keysearcher_gpu_provider_abi_tests
         tests/gpu_provider_abi_tests.cpp
     )
@@ -775,6 +798,15 @@ if(BUILD_TESTING)
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
     add_test(NAME keysearcher_backend_self_test
         COMMAND keysearcher_backend_self_test_tests)
+    add_test(NAME keysearcher_self_test_report
+        COMMAND keysearcher_self_test_report_tests)
+    if(UNIX)
+        # This runner qualifies the Linux release archive. Its subprocess
+        # fixtures are therefore executable POSIX files, not Windows binaries.
+        add_test(NAME keysearcher_release_qualification
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/qualification_runner_tests.py)
+    endif()
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)
     if(TARGET keysearcher_gpu_provider_loader_tests)

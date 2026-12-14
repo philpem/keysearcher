@@ -189,7 +189,7 @@ void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
 SearchResult search_fibres(
     const FibreDomain& domain, std::uint64_t first_group,
     std::uint64_t group_count, std::uint64_t limit, const Target& target,
-    const char* label, FibreKernel kernel,
+    const char* label, FibreKernel kernel, SearchOutput output,
     const CandidateCallback* candidate_callback,
     const ProgressCallback* progress_callback)
 {
@@ -221,15 +221,16 @@ SearchResult search_fibres(
                           cudaMemcpyHostToDevice),
                "copy CUDA fibre pair choices");
 
-    if (limit != 0) {
+    if (output == SearchOutput::progress && limit != 0) {
         std::printf("%s: %llu groups, at most %llu candidates\n", label,
                     static_cast<unsigned long long>(group_count),
                     static_cast<unsigned long long>(limit));
-    } else if (first_group == 0 && group_count == domain.group_count) {
+    } else if (output == SearchOutput::progress && first_group == 0 &&
+               group_count == domain.group_count) {
         std::printf("%s: %llu groups, %llu candidates\n", label,
                     static_cast<unsigned long long>(group_count),
                     static_cast<unsigned long long>(domain.candidate_count));
-    } else {
+    } else if (output == SearchOutput::progress) {
         std::printf("%s: %llu groups, all candidates in range\n", label,
                     static_cast<unsigned long long>(group_count));
     }
@@ -303,11 +304,13 @@ SearchResult search_fibres(
                        "copy CUDA fibre matches");
             for (std::uint64_t index = 0; index < launch_matches; ++index) {
                 const FibreMatch& found = host_matches[index];
-                std::printf("MATCH at group %llu, candidate %u: ",
-                            static_cast<unsigned long long>(found.group),
-                            found.candidate);
-                print_key(found.key);
-                std::printf("\n");
+                if (output == SearchOutput::progress) {
+                    std::printf("MATCH at group %llu, candidate %u: ",
+                                static_cast<unsigned long long>(found.group),
+                                found.candidate);
+                    print_key(found.key);
+                    std::printf("\n");
+                }
                 if (candidate_callback != nullptr && *candidate_callback) {
                     cmd05::Key key{};
                     std::copy(found.key, found.key + key.size(), key.begin());
@@ -327,21 +330,27 @@ SearchResult search_fibres(
             reported_groups = completed_groups;
         }
 
+        if (output == SearchOutput::progress) {
+            const double seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - start_time).count();
+            std::fprintf(stderr, "\rtested %llu, %.0f candidates/s",
+                         static_cast<unsigned long long>(tested),
+                         seconds > 0.0 ? tested / seconds : 0.0);
+        }
+    }
+    if (output == SearchOutput::progress) {
+        std::fprintf(stderr, "\n");
+    }
+
+    if (output == SearchOutput::progress) {
         const double seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - start_time).count();
-        std::fprintf(stderr, "\rtested %llu, %.0f candidates/s",
-                     static_cast<unsigned long long>(tested),
-                     seconds > 0.0 ? tested / seconds : 0.0);
-    }
-    std::fprintf(stderr, "\n");
-
-    const double seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - start_time).count();
-    std::printf("%s: %llu tested in %.3f s (%.0f candidates/s)\n", label,
-                static_cast<unsigned long long>(tested), seconds,
-                seconds > 0.0 ? tested / seconds : 0.0);
-    if (total_matches == 0) {
-        std::printf("no match\n");
+        std::printf("%s: %llu tested in %.3f s (%.0f candidates/s)\n", label,
+                    static_cast<unsigned long long>(tested), seconds,
+                    seconds > 0.0 ? tested / seconds : 0.0);
+        if (total_matches == 0) {
+            std::printf("no match\n");
+        }
     }
 
     cudaFree(device_work);
