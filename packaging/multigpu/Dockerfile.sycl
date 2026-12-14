@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1.7
+# Build the Intel provider and the documented private SYCL runtime model on the
+# same glibc baseline as the core worker.
+FROM ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 AS build
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG DPCPP_VERSION=2026.2.1-990
+ARG LEVEL_ZERO_VERSION=1.36.0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        binutils build-essential ca-certificates cmake curl gnupg \
+        ninja-build patchelf pax-utils python3 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Jammy does not carry the Level Zero development package. Use upstream's
+# Jammy build so the provider and its private loader retain the same glibc
+# baseline as the core worker.
+RUN curl --fail --location --show-error --silent \
+        "https://github.com/oneapi-src/level-zero/releases/download/v${LEVEL_ZERO_VERSION}/libze1_${LEVEL_ZERO_VERSION}%2Bu22.04_amd64.deb" \
+        -o /tmp/libze1.deb && \
+    curl --fail --location --show-error --silent \
+        "https://github.com/oneapi-src/level-zero/releases/download/v${LEVEL_ZERO_VERSION}/libze-dev_${LEVEL_ZERO_VERSION}%2Bu22.04_amd64.deb" \
+        -o /tmp/libze-dev.deb && \
+    echo 'bf1b5e53442cbc062ef1805da0bb5b67e730e779cec8e3a9092e12c734fc726c  /tmp/libze1.deb' \
+        | sha256sum --check --strict && \
+    echo '820bc7d5fddba828097364b9dc3f38cab0c540c8cd0b4b08aff246b5c9e8f661  /tmp/libze-dev.deb' \
+        | sha256sum --check --strict && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        /tmp/libze1.deb /tmp/libze-dev.deb && \
+    rm -f /tmp/libze1.deb /tmp/libze-dev.deb && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN curl --fail --location --show-error --silent \
+        https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB \
+        -o /tmp/intel-oneapi-key.asc && \
+    echo 'db932ba032a71f732dc415eef5f4f185fc7ae768487d7a357bc2772746b6c48c  /tmp/intel-oneapi-key.asc' \
+        | sha256sum --check --strict && \
+    gpg --show-keys --with-colons /tmp/intel-oneapi-key.asc \
+        | grep -q '^fpr:::::::::E9BF0AFC46D6E8B7DA5882F1BAC6F0C353D04109:$' && \
+    gpg --dearmor -o /usr/share/keyrings/intel-oneapi-archive-keyring.gpg \
+        /tmp/intel-oneapi-key.asc && \
+    echo 'deb [signed-by=/usr/share/keyrings/intel-oneapi-archive-keyring.gpg] https://apt.repos.intel.com/oneapi all main' \
+        > /etc/apt/sources.list.d/oneAPI.list && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        "intel-oneapi-dpcpp-cpp-2026.2=${DPCPP_VERSION}" && \
+    rm -f /tmp/intel-oneapi-key.asc && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV ONEAPI_ROOT=/opt/intel/oneapi
+ENV PATH=/opt/intel/oneapi/compiler/2026.2/bin:${PATH}
+ENV LD_LIBRARY_PATH=/opt/intel/oneapi/compiler/2026.2/lib
+ARG KEYSEARCHER_SOURCE_REVISION
+WORKDIR /source
+COPY include/ ./include/
+COPY src/ ./src/
+COPY providers/sycl/ ./providers/sycl/
+COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
+RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
+    cmake -S providers/sycl -B /build -G Ninja \
+        -DCMAKE_CXX_COMPILER=icpx \
+        -DKEYSEARCHER_SOURCE_DIR=/source \
+        -DKEYSEARCHER_SYCL_BUILD_ID="${KEYSEARCHER_SOURCE_REVISION}" \
+        -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+        -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /build --parallel && \
+    ctest --test-dir /build --output-on-failure
+
+RUN install -d /release/intel /release/licenses && \
+    install -m 0644 /build/libkeysearcher_gpu_sycl.so \
+        /release/libkeysearcher_gpu_sycl.so && \
+    python3 packaging/multigpu/collect-runtime.py \
+        /build/libkeysearcher_gpu_sycl.so /release/intel && \
+    cp -a /opt/intel/oneapi/licensing/. /release/licenses/ && \
+    curl --fail --location --show-error --silent \
+        https://raw.githubusercontent.com/oneapi-src/level-zero/v1.36.0/LICENSE \
+        -o /release/licenses/Level-Zero-MIT.txt && \
+    echo 'f2e82047a47ca742088331ae2bc85b97949ed1e97dfa057cdafd03e8709fc0a2  /release/licenses/Level-Zero-MIT.txt' \
+        | sha256sum --check --strict && \
+    install -m 0644 /usr/share/doc/libstdc++6/copyright \
+        /release/licenses/libstdc++6-copyright.txt && \
+    install -m 0644 /usr/share/doc/libgcc-s1/copyright \
+        /release/licenses/libgcc-s1-copyright.txt && \
+    printf '%s\n' "${KEYSEARCHER_SOURCE_REVISION}" > /release/SOURCE_REVISION && \
+    cd /release && \
+    find . -type f ! -name ARTIFACT_MANIFEST.sha256 -print0 \
+        | sort -z | xargs -0 sha256sum > ARTIFACT_MANIFEST.sha256
+
+FROM scratch AS artifact
+COPY --from=build /release/ /

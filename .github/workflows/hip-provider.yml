@@ -46,7 +46,6 @@ jobs:
           cmake -S providers/hip -B build-hip -G Ninja
           -DKEYSEARCHER_SOURCE_DIR="$GITHUB_WORKSPACE"
           -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_HIP_ARCHITECTURES='gfx900;gfx1030;gfx1100;gfx1200'
       - name: Build provider
         run: cmake --build build-hip --parallel
       - name: Test ABI and normal zero-device discovery

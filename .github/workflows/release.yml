@@ -24,6 +24,7 @@ jobs:
   build-core-linux:
     name: Build CPU + FPGA + NVIDIA candidate
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       RELEASE_TAG: >-
         ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
@@ -49,6 +50,9 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
+
+      - name: Enable cached container builds
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build and compile-test pinned candidate
         run: ./scripts/build-core-release.sh dist/core
@@ -85,10 +89,60 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  attach-core-linux:
-    name: Attach candidate assets to prerelease
+      - name: Stage verified core for MultiGPU assembly
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-linux-build-input
+          path: dist/core
+          if-no-files-found: error
+          retention-days: 1
+
+  build-multigpu-linux:
+    name: Build AMD + Intel beta AppImage
     needs: build-core-linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: >-
+        ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check out tagged source without write credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Enable cached container builds
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Download the exact core build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: core-linux-build-input
+          path: dist/core
+
+      - name: Assemble compile-tested AMD and Intel providers
+        shell: bash
+        run: |
+          source_revision="$(git rev-parse HEAD)"
+          KEYSEARCHER_SOURCE_REVISION="$source_revision" \
+            ./scripts/build-multigpu-appimage.sh dist/multigpu dist/core
+
+      - name: Stage MultiGPU beta assets for publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: multigpu-linux-release-candidate
+          path: dist/multigpu/*
+          if-no-files-found: error
+          retention-days: 7
+
+  attach-linux-assets:
+    name: Attach core and MultiGPU assets to prerelease
+    needs:
+      - build-core-linux
+      - build-multigpu-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -110,7 +164,13 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: core-linux-release-candidate
-          path: dist/release
+          path: dist/release/core
+
+      - name: Download staged MultiGPU assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: multigpu-linux-release-candidate
+          path: dist/release/multigpu
 
       - name: Invalidate evidence for the previous candidate
         shell: bash
@@ -133,8 +193,12 @@ jobs:
         run: |
           package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
           gh release upload "$RELEASE_TAG" \
-            "dist/release/$package_name.tar.gz" \
-            "dist/release/$package_name.tar.gz.sha256" \
-            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" \
-            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256" \
+            "dist/release/core/$package_name.tar.gz" \
+            "dist/release/core/$package_name.tar.gz.sha256" \
+            "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" \
+            "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256" \
+            dist/release/multigpu/keysearcher-multigpu-x86_64.AppImage \
+            dist/release/multigpu/keysearcher-multigpu.spdx.json \
+            dist/release/multigpu/THIRD_PARTY.md \
+            dist/release/multigpu/SHA256SUMS \
             --clobber --repo "$GITHUB_REPOSITORY"

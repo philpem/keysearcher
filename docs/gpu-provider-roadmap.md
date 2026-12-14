@@ -4,9 +4,9 @@ This document records the boundary between the core worker and optional GPU
 runtimes, and the remaining work needed for AMD HIP and Intel providers. The
 current implementation provides the versioned provider ABI, its C++ adapter, a
 safe Linux shared-library loader, the worker's provider registry and initial
-HIP and SYCL providers. Both providers are compile-tested in pinned toolchains;
-AMD and Intel hardware qualification remains pending, as does approval to
-redistribute the Intel runtime closure.
+HIP and SYCL providers. Both providers are compile-tested in pinned toolchains
+and included with private runtime closures in the beta MultiGPU AppImage. AMD
+and Intel hardware qualification remains pending.
 
 ## Installation and failure isolation
 
@@ -26,10 +26,11 @@ isolated to that provider and reported as an operator-visible diagnostic.
 
 The loader rejects symbolic links, non-regular files, files writable by group
 or other users, and provider directories writable by group or other users. It
-loads the already inspected file descriptor through `/proc/self/fd` to avoid a
-path replacement between validation and `dlopen()`. A created backend retains
-shared ownership of the library until its provider-owned device handle has been
-destroyed.
+holds an inspected descriptor and verifies that the pathname still has the same
+device/inode identity immediately after `dlopen()`. Loading by pathname keeps
+ELF `$ORIGIN` anchored at the package so private runtimes resolve correctly. A
+created backend retains shared ownership of the library until its
+provider-owned device handle has been destroyed.
 
 Package provider runtime dependencies with a relative runpath such as
 `$ORIGIN/amd` or an AppImage-local equivalent. The user must not need to alter
@@ -112,12 +113,19 @@ The HIP provider uses this boundary rather than copying the CUDA kernel:
    fallback, and include provider build, kernel revision and `gfx` architecture
    in its configuration fingerprint.
 
-The provider is built in the pinned ROCm 7.2.1 Ubuntu 24.04 development image
-recorded by immutable digest in `.github/workflows/hip-provider.yml`. The core
-worker continues to build without ROCm. CI compiles the real shared object,
-tests its ABI and normal zero-device discovery, and checks its exported symbol,
-runtime dependencies and origin-relative runpath. Absence of an AMD device is
-compile-only evidence, not successful on-target qualification.
+Provider CI uses the pinned ROCm 7.2.1 Ubuntu 24.04 development image recorded
+by immutable digest in `.github/workflows/hip-provider.yml`. AppImage packaging
+uses ROCm 7.2.1's pinned Ubuntu 22.04 image so its glibc baseline matches the
+core worker. The core continues to build without ROCm. CI compiles the real
+shared object, tests its ABI and normal zero-device discovery, and checks its
+exported symbol, runtime dependencies and origin-relative runpath. Absence of
+an AMD device is compile-only evidence, not successful on-target qualification.
+
+Beta packages use ROCm's family-generic `gfx9`, `gfx10.1`, `gfx10.3`, `gfx11`
+and `gfx12` code objects. This covers sibling products such as `gfx1102`
+without requiring the tester's exact device to have been named at build time.
+An unsupported architecture is reported as a provider failure and does not
+disable CPU, FPGA, NVIDIA or Intel executors.
 
 The initial implementation computes the shared round-23 output once per fibre
 with the portable host reference before launching the remaining bitsliced
@@ -156,8 +164,8 @@ provider are implemented.
 client. It consumes the shared canonical scheduler and bitsliced core, exposes
 only the provider ABI query symbol, discovers Intel Level Zero root devices by
 UUID and validates every device-reported match with the portable reference.
-Its origin-relative `$ORIGIN/intel` runpath is reserved for an eventual
-reviewed runtime package.
+Its origin-relative `$ORIGIN/intel` runpath resolves the reviewed runtime
+closure carried by the beta MultiGPU AppImage.
 
 The focused, pinned IntelLLVM 2026.2.1 builder compiles the real device kernel
 and runs the fingerprint, hostile result-record, dynamic ABI-loader and
@@ -166,4 +174,5 @@ components so the compile gate fits reliably on hosted runners. That evidence
 is compilation and host integration testing only. The Intel Arc Pro hardware
 gate in
 [`intel-sycl-provider.md`](intel-sycl-provider.md) must pass before the provider
-is described as supported or included in a multimode release.
+is described as supported. Beta multimode releases include it to collect that
+field evidence while retaining the hardware-qualification warning.

@@ -1,0 +1,117 @@
+# syntax=docker/dockerfile:1.7
+# Assemble already verified core, HIP and SYCL outputs into one AppImage. The
+# named contexts are produced independently so SDK toolchains never enter the
+# final filesystem.
+FROM ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 AS assemble
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl file patchelf python3 && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG KEYSEARCHER_VERSION
+ARG KEYSEARCHER_SOURCE_REVISION
+ARG APPIMAGETOOL_VERSION=1.9.1
+ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+ARG APPIMAGE_RUNTIME_VERSION=20251108
+ARG APPIMAGE_RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+
+WORKDIR /source
+COPY . .
+COPY --from=core / /input/core/
+COPY --from=hip / /input/hip/
+COPY --from=sycl / /input/sycl/
+
+RUN test -n "${KEYSEARCHER_VERSION}" && \
+    test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
+    test "$(cat /input/core/SOURCE_REVISION)" = \
+        "${KEYSEARCHER_SOURCE_REVISION}" && \
+    test "$(cat /input/hip/SOURCE_REVISION)" = \
+        "${KEYSEARCHER_SOURCE_REVISION}" && \
+    test "$(cat /input/sycl/SOURCE_REVISION)" = \
+        "${KEYSEARCHER_SOURCE_REVISION}" && \
+    cd /input/core && sha256sum --check SHA256SUMS && \
+    cd /input/core/fpga/bitstreams && sha256sum --check SHA256SUMS && \
+    cd /input/hip && sha256sum --check ARTIFACT_MANIFEST.sha256 && \
+    cd /input/hip/amd && sha256sum --check RUNTIME_MANIFEST.sha256 && \
+    cd /input/sycl && sha256sum --check ARTIFACT_MANIFEST.sha256 && \
+    cd /input/sycl/intel && sha256sum --check RUNTIME_MANIFEST.sha256
+
+RUN install -d \
+        /AppDir/usr/bin/keysearcher-providers/amd \
+        /AppDir/usr/bin/keysearcher-providers/intel \
+        /AppDir/usr/share/applications \
+        /AppDir/usr/share/icons/hicolor/scalable/apps \
+        /AppDir/usr/share/keysearcher/fpga/bitstreams \
+        /AppDir/usr/share/keysearcher/licenses/core \
+        /AppDir/usr/share/keysearcher/licenses/amd \
+        /AppDir/usr/share/keysearcher/licenses/intel && \
+    install -m 0755 /input/core/keysearcher-linux-x86_64 \
+        /AppDir/usr/bin/keysearcher && \
+    install -m 0644 /input/hip/libkeysearcher_gpu_hip.so \
+        /AppDir/usr/bin/keysearcher-providers/ && \
+    install -m 0644 /input/sycl/libkeysearcher_gpu_sycl.so \
+        /AppDir/usr/bin/keysearcher-providers/ && \
+    cp -a /input/hip/amd/. /AppDir/usr/bin/keysearcher-providers/amd/ && \
+    cp -a /input/sycl/intel/. /AppDir/usr/bin/keysearcher-providers/intel/ && \
+    cp -a /input/core/fpga/bitstreams/. \
+        /AppDir/usr/share/keysearcher/fpga/bitstreams/ && \
+    cp -a /input/core/licenses/. /AppDir/usr/share/keysearcher/licenses/core/ && \
+    cp -a /input/hip/licenses/. /AppDir/usr/share/keysearcher/licenses/amd/ && \
+    cp -a /input/sycl/licenses/. /AppDir/usr/share/keysearcher/licenses/intel/ && \
+    install -m 0755 packaging/multigpu/AppRun /AppDir/AppRun && \
+    install -m 0644 packaging/multigpu/keysearcher.desktop \
+        /AppDir/keysearcher.desktop && \
+    install -m 0644 packaging/multigpu/keysearcher.desktop \
+        /AppDir/usr/share/applications/keysearcher.desktop && \
+    install -m 0644 packaging/multigpu/keysearcher.svg \
+        /AppDir/keysearcher.svg && \
+    install -m 0644 packaging/multigpu/keysearcher.svg \
+        /AppDir/usr/share/icons/hicolor/scalable/apps/keysearcher.svg && \
+    install -m 0644 packaging/multigpu/THIRD_PARTY.md \
+        /AppDir/usr/share/keysearcher/THIRD_PARTY.md && \
+    install -m 0644 LICENSE \
+        /AppDir/usr/share/keysearcher/licenses/keysearcher-GPL-3.0-or-later.txt
+
+RUN curl --fail --location --show-error --silent \
+        "https://raw.githubusercontent.com/AppImage/type2-runtime/${APPIMAGE_RUNTIME_VERSION}/LICENSE" \
+        -o /AppDir/usr/share/keysearcher/licenses/AppImage-runtime-MIT.txt && \
+    echo 'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1  /AppDir/usr/share/keysearcher/licenses/AppImage-runtime-MIT.txt' \
+        | sha256sum --check --strict && \
+    python3 packaging/multigpu/check-appdir.py /AppDir && \
+    python3 packaging/multigpu/generate-sbom.py \
+        /AppDir /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
+        --version "${KEYSEARCHER_VERSION}" \
+        --source-revision "${KEYSEARCHER_SOURCE_REVISION}"
+
+ENV SOURCE_DATE_EPOCH=1797120000
+RUN find /AppDir -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
+    curl --fail --location --show-error --silent \
+        "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" \
+        -o /tmp/appimagetool && \
+    echo "${APPIMAGETOOL_SHA256}  /tmp/appimagetool" \
+        | sha256sum --check --strict && \
+    curl --fail --location --show-error --silent \
+        "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64" \
+        -o /tmp/runtime-x86_64 && \
+    echo "${APPIMAGE_RUNTIME_SHA256}  /tmp/runtime-x86_64" \
+        | sha256sum --check --strict && \
+    chmod 0755 /tmp/appimagetool /tmp/runtime-x86_64 && \
+    install -d /release && \
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 VERSION="${KEYSEARCHER_VERSION}" \
+        /tmp/appimagetool --runtime-file /tmp/runtime-x86_64 \
+        /AppDir /release/keysearcher-multigpu-x86_64.AppImage && \
+    chmod 0755 /release/keysearcher-multigpu-x86_64.AppImage && \
+    env -u LD_LIBRARY_PATH -u LD_PRELOAD \
+        /release/keysearcher-multigpu-x86_64.AppImage \
+        --appimage-extract-and-run --list-devices && \
+    cp /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
+        /release/ && \
+    cp packaging/multigpu/THIRD_PARTY.md /release/ && \
+    cd /release && \
+    sha256sum keysearcher-multigpu-x86_64.AppImage \
+        keysearcher-multigpu.spdx.json THIRD_PARTY.md > SHA256SUMS && \
+    sha256sum --check SHA256SUMS
+
+FROM scratch AS artifact
+COPY --from=assemble /release/ /

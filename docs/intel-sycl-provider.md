@@ -287,9 +287,9 @@ unreliable.
 
 The compile-tested provider currently needs `libsycl.so.9`,
 `libze_loader.so.1`, Intel compiler support libraries and the usual GNU/Linux
-C++ runtime. Those libraries are not redistributed by this change. Their
-reviewed closure must eventually live below the provider's `$ORIGIN/intel`
-runpath.
+C++ runtime. The beta MultiGPU AppImage collects that closure in the pinned
+oneAPI builder, relocates it below the provider's `$ORIGIN/intel` RUNPATH, and
+retains Intel and third-party licensing files with exact checksums.
 
 Compile CI runs inside that focused builder. Base-image digest, Intel signing
 key and compiler-package changes are reviewed like compiler upgrades. CI
@@ -312,17 +312,17 @@ The AppImage places the provider and its reviewed redistributable runtime
 closure under an application-owned directory, for example:
 
 ```text
-usr/bin/keysearcher_worker
-usr/lib/keysearcher/providers/libkeysearcher_gpu_sycl.so
-usr/lib/keysearcher/providers/intel/<runtime libraries>
+usr/bin/keysearcher
+usr/bin/keysearcher-providers/libkeysearcher_gpu_sycl.so
+usr/bin/keysearcher-providers/intel/<runtime libraries>
 ```
 
 The provider uses an origin-relative RPATH to find its private runtime. The
 worker's provider directory is resolved relative to its own executable. Users
-must not set loader environment variables. Before publishing an AppImage, the
-release engineer must record the runtime dependency closure, licences,
-checksums, and Intel redistribution terms. Redistribution has not been approved
-by this design and is a release gate, not an assumption.
+must not set loader environment variables. The package records the runtime
+dependency closure, licences and checksums in its manifests and SPDX software
+bill of materials. Inclusion in the beta is not hardware-qualification
+evidence.
 
 If the provider library, packaged runtime, host Level Zero driver, or Intel GPU
 is absent, automatic discovery logs one concise warning and continues. A server
@@ -392,9 +392,10 @@ make that future port superficially similar.
 5. Add provider enumeration, UUID identity, fingerprinting, benchmark, and ABI
    error translation.
 6. Add the pinned oneAPI compile workflow and AppImage staging checks.
-7. Qualify on Intel Arc Pro hardware and attach the evidence to the provider PR.
-8. Review runtime redistribution terms, then enable the provider in the
-   multimode AppImage release.
+7. Include the provider and reviewed runtime closure in beta MultiGPU
+   AppImages for remote hardware testing.
+8. Qualify on Intel Arc Pro hardware and attach the evidence before describing
+   the provider as supported.
 
 Steps 3 through 6 may be developed before hardware is available, but the
 provider must not be advertised or merged as supported until step 7 passes.

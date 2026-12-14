@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Keysearcher Worker
+Comment=CMD05 distributed key-search worker
+Exec=keysearcher
+Icon=keysearcher
+Terminal=true
+Categories=Utility;
