@@ -134,6 +134,44 @@ bool test_sse2_matches_avx2_outputs()
     return true;
 }
 
+bool test_explicit_qualification_implementations(
+    const keysearcher::cmd05::Output& target)
+{
+    const std::unique_ptr<keysearcher::SearchBackend> sse2 =
+        keysearcher::make_cpu_backend_for_qualification(
+            1U, keysearcher::CpuImplementation::sse2);
+    if (sse2->backend_version() != "cpu-sse2-bitslice-v1" ||
+        sse2->configuration_fingerprint() !=
+            "cpu-sse2-bitslice-v1.threads-1" ||
+        sse2->search(0U, 1U, target, ignore_candidate).candidates_found != 1U) {
+        std::cerr << "explicit SSE2 qualification backend is incorrect\n";
+        return false;
+    }
+
+    if (!keysearcher::platform::cpu_supports_avx2()) {
+        try {
+            static_cast<void>(keysearcher::make_cpu_backend_for_qualification(
+                1U, keysearcher::CpuImplementation::avx2));
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        std::cerr << "explicit AVX2 qualification accepted unsupported hardware\n";
+        return false;
+    }
+
+    const std::unique_ptr<keysearcher::SearchBackend> avx2 =
+        keysearcher::make_cpu_backend_for_qualification(
+            4U, keysearcher::CpuImplementation::avx2);
+    if (avx2->backend_version() != "cpu-avx2-bitslice-v1" ||
+        avx2->configuration_fingerprint() !=
+            "cpu-avx2-bitslice-v1.threads-4" ||
+        avx2->search(0U, 1U, target, ignore_candidate).candidates_found != 1U) {
+        std::cerr << "explicit AVX2 qualification backend is incorrect\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -199,7 +237,8 @@ int main()
                              test_bitslice_known_candidate(
                                  cmd05_bitslice_verify_after_first_round,
                                  CMD05_BITSLICE_CANDIDATES, "AVX2");
-    if (!avx2_passed || !test_bitslice_known_candidate(
+    if (!avx2_passed || !test_explicit_qualification_implementations(zero_target) ||
+        !test_bitslice_known_candidate(
             cmd05_sse2_bitslice_verify_after_first_round,
             CMD05_SSE2_BITSLICE_CANDIDATES, "SSE2") ||
         !test_sse2_matches_avx2_outputs() || !test_parallel_fibre_recovery()) {

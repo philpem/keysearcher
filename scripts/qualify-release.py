@@ -50,7 +50,14 @@ class Arguments:
     iteration_timeout_seconds: int
     gpu_id: str | None
     fpga: str | None
-    cpu_threads: int
+    cpu_multi_threads: int
+
+
+@dataclasses.dataclass(frozen=True)
+class ClientInvocation:
+    command: list[str]
+    cpu_implementation: str | None = None
+    cpu_threads: int | None = None
 
 
 def parse_arguments(argv: Sequence[str]) -> Arguments:
@@ -59,11 +66,11 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
     )
     parser.add_argument("archive", type=pathlib.Path)
     parser.add_argument(
-        "--backend-kind", required=True,
-        choices=("cpu", "cuda", "hip", "sycl", "fpga")
+        "--backend-kind", required=True, choices=("cpu", "cuda", "hip", "sycl", "fpga")
     )
     parser.add_argument(
-        "--runtime-label", required=True,
+        "--runtime-label",
+        required=True,
         help="operator-supplied non-identifying runtime version, for example 580.196.07",
     )
     parser.add_argument("--report", required=True, type=pathlib.Path)
@@ -77,26 +84,24 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
         "--fpga",
         help="NAME=uart:/path selection used only locally; never written to the report",
     )
-    parser.add_argument("--cpu-threads", type=int, default=1)
+    parser.add_argument("--cpu-multi-threads", type=int, default=4)
     parsed = parser.parse_args(argv)
     if parsed.soak_seconds < 0:
         parser.error("--soak-seconds must be non-negative")
     if parsed.iteration_timeout_seconds <= 0:
         parser.error("--iteration-timeout-seconds must be positive")
-    if not 1 <= parsed.cpu_threads <= 256:
-        parser.error("--cpu-threads must be between 1 and 256")
+    if not 2 <= parsed.cpu_multi_threads <= 256:
+        parser.error("--cpu-multi-threads must be between 2 and 256")
     if not RUNTIME_VERSION_PATTERN.fullmatch(parsed.runtime_label):
         parser.error(
             "--runtime-label must be a version token without spaces or host identity"
         )
-    if parsed.backend_kind in {"hip", "sycl"} and parsed.gpu_id is None:
-        parser.error(f"--gpu-id is required to select the {parsed.backend_kind} provider")
     if parsed.backend_kind == "fpga" and parsed.fpga is None:
         parser.error("--fpga is required for FPGA qualification")
     if parsed.backend_kind != "fpga" and parsed.fpga is not None:
         parser.error("--fpga is valid only with --backend-kind fpga")
-    if parsed.backend_kind not in {"hip", "sycl"} and parsed.gpu_id is not None:
-        parser.error("--gpu-id is currently required only for HIP or SYCL selection")
+    if parsed.backend_kind not in GPU_BACKENDS and parsed.gpu_id is not None:
+        parser.error("--gpu-id is valid only for CUDA, HIP or SYCL qualification")
     if parsed.archive.resolve() == parsed.report.resolve():
         parser.error("--report must not overwrite the release archive")
     return Arguments(
@@ -108,7 +113,7 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
         iteration_timeout_seconds=parsed.iteration_timeout_seconds,
         gpu_id=parsed.gpu_id,
         fpga=parsed.fpga,
-        cpu_threads=parsed.cpu_threads,
+        cpu_multi_threads=parsed.cpu_multi_threads,
     )
 
 
@@ -123,23 +128,38 @@ def sha256_file(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def extract_release_archive(archive: pathlib.Path, destination: pathlib.Path) -> pathlib.Path:
+def extract_release_archive(
+    archive: pathlib.Path, destination: pathlib.Path
+) -> pathlib.Path:
     """Extract regular files/directories below one archive root without links."""
     with tarfile.open(archive, "r:gz") as package:
         members = package.getmembers()
         if not members:
             raise QualificationError("release archive is empty")
+        root_names: set[str] = set()
+        root_directory_present = False
         for member in members:
             member_path = pathlib.PurePosixPath(member.name)
-            if member_path.is_absolute() or ".." in member_path.parts:
+            if (
+                member_path.is_absolute()
+                or ".." in member_path.parts
+                or not member_path.parts
+            ):
                 raise QualificationError("release archive contains an unsafe path")
             if not (member.isdir() or member.isfile()):
-                raise QualificationError("release archive contains a link or special file")
+                raise QualificationError(
+                    "release archive contains a link or special file"
+                )
+            root_names.add(member_path.parts[0])
+            if len(member_path.parts) == 1 and member.isdir():
+                root_directory_present = True
+        if len(root_names) != 1 or not root_directory_present:
+            raise QualificationError(
+                "release archive members must share exactly one root directory"
+            )
         package.extractall(destination, members=members, filter="data")
-    roots = [path for path in destination.iterdir() if path.is_dir()]
-    if len(roots) != 1:
-        raise QualificationError("release archive must contain exactly one root directory")
-    return roots[0]
+    root_name = next(iter(root_names))
+    return destination / root_name
 
 
 def read_source_revision(release_root: pathlib.Path) -> str:
@@ -147,7 +167,9 @@ def read_source_revision(release_root: pathlib.Path) -> str:
     try:
         revision = path.read_text(encoding="ascii").strip()
     except OSError as error:
-        raise QualificationError(f"cannot read packaged SOURCE_REVISION: {error}") from error
+        raise QualificationError(
+            f"cannot read packaged SOURCE_REVISION: {error}"
+        ) from error
     if not SOURCE_REVISION_PATTERN.fullmatch(revision):
         raise QualificationError("packaged SOURCE_REVISION is not a Git object ID")
     return revision
@@ -158,31 +180,112 @@ def read_release_profile(release_root: pathlib.Path) -> str:
     try:
         profile = path.read_text(encoding="ascii").strip()
     except OSError as error:
-        raise QualificationError(f"cannot read packaged RELEASE_PROFILE: {error}") from error
+        raise QualificationError(
+            f"cannot read packaged RELEASE_PROFILE: {error}"
+        ) from error
     if not RELEASE_PROFILE_PATTERN.fullmatch(profile):
         raise QualificationError("packaged RELEASE_PROFILE is invalid")
     return profile
 
 
-def client_arguments(arguments: Arguments, executable: pathlib.Path) -> list[str]:
-    command = [
+def base_client_command(arguments: Arguments, executable: pathlib.Path) -> list[str]:
+    return [
         str(executable),
         "--qualification-test-json",
         "--qualification-backend",
         arguments.backend_kind,
     ]
+
+
+def client_invocations(
+    arguments: Arguments, executable: pathlib.Path
+) -> list[ClientInvocation]:
+    command = base_client_command(arguments, executable)
     if arguments.backend_kind == "cpu":
-        command.extend(("--cpu-threads", str(arguments.cpu_threads)))
-    elif arguments.backend_kind in {"hip", "sycl"}:
+        invocations = []
+        for implementation in ("sse2", "avx2"):
+            for threads in (1, arguments.cpu_multi_threads):
+                configured = command + [
+                    "--qualification-cpu-implementation",
+                    implementation,
+                    "--cpu-threads",
+                    str(threads),
+                ]
+                invocations.append(
+                    ClientInvocation(configured, implementation, threads)
+                )
+        return invocations
+    if arguments.backend_kind in GPU_BACKENDS and arguments.gpu_id is not None:
         command.extend(("--gpu", arguments.gpu_id or ""))
     elif arguments.backend_kind == "fpga":
         command.extend(("--fpga", arguments.fpga or ""))
-    return command
+    return [ClientInvocation(command)]
 
 
-def validate_self_test_document(document: Any, requested_backend: str) -> dict[str, Any]:
-    if (not isinstance(document, dict) or
-            document.get("schema_version") != SELF_TEST_SCHEMA_VERSION):
+def integer_field(container: Any, field: str, description: str) -> int:
+    if not isinstance(container, dict):
+        raise QualificationError(f"client self-test omitted {description}")
+    value = container.get(field)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise QualificationError(f"client self-test returned invalid {description}")
+    return value
+
+
+def validate_vector(
+    vector: Any,
+    description: str,
+    expected_tested: int,
+    expected_found: int | None = None,
+    minimum_found: int | None = None,
+) -> None:
+    tested = integer_field(vector, "candidates_tested", f"{description} tested count")
+    found = integer_field(vector, "candidates_found", f"{description} found count")
+    if tested != expected_tested:
+        raise QualificationError(
+            f"{description} tested {tested} candidates; expected {expected_tested}"
+        )
+    if expected_found is not None and found != expected_found:
+        raise QualificationError(
+            f"{description} found {found} candidates; expected {expected_found}"
+        )
+    if minimum_found is not None and found < minimum_found:
+        raise QualificationError(
+            f"{description} found {found} candidates; expected at least {minimum_found}"
+        )
+
+
+def validate_conformance_evidence(conformance: Any) -> None:
+    if not isinstance(conformance, dict):
+        raise QualificationError("conformance test omitted evidence")
+    smoke = conformance.get("smoke")
+    maximum_fibre = conformance.get("maximum_fibre")
+    if not isinstance(smoke, dict) or not isinstance(maximum_fibre, dict):
+        raise QualificationError(
+            "conformance test omitted smoke or maximum-fibre evidence"
+        )
+    validate_vector(smoke.get("positive"), "smoke positive", 1, expected_found=1)
+    validate_vector(smoke.get("negative"), "smoke negative", 1, expected_found=0)
+    validate_vector(
+        maximum_fibre.get("positive"),
+        "maximum-fibre positive",
+        MAXIMUM_FIBRE_CANDIDATES,
+        minimum_found=1,
+    )
+    validate_vector(
+        maximum_fibre.get("negative"),
+        "maximum-fibre negative",
+        1,
+        expected_found=0,
+    )
+
+
+def validate_self_test_document(
+    document: Any, requested_backend: str
+) -> dict[str, Any]:
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != SELF_TEST_SCHEMA_VERSION
+    ):
         raise QualificationError("client returned an unsupported self-test schema")
     worker_version = document.get("worker_version")
     executors = document.get("executors")
@@ -190,8 +293,13 @@ def validate_self_test_document(document: Any, requested_backend: str) -> dict[s
         raise QualificationError("client self-test omitted worker_version")
     if not isinstance(executors, list):
         raise QualificationError("client self-test omitted executor records")
+    if len(executors) != 1:
+        raise QualificationError(
+            f"client returned {len(executors)} executor records; expected one selected backend"
+        )
     matching = [
-        record for record in executors
+        record
+        for record in executors
         if isinstance(record, dict) and record.get("backend_kind") == requested_backend
     ]
     if len(matching) != 1:
@@ -199,21 +307,17 @@ def validate_self_test_document(document: Any, requested_backend: str) -> dict[s
             f"client returned {len(matching)} {requested_backend} executor records; expected one"
         )
     record = matching[0]
-    if record.get("status") != "pass" or record.get("conformance") is None:
+    if (
+        record.get("status") != "pass"
+        or record.get("error") is not None
+        or record.get("conformance") is None
+    ):
         raise QualificationError(f"{requested_backend} conformance test did not pass")
     for field in ("backend_version", "configuration_fingerprint"):
         if not isinstance(record.get(field), str) or not record[field]:
             raise QualificationError(f"client self-test omitted {field}")
     conformance = record["conformance"]
-    try:
-        tested = conformance["maximum_fibre"]["positive"]["candidates_tested"]
-    except (KeyError, TypeError):
-        raise QualificationError("conformance test omitted maximum-fibre evidence") from None
-    if tested != MAXIMUM_FIBRE_CANDIDATES:
-        raise QualificationError(
-            "conformance test did not exercise the canonical maximum-size fibre: "
-            f"tested {tested}, expected {MAXIMUM_FIBRE_CANDIDATES}"
-        )
+    validate_conformance_evidence(conformance)
     return {
         "worker_version": worker_version,
         "backend_version": record["backend_version"],
@@ -229,8 +333,12 @@ def run_self_test(
     environment.pop("LD_LIBRARY_PATH", None)
     environment.pop("LD_PRELOAD", None)
     completed = subprocess.run(
-        command, check=False, capture_output=True, text=True,
-        timeout=timeout_seconds, env=environment,
+        command,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+        env=environment,
     )
     if completed.returncode != 0:
         if completed.stderr:
@@ -241,7 +349,9 @@ def run_self_test(
     try:
         document = json.loads(completed.stdout)
     except json.JSONDecodeError as error:
-        raise QualificationError(f"client returned invalid self-test JSON: {error}") from error
+        raise QualificationError(
+            f"client returned invalid self-test JSON: {error}"
+        ) from error
     return validate_self_test_document(document, requested_backend)
 
 
@@ -258,7 +368,9 @@ def make_base_report(arguments: Arguments, digest: str | None) -> dict[str, Any]
     generated_at = datetime.datetime.now(datetime.timezone.utc)
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
-        "generated_at": generated_at.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "generated_at": generated_at.replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
         "status": "fail",
         "qualification_state": "compile-tested",
         "artifact": {
@@ -271,6 +383,7 @@ def make_base_report(arguments: Arguments, digest: str | None) -> dict[str, Any]
             "kind": arguments.backend_kind,
             "provider_version": None,
             "configuration_class": None,
+            "tested_configurations": [],
             # Diagnostic annotation supplied by the operator. Promotion policy
             # must not treat this unverified label as test evidence.
             "runtime_label": arguments.runtime_label,
@@ -280,11 +393,81 @@ def make_base_report(arguments: Arguments, digest: str | None) -> dict[str, Any]
     }
 
 
+def configuration_name(invocation: ClientInvocation) -> str:
+    if invocation.cpu_implementation is None:
+        return "selected"
+    return f"{invocation.cpu_implementation}-threads-{invocation.cpu_threads}"
+
+
+def configuration_metadata(
+    invocation: ClientInvocation, evidence: dict[str, Any]
+) -> dict[str, Any]:
+    metadata = {
+        "name": configuration_name(invocation),
+        "provider_version": evidence["backend_version"],
+        "configuration_class": evidence["configuration_fingerprint"],
+    }
+    if invocation.cpu_implementation is not None:
+        expected_version = f"cpu-{invocation.cpu_implementation}-bitslice-v1"
+        expected_class = f"{expected_version}.threads-{invocation.cpu_threads}"
+        if evidence["backend_version"] != expected_version:
+            raise QualificationError(
+                f"CPU {invocation.cpu_implementation} selection returned "
+                f"provider version {evidence['backend_version']}"
+            )
+        if evidence["configuration_fingerprint"] != expected_class:
+            raise QualificationError(
+                f"CPU configuration returned {evidence['configuration_fingerprint']}; "
+                f"expected {expected_class}"
+            )
+        metadata["cpu_implementation"] = invocation.cpu_implementation
+        metadata["cpu_threads"] = invocation.cpu_threads
+    return metadata
+
+
+def run_invocations(
+    invocations: Sequence[ClientInvocation],
+    timeout_seconds: int,
+    requested_backend: str,
+) -> list[tuple[ClientInvocation, dict[str, Any]]]:
+    results = []
+    for invocation in invocations:
+        evidence = run_self_test(invocation.command, timeout_seconds, requested_backend)
+        results.append((invocation, evidence))
+    return results
+
+
+def ensure_same_evidence_identity(
+    baseline: Sequence[tuple[ClientInvocation, dict[str, Any]]],
+    repeated: Sequence[tuple[ClientInvocation, dict[str, Any]]],
+) -> None:
+    if len(baseline) != len(repeated):
+        raise QualificationError("configuration count changed during the bounded soak")
+    for (baseline_invocation, baseline_evidence), (
+        repeated_invocation,
+        repeated_evidence,
+    ) in zip(baseline, repeated):
+        if baseline_invocation != repeated_invocation:
+            raise QualificationError(
+                "configuration order changed during the bounded soak"
+            )
+        if (
+            repeated_evidence["worker_version"] != baseline_evidence["worker_version"]
+            or repeated_evidence["backend_version"]
+            != baseline_evidence["backend_version"]
+            or repeated_evidence["configuration_fingerprint"]
+            != baseline_evidence["configuration_fingerprint"]
+        ):
+            raise QualificationError("backend identity changed during the bounded soak")
+
+
 def qualify(arguments: Arguments) -> int:
     report = make_base_report(arguments, None)
     iterations = 0
     try:
-        with tempfile.TemporaryDirectory(prefix="keysearcher-qualification-") as temporary:
+        with tempfile.TemporaryDirectory(
+            prefix="keysearcher-qualification-"
+        ) as temporary:
             temporary_path = pathlib.Path(temporary)
             # Copy once into a private directory, then hash and execute from that
             # immutable working copy. This prevents a concurrent replacement of
@@ -302,37 +485,66 @@ def qualify(arguments: Arguments) -> int:
             executable = release_root / "keysearcher-linux-x86_64"
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise QualificationError("packaged worker is absent or not executable")
-            command = client_arguments(arguments, executable)
+            invocations = client_invocations(arguments, executable)
             started = time.monotonic()
-            first_evidence = run_self_test(
-                command, arguments.iteration_timeout_seconds, arguments.backend_kind
+            first_results = run_invocations(
+                invocations,
+                arguments.iteration_timeout_seconds,
+                arguments.backend_kind,
             )
             iterations = 1
-            report["artifact"]["worker_version"] = first_evidence["worker_version"]
-            report["backend"]["provider_version"] = first_evidence["backend_version"]
-            report["backend"]["configuration_class"] = first_evidence[
-                "configuration_fingerprint"
-            ]
-            report["tests"].append({
-                "name": "backend-conformance", "status": "pass",
-                "evidence": first_evidence["conformance"],
-            })
-            while time.monotonic() - started < arguments.soak_seconds:
-                evidence = run_self_test(
-                    command, arguments.iteration_timeout_seconds, arguments.backend_kind
+            first_evidence = first_results[0][1]
+            if any(
+                evidence["worker_version"] != first_evidence["worker_version"]
+                for _, evidence in first_results
+            ):
+                raise QualificationError(
+                    "worker version changed between tested configurations"
                 )
-                if (evidence["worker_version"] != first_evidence["worker_version"] or
-                        evidence["backend_version"] != first_evidence["backend_version"] or
-                        evidence["configuration_fingerprint"] !=
-                        first_evidence["configuration_fingerprint"]):
-                    raise QualificationError("backend identity changed during the bounded soak")
+            report["artifact"]["worker_version"] = first_evidence["worker_version"]
+            tested_configurations = [
+                configuration_metadata(invocation, evidence)
+                for invocation, evidence in first_results
+            ]
+            report["backend"]["tested_configurations"] = tested_configurations
+            if arguments.backend_kind != "cpu":
+                report["backend"]["provider_version"] = first_evidence[
+                    "backend_version"
+                ]
+                report["backend"]["configuration_class"] = first_evidence[
+                    "configuration_fingerprint"
+                ]
+            report["tests"].append(
+                {
+                    "name": "backend-conformance",
+                    "status": "pass",
+                    "configurations": [
+                        {
+                            "name": configuration_name(invocation),
+                            "evidence": evidence["conformance"],
+                        }
+                        for invocation, evidence in first_results
+                    ],
+                }
+            )
+            while time.monotonic() - started < arguments.soak_seconds:
+                repeated_results = run_invocations(
+                    invocations,
+                    arguments.iteration_timeout_seconds,
+                    arguments.backend_kind,
+                )
+                ensure_same_evidence_identity(first_results, repeated_results)
                 iterations += 1
             elapsed = time.monotonic() - started
-            report["tests"].append({
-                "name": "bounded-soak", "status": "pass",
-                "requested_seconds": arguments.soak_seconds,
-                "elapsed_seconds": round(elapsed, 3), "iterations": iterations,
-            })
+            report["tests"].append(
+                {
+                    "name": "bounded-soak",
+                    "status": "pass",
+                    "requested_seconds": arguments.soak_seconds,
+                    "elapsed_seconds": round(elapsed, 3),
+                    "iterations": iterations,
+                }
+            )
             report["status"] = "pass"
             report["qualification_state"] = "hardware-conformance-tested"
     except (

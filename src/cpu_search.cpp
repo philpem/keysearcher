@@ -32,38 +32,73 @@ struct FibreSearchResult {
     std::vector<cmd05::Key> candidates;
 };
 
-#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
-using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
-                               unsigned, std::uint8_t, const std::uint8_t*);
-
-struct BitsliceImplementation {
+struct CpuSearchImplementation {
     std::string_view version;
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+    using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
+                                   unsigned, std::uint8_t,
+                                   const std::uint8_t*);
     unsigned batch_size;
     BitsliceVerify verify;
+#endif
 };
 
-const BitsliceImplementation& bitslice_implementation()
+const CpuSearchImplementation& automatic_cpu_implementation()
 {
-    static const BitsliceImplementation implementation = [] {
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+    static const CpuSearchImplementation implementation = [] {
         if (platform::cpu_supports_avx2()) {
-            return BitsliceImplementation{
+            return CpuSearchImplementation{
                 "cpu-avx2-bitslice-v1", CMD05_BITSLICE_CANDIDATES,
                 cmd05_bitslice_verify_after_first_round};
         }
-        return BitsliceImplementation{
+        return CpuSearchImplementation{
             "cpu-sse2-bitslice-v1", CMD05_SSE2_BITSLICE_CANDIDATES,
             cmd05_sse2_bitslice_verify_after_first_round};
     }();
+#else
+    static const CpuSearchImplementation implementation{"cpu-reference-v1"};
+#endif
     return implementation;
 }
 
+const CpuSearchImplementation& selected_cpu_implementation(
+    CpuImplementation selection)
+{
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
+    static const CpuSearchImplementation sse2{
+        "cpu-sse2-bitslice-v1", CMD05_SSE2_BITSLICE_CANDIDATES,
+        cmd05_sse2_bitslice_verify_after_first_round};
+    static const CpuSearchImplementation avx2{
+        "cpu-avx2-bitslice-v1", CMD05_BITSLICE_CANDIDATES,
+        cmd05_bitslice_verify_after_first_round};
+    if (selection == CpuImplementation::sse2) {
+        return sse2;
+    }
+    if (selection == CpuImplementation::avx2 &&
+        !platform::cpu_supports_avx2()) {
+        throw std::runtime_error(
+            "AVX2 CPU qualification requested on an unsupported processor");
+    }
+    if (selection == CpuImplementation::avx2) {
+        return avx2;
+    }
+    throw std::invalid_argument("CPU qualification implementation is invalid");
+#else
+    static_cast<void>(selection);
+    throw std::runtime_error(
+        "explicit SSE2/AVX2 CPU qualification requires an x86-64 build");
+#endif
+}
+
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
 void search_fibre_bitsliced(std::uint64_t group, std::uint32_t first_ordinal,
                             std::uint32_t end_ordinal,
                             const cmd05::Output& target,
+                            const CpuSearchImplementation& implementation,
                             FibreSearchResult& result)
 {
     std::uint8_t keys[CMD05_BITSLICE_CANDIDATES][CMD05_KEY_BYTES]{};
-    const BitsliceImplementation& implementation = bitslice_implementation();
     const cmd05::Key representative = cmd05::key_for_ordinal(group, 0U);
     const std::uint8_t common_first_round =
         cmd05::first_round_output(representative);
@@ -106,13 +141,16 @@ void search_fibre_bitsliced(std::uint64_t group, std::uint32_t first_ordinal,
 FibreSearchResult search_fibre_ordinals(std::uint64_t group,
                                         std::uint32_t first_ordinal,
                                         std::uint32_t end_ordinal,
-                                        const cmd05::Output& target)
+                                        const cmd05::Output& target,
+                                        const CpuSearchImplementation&
+                                            implementation)
 {
     FibreSearchResult result;
 #ifdef KEYSEARCHER_HAVE_X86_BITSLICE
     search_fibre_bitsliced(
-        group, first_ordinal, end_ordinal, target, result);
+        group, first_ordinal, end_ordinal, target, implementation, result);
 #else
+    static_cast<void>(implementation);
     for (std::uint32_t ordinal = first_ordinal; ordinal < end_ordinal;
          ++ordinal) {
         const cmd05::Key key = cmd05::key_for_ordinal(group, ordinal);
@@ -127,9 +165,11 @@ FibreSearchResult search_fibre_ordinals(std::uint64_t group,
 }
 
 FibreSearchResult search_one_fibre(std::uint64_t group,
-                                   const cmd05::Output& target)
+                                   const cmd05::Output& target,
+                                   const CpuSearchImplementation& implementation)
 {
-    return search_fibre_ordinals(group, 0U, cmd05::fibre_size(group), target);
+    return search_fibre_ordinals(
+        group, 0U, cmd05::fibre_size(group), target, implementation);
 }
 
 void consume_fibre_result(FibreSearchResult fibre,
@@ -145,13 +185,12 @@ void consume_fibre_result(FibreSearchResult fibre,
     }
 }
 
-}  // namespace
-
-SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
-                        const cmd05::Output& target,
-                        const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback,
-                        unsigned thread_count)
+SearchResult search_cpu_with_implementation(
+    std::uint64_t first_group, std::uint64_t end_group,
+    const cmd05::Output& target,
+    const CandidateCallback& candidate_callback,
+    const ProgressCallback& progress_callback, unsigned thread_count,
+    const CpuSearchImplementation& implementation)
 {
     if (end_group < first_group || end_group > cmd05::kCanonicalGroupCount) {
         throw std::out_of_range("CPU search fibre interval is invalid");
@@ -172,7 +211,8 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
             remaining, static_cast<std::uint64_t>(thread_count)));
 
         if (batch_size == 1U) {
-            consume_fibre_result(search_one_fibre(batch_first, target),
+            consume_fibre_result(search_one_fibre(
+                                     batch_first, target, implementation),
                                  candidate_callback, result);
         } else {
             std::vector<std::future<FibreSearchResult>> searches;
@@ -181,7 +221,7 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
                 searches.push_back(std::async(
                     std::launch::async, search_one_fibre,
                     batch_first + static_cast<std::uint64_t>(offset),
-                    std::cref(target)));
+                    std::cref(target), std::cref(implementation)));
             }
             for (std::future<FibreSearchResult>& search : searches) {
                 consume_fibre_result(search.get(), candidate_callback, result);
@@ -196,6 +236,19 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
     return result;
 }
 
+}  // namespace
+
+SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
+                        const cmd05::Output& target,
+                        const CandidateCallback& candidate_callback,
+                        const ProgressCallback& progress_callback,
+                        unsigned thread_count)
+{
+    return search_cpu_with_implementation(
+        first_group, end_group, target, candidate_callback, progress_callback,
+        thread_count, automatic_cpu_implementation());
+}
+
 SearchResult search_fibre_cpu(std::uint64_t group,
                               const cmd05::Output& target,
                               const CandidateCallback& candidate_callback,
@@ -206,12 +259,15 @@ SearchResult search_fibre_cpu(std::uint64_t group,
     }
 
     const std::uint32_t candidate_count = cmd05::fibre_size(group);
+    const CpuSearchImplementation& implementation =
+        automatic_cpu_implementation();
     const unsigned task_count = static_cast<unsigned>(std::min<std::uint64_t>(
         thread_count, static_cast<std::uint64_t>(candidate_count)));
     SearchResult result{};
     if (task_count == 1U) {
         consume_fibre_result(
-            search_fibre_ordinals(group, 0U, candidate_count, target),
+            search_fibre_ordinals(
+                group, 0U, candidate_count, target, implementation),
             candidate_callback, result);
         return result;
     }
@@ -229,7 +285,7 @@ SearchResult search_fibre_cpu(std::uint64_t group,
             task_count);
         searches.push_back(std::async(
             std::launch::async, search_fibre_ordinals, group, first, end,
-            std::cref(target)));
+            std::cref(target), std::cref(implementation)));
     }
     for (std::future<FibreSearchResult>& search : searches) {
         consume_fibre_result(search.get(), candidate_callback, result);
@@ -237,7 +293,10 @@ SearchResult search_fibre_cpu(std::uint64_t group,
     return result;
 }
 
-std::uint64_t benchmark_cpu(unsigned thread_count)
+namespace {
+
+std::uint64_t benchmark_cpu_with_implementation(
+    unsigned thread_count, const CpuSearchImplementation& implementation)
 {
     constexpr std::uint64_t kBenchmarkGroup = 0x12F684C26ULL;
     constexpr std::uint32_t kBenchmarkCandidates = 16384U;
@@ -252,7 +311,8 @@ std::uint64_t benchmark_cpu(unsigned thread_count)
     std::uint64_t candidates_tested = 0U;
     if (thread_count == 1U) {
         candidates_tested = search_fibre_ordinals(
-            kBenchmarkGroup, 0U, kBenchmarkCandidates, impossible_target)
+            kBenchmarkGroup, 0U, kBenchmarkCandidates, impossible_target,
+            implementation)
                                 .totals.candidates_tested;
     } else {
         std::vector<std::future<FibreSearchResult>> searches;
@@ -260,7 +320,8 @@ std::uint64_t benchmark_cpu(unsigned thread_count)
         for (unsigned thread = 0U; thread < thread_count; ++thread) {
             searches.push_back(std::async(
                 std::launch::async, search_fibre_ordinals, kBenchmarkGroup,
-                0U, kBenchmarkCandidates, std::cref(impossible_target)));
+                0U, kBenchmarkCandidates, std::cref(impossible_target),
+                std::cref(implementation)));
         }
         for (std::future<FibreSearchResult>& search : searches) {
             candidates_tested += search.get().totals.candidates_tested;
@@ -278,19 +339,22 @@ std::uint64_t benchmark_cpu(unsigned thread_count)
     return rate == 0U ? 1U : rate;
 }
 
+}  // namespace
+
+std::uint64_t benchmark_cpu(unsigned thread_count)
+{
+    return benchmark_cpu_with_implementation(
+        thread_count, automatic_cpu_implementation());
+}
+
 namespace {
 
 class CpuBackend final : public SearchBackend {
 public:
-    explicit CpuBackend(unsigned thread_count)
-        : thread_count_(thread_count),
-          backend_version_(
-#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
-              bitslice_implementation().version
-#else
-              "cpu-reference-v1"
-#endif
-          ),
+    CpuBackend(unsigned thread_count,
+               const CpuSearchImplementation& implementation)
+        : thread_count_(thread_count), implementation_(implementation),
+          backend_version_(implementation.version),
           configuration_fingerprint_(
               backend_version_ + ".threads-" + std::to_string(thread_count))
     {
@@ -316,7 +380,7 @@ public:
 
     std::uint64_t benchmark() const override
     {
-        return benchmark_cpu(thread_count_);
+        return benchmark_cpu_with_implementation(thread_count_, implementation_);
     }
 
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
@@ -324,12 +388,14 @@ public:
                         const CandidateCallback& candidate_callback,
                         const ProgressCallback& progress_callback) const override
     {
-        return search_cpu(first_group, end_group, target, candidate_callback,
-                          progress_callback, thread_count_);
+        return search_cpu_with_implementation(
+            first_group, end_group, target, candidate_callback,
+            progress_callback, thread_count_, implementation_);
     }
 
 private:
     unsigned thread_count_;
+    const CpuSearchImplementation& implementation_;
     std::string backend_version_;
     std::string configuration_fingerprint_;
 };
@@ -338,7 +404,15 @@ private:
 
 std::unique_ptr<SearchBackend> make_cpu_backend(unsigned thread_count)
 {
-    return std::make_unique<CpuBackend>(thread_count);
+    return std::make_unique<CpuBackend>(
+        thread_count, automatic_cpu_implementation());
+}
+
+std::unique_ptr<SearchBackend> make_cpu_backend_for_qualification(
+    unsigned thread_count, CpuImplementation implementation)
+{
+    return std::make_unique<CpuBackend>(
+        thread_count, selected_cpu_implementation(implementation));
 }
 
 }  // namespace keysearcher

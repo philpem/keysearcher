@@ -9,6 +9,7 @@
  * bounded response buffers with strict status and response-field checks.
  */
 #include <keysearcher/backend_self_test.hpp>
+#include <keysearcher/cpu_search.hpp>
 #include <keysearcher/search_backend.hpp>
 #ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
 #include <keysearcher/fpga_backend.hpp>
@@ -843,6 +844,8 @@ struct Options {
     bool list_devices = false;
     OfflineTestMode offline_test = OfflineTestMode::none;
     std::string qualification_backend;
+    std::optional<keysearcher::CpuImplementation>
+        qualification_cpu_implementation;
     bool register_only = false;
 };
 
@@ -887,6 +890,16 @@ void configure_qualification_selection(Options& options)
         options.gpu_option_mode == GpuOptionMode::disabled) {
         throw std::invalid_argument(
             "--no-gpus cannot be used for GPU qualification");
+    }
+    if (options.executor_selection.enable_cpu &&
+        !options.qualification_cpu_implementation) {
+        throw std::invalid_argument(
+            "CPU qualification requires --qualification-cpu-implementation");
+    }
+    if (!options.executor_selection.enable_cpu &&
+        options.qualification_cpu_implementation) {
+        throw std::invalid_argument(
+            "--qualification-cpu-implementation requires CPU qualification");
     }
 }
 
@@ -935,7 +948,8 @@ Options parse_options(int argc, char** argv)
              argument == "--gpu" || argument == "--fpga" ||
              argument == "--backend" || argument == "--cpu-threads" ||
              argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
-             argument == "--qualification-backend") &&
+             argument == "--qualification-backend" ||
+             argument == "--qualification-cpu-implementation") &&
             index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
@@ -954,6 +968,17 @@ Options parse_options(int argc, char** argv)
                         "--qualification-backend accepts cpu, cuda, hip, sycl or fpga");
                 }
                 options.qualification_backend = value;
+            } else if (argument == "--qualification-cpu-implementation") {
+                if (value == "sse2") {
+                    options.qualification_cpu_implementation =
+                        keysearcher::CpuImplementation::sse2;
+                } else if (value == "avx2") {
+                    options.qualification_cpu_implementation =
+                        keysearcher::CpuImplementation::avx2;
+                } else {
+                    throw std::invalid_argument(
+                        "--qualification-cpu-implementation accepts sse2 or avx2");
+                }
             } else if (argument == "--gpus") {
                 if (value != "auto") {
                     throw std::invalid_argument("--gpus accepts only auto");
@@ -1034,6 +1059,7 @@ Options parse_options(int argc, char** argv)
             "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
             "[--self-test | --self-test-json | --qualification-test-json] "
             "[--qualification-backend KIND] "
+            "[--qualification-cpu-implementation sse2|avx2] "
             "[--register-only]");
     }
     if (options.offline_test != OfflineTestMode::none &&
@@ -1131,9 +1157,15 @@ keysearcher::GpuProviderRegistry discover_gpu_providers()
 
 std::unique_ptr<keysearcher::SearchBackend> make_backend(
     const keysearcher::ExecutorSpec& executor,
-    const keysearcher::GpuProviderRegistry& gpu_providers)
+    const keysearcher::GpuProviderRegistry& gpu_providers,
+    std::optional<keysearcher::CpuImplementation> cpu_implementation =
+        std::nullopt)
 {
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
+        if (cpu_implementation) {
+            return keysearcher::make_cpu_backend_for_qualification(
+                executor.cpu_threads, *cpu_implementation);
+        }
         return keysearcher::make_cpu_backend(executor.cpu_threads);
     }
 #ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
@@ -1250,7 +1282,8 @@ bool run_offline_self_tests(
     const std::vector<keysearcher::ExecutorSpec>& executors,
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
     const keysearcher::GpuProviderRegistry& gpu_providers,
-    OfflineTestMode mode)
+    OfflineTestMode mode,
+    std::optional<keysearcher::CpuImplementation> cpu_implementation)
 {
     const bool json_output = mode != OfflineTestMode::human;
     const bool conformance_test = mode == OfflineTestMode::conformance_json;
@@ -1266,7 +1299,8 @@ bool run_offline_self_tests(
                 keysearcher::platform::apply_cpu_priority(
                     executor.cpu_idle_priority);
             }
-            backend = make_backend(executor, gpu_providers);
+            backend = make_backend(
+                executor, gpu_providers, cpu_implementation);
             std::optional<keysearcher::BackendSelfTestReport> report;
             std::optional<keysearcher::BackendSelfTestReport>
                 randomized_report;
@@ -1447,7 +1481,8 @@ int main(int argc, char** argv)
         if (options.offline_test != OfflineTestMode::none) {
             return run_offline_self_tests(
                        executor_specs, discovered_gpus, gpu_providers,
-                       options.offline_test)
+                       options.offline_test,
+                       options.qualification_cpu_implementation)
                        ? EXIT_SUCCESS
                        : EXIT_FAILURE;
         }
