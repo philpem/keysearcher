@@ -991,6 +991,14 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
         add_test(NAME keysearcher_http_tls COMMAND keysearcher_http_tls_tests)
+        add_test(NAME keysearcher_worker_cpu_no_gpus_cli
+            COMMAND keysearcher_worker
+                --server https://keysearcher.philpem.me.uk
+                --backend cpu
+                --cpu-threads 12
+                --cpu-priority idle
+                --no-gpus
+                --list-devices)
     endif()
 
     if(TARGET keysearcher_fpga)

@@ -81,6 +81,12 @@ ConfiguredFpga parse_fpga_configuration(std::string_view value);
 CpuAdmissionDecision evaluate_cpu_admission(
     std::uint64_t measured_rate, std::uint64_t minimum_rate, bool required);
 
+/* Choose a background-search concurrency from process-visible topology.
+ * Physical cores avoid oversubscribing simultaneous multithreading siblings;
+ * one core is reserved for the operating system and interactive work. */
+unsigned recommended_cpu_threads(unsigned logical_processors,
+                                 unsigned physical_cores);
+
 std::vector<ExecutorSpec> resolve_executor_specs(
     const ExecutorSelection& selection,
     const std::vector<DiscoveredGpu>& discovered_gpus, unsigned cpu_threads,

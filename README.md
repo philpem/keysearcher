@@ -211,6 +211,20 @@ packaging path; prereleases attach the AppImage beside the core Linux archive.
 
 ## Run a worker
 
+For the normal public campaign, no arguments are required:
+
+```sh
+./keysearcher_worker
+```
+
+The worker connects to `https://keysearcher.philpem.me.uk`, stores its private
+identity and executor databases under `$XDG_STATE_HOME/keysearcher` (or
+`$HOME/.local/state/keysearcher`) on Linux and `%LOCALAPPDATA%\Keysearcher` on
+Windows, enables the CPU at idle priority, and uses every supported GPU it can
+discover. FPGAs remain explicit because their UART device and operator-stable
+name cannot be discovered reliably. Missing GPU runtimes and systems with no
+supported GPU are harmless.
+
 In single-executor mode the state database contains the node UUID, executor UUID,
 backend kind, bearer credential, current assignment checkpoint and pending
 idempotency keys. A CPU identity cannot be reused for a CUDA or FPGA backend.
@@ -235,8 +249,15 @@ and durable checkpoints remain ordered and single-threaded after each batch.
 `--cpu-priority idle` applies Linux nice level 19 or the Windows idle process
 priority class before creating search threads, so the worker yields CPU time to
 normal-priority applications. Both options are
-valid only with the CPU backend; their defaults are one thread and normal
-priority. A bounded startup benchmark admits an automatically selected CPU only
+valid only with the CPU backend. By default, the worker uses idle priority and
+one fewer than the process-visible physical cores. This avoids assigning both
+simultaneous-multithreading siblings while leaving a core available for the
+operating system and foreground applications. If physical topology is not
+available, it reserves one logical processor instead; a single-core system
+still receives one worker thread. Hybrid performance/economy cores are counted
+as physical cores and left to the operating-system scheduler rather than being
+pinned by the client. Explicit options always override this policy.
+A bounded startup benchmark admits an automatically selected CPU only
 when the aggregate rate across its configured threads is at least 50,000
 candidates/s. `--cpu-min-rate N` changes that aggregate threshold; zero disables
 it. This lets a many-core CPU with slower individual cores qualify on useful
