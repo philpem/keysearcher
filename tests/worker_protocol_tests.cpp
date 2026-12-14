@@ -97,7 +97,38 @@ bool test_diagnostic(const std::string& response)
         std::cerr << "diagnostic fixture decoded incorrectly\n";
         return false;
     }
-    return true;
+
+    /* Configuration generation zero is the initial state of every executor.
+     * Positive generations represent later backend-fingerprint changes; both
+     * are valid identities under the worker API contract. */
+    std::string initial_generation = response;
+    initial_generation.replace(
+        initial_generation.find("\"configuration_generation\": 3"),
+        std::string("\"configuration_generation\": 3").size(),
+        "\"configuration_generation\": 0");
+    const keysearcher::worker_protocol::Work initial_work =
+        keysearcher::worker_protocol::parse_work(initial_generation);
+    const auto& initial_diagnostic =
+        std::get<keysearcher::worker_protocol::Diagnostic>(initial_work);
+    if (initial_diagnostic.configuration_generation != 0U) {
+        std::cerr << "initial diagnostic generation zero was not preserved\n";
+        return false;
+    }
+
+    std::string negative_generation = response;
+    negative_generation.replace(
+        negative_generation.find("\"configuration_generation\": 3"),
+        std::string("\"configuration_generation\": 3").size(),
+        "\"configuration_generation\": -1");
+    std::string overflowing_generation = response;
+    overflowing_generation.replace(
+        overflowing_generation.find("\"configuration_generation\": 3"),
+        std::string("\"configuration_generation\": 3").size(),
+        "\"configuration_generation\": 18446744073709551616");
+    return expect_rejected(negative_generation,
+                           "a negative diagnostic generation") &&
+           expect_rejected(overflowing_generation,
+                           "an overflowing diagnostic generation");
 }
 
 bool request_matches_fixture(const std::filesystem::path& fixture_directory,
