@@ -69,6 +69,14 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+class IdleShutdown : public std::exception {
+public:
+    const char* what() const noexcept override
+    {
+        return "shutdown requested while waiting for the control plane";
+    }
+};
+
 std::string uuid_v4()
 {
     std::array<unsigned char, 16> bytes{};
@@ -305,9 +313,11 @@ public:
 
     HttpResponse post(std::string_view operation, std::string_view path,
                       std::string_view body,
-                      bool authenticate = true) const
+                      bool authenticate = true,
+                      bool single_attempt = false) const
     {
-        return request(operation, path, body, "POST", authenticate);
+        return request(operation, path, body, "POST", authenticate,
+                       single_attempt ? kShutdownHttpRequest : kNormalHttpRequest);
     }
 
     /* Shutdown abandonment is best-effort and must not hold process shutdown
@@ -322,14 +332,17 @@ public:
     }
 
     HttpResponse put(std::string_view operation, std::string_view path,
-                     std::string_view body) const
+                     std::string_view body, bool single_attempt = false) const
     {
-        return request(operation, path, body, "PUT", true);
+        return request(operation, path, body, "PUT", true,
+                       single_attempt ? kShutdownHttpRequest : kNormalHttpRequest);
     }
 
-    HttpResponse get(std::string_view path) const
+    HttpResponse get(std::string_view path, bool single_attempt = false) const
     {
-        HttpResponse response = perform(path, {}, "GET", true, {});
+        const HttpRequestPolicy& policy = single_attempt ? kShutdownHttpRequest
+                                                         : kNormalHttpRequest;
+        HttpResponse response = perform(path, {}, "GET", true, {}, policy);
         if (keysearcher::http_retry::is_transient_status(response.status)) {
             throw TransientHttpFailure("control plane returned transient HTTP " +
                                        std::to_string(response.status));
@@ -528,9 +541,9 @@ public:
     {
         const std::string registration =
             keysearcher::worker_protocol::serialize_node_registration(identity_);
-        require_status(wait_for_control_plane([&] {
+        require_status(wait_for_control_plane([&](bool single_attempt) {
                            return http_.post("register-node", "/api/worker/v1/nodes",
-                                             registration, false);
+                                             registration, false, single_attempt);
                        }),
                        200, 201);
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
@@ -539,9 +552,9 @@ public:
             keysearcher::worker_protocol::serialize_executor_registration(
                 backend_.kind(), kWorkerVersion, backend_.backend_version(),
                 backend_.configuration_fingerprint());
-        require_status(wait_for_control_plane([&] {
+        require_status(wait_for_control_plane([&](bool single_attempt) {
                            return http_.put("register-executor", executor_path,
-                                            executor_registration);
+                                            executor_registration, single_attempt);
                        }),
                        200, 201);
     }
@@ -554,13 +567,46 @@ public:
                   << " candidates/s.\n";
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
-        require_status(wait_for_control_plane([&] {
+        require_status(wait_for_control_plane([&](bool single_attempt) {
                            return http_.post(
-                               "benchmark:" + std::to_string(rate),
+                               "benchmark",
                                executor_path + "/benchmark",
-                               keysearcher::worker_protocol::serialize_benchmark(rate));
+                               keysearcher::worker_protocol::serialize_benchmark(rate),
+                               true, single_attempt);
                        }),
                        200);
+    }
+
+    bool replay_deferred_reports()
+    {
+        bool benchmark_replayed = false;
+        for (const keysearcher::PendingRequest& request :
+             state_.pending_operations()) {
+            const bool benchmark = request.operation == "benchmark" ||
+                                   request.operation.rfind("benchmark:", 0) == 0;
+            const bool diagnostic =
+                request.operation.rfind("diagnostic:", 0) == 0;
+            if (!benchmark && !diagnostic) {
+                continue;
+            }
+            const HttpResponse response = wait_for_control_plane(
+                [&](bool single_attempt) {
+                    return http_.replay(request, single_attempt);
+                });
+            require_status(response, 200, diagnostic ? 201 : -1);
+            if (diagnostic &&
+                !keysearcher::worker_protocol::parse_diagnostic_passed(
+                    response.body)) {
+                throw std::runtime_error(
+                    "backend failed a retained server diagnostic");
+            }
+            state_.complete_operation(request.operation);
+            benchmark_replayed = benchmark_replayed || benchmark;
+            std::cout << "Submitted retained "
+                      << (benchmark ? "benchmark" : "diagnostic result")
+                      << ".\n";
+        }
+        return benchmark_replayed;
     }
 
     AssignmentResult run_assignment()
@@ -731,7 +777,12 @@ private:
                         request != keysearcher::platform::ShutdownRequest::none);
             });
         if (!elapsed) {
-            throw AssignmentAbandoned{};
+            if (current_assignment_ != nullptr &&
+                keysearcher::platform::shutdown_request() ==
+                    keysearcher::platform::ShutdownRequest::abandon) {
+                throw AssignmentAbandoned{};
+            }
+            throw IdleShutdown{};
         }
     }
 
@@ -743,7 +794,7 @@ private:
                 wait_for_reconnect();
             }
             try {
-                HttpResponse response = operation();
+                HttpResponse response = operation(reconnect_.offline());
                 record_control_plane_success();
                 return response;
             } catch (const TransientHttpFailure&) {
@@ -875,7 +926,9 @@ private:
             return std::nullopt;
         }
         const HttpResponse response = wait_for_control_plane(
-            [&] { return http_.get(assignment_path(*assignment)); });
+            [&](bool single_attempt) {
+                return http_.get(assignment_path(*assignment), single_attempt);
+            });
         require_status(response, 200);
         const std::string remote_state =
             keysearcher::worker_protocol::parse_assignment_state(
@@ -905,8 +958,9 @@ private:
                 keysearcher::platform::ShutdownRequest::none) {
                 return std::nullopt;
             }
-            const HttpResponse work = wait_for_control_plane([&] {
-                return http_.post("request-work", executor_path + "/work", "{}");
+            const HttpResponse work = wait_for_control_plane([&](bool single_attempt) {
+                return http_.post("request-work", executor_path + "/work", "{}",
+                                  true, single_attempt);
             });
             require_status(work, 200, 201);
             if (work.status == 200) {
@@ -950,12 +1004,12 @@ private:
         const std::string evidence =
             keysearcher::worker_protocol::serialize_diagnostic_result(
                 diagnostic.configuration_generation, candidate);
-        const HttpResponse completion = wait_for_control_plane([&] {
+        const HttpResponse completion = wait_for_control_plane([&](bool single_attempt) {
             return http_.post(
                 "diagnostic:" + diagnostic.diagnostic_id + ":" +
                     std::to_string(diagnostic.configuration_generation),
                 executor_path + "/diagnostics/" + diagnostic.diagnostic_id,
-                evidence);
+                evidence, true, single_attempt);
         });
         require_status(completion, 200, 201);
         if (!keysearcher::worker_protocol::parse_diagnostic_passed(
@@ -2074,28 +2128,36 @@ bool run_executor(const ExecutorRun& run)
     const keysearcher::WorkerIdentity identity =
         load_or_create_identity(state, backend->kind(), run.shared_node);
     Worker worker(run.server, identity, state, *backend);
-    worker.register_worker();
-    std::cout << "Node " << identity.node_id << ", "
-              << run.executor.instance_name << " executor "
-              << identity.executor_id << " registered.\n";
-    if (!run.register_only) {
-        worker.report_benchmark(measured_rate);
-        for (;;) {
-            if (keysearcher::platform::shutdown_request() !=
-                keysearcher::platform::ShutdownRequest::none) {
-                break;
+    try {
+        worker.register_worker();
+        std::cout << "Node " << identity.node_id << ", "
+                  << run.executor.instance_name << " executor "
+                  << identity.executor_id << " registered.\n";
+        if (!run.register_only) {
+            const bool benchmark_replayed = worker.replay_deferred_reports();
+            if (!benchmark_replayed) {
+                worker.report_benchmark(measured_rate);
             }
-            const Worker::AssignmentResult result = worker.run_assignment();
-            if (result == Worker::AssignmentResult::abandoned || run.once ||
-                keysearcher::platform::shutdown_request() !=
+            for (;;) {
+                if (keysearcher::platform::shutdown_request() !=
                     keysearcher::platform::ShutdownRequest::none) {
-                break;
-            }
-            if (result == Worker::AssignmentResult::no_work &&
-                !wait_for_work_or_shutdown()) {
-                break;
+                    break;
+                }
+                const Worker::AssignmentResult result = worker.run_assignment();
+                if (result == Worker::AssignmentResult::abandoned || run.once ||
+                    keysearcher::platform::shutdown_request() !=
+                        keysearcher::platform::ShutdownRequest::none) {
+                    break;
+                }
+                if (result == Worker::AssignmentResult::no_work &&
+                    !wait_for_work_or_shutdown()) {
+                    break;
+                }
             }
         }
+    } catch (const IdleShutdown&) {
+        // A signal while no assignment is computing is a successful, normal
+        // drain even if the control plane happens to be unavailable.
     }
     return true;
 }

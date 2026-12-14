@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify durable assignment completion across a real HTTP outage.
+"""Verify durable assignment completion across a real HTTP outage and crash.
 
 The fixture removes the listening socket immediately after issuing work. The
-worker must finish and checkpoint the assignment while no server exists, remain
-alive, and replay its completion before asking for another assignment when the
-same origin returns.
+worker must finish and checkpoint the assignment while no server exists. A new
+process then reopens the state, waits through an unavailable registration path,
+and submits candidate evidence before an exactly replayed completion when the
+same origin returns. The final work poll also verifies interruptible idle drain.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import http.server
 import json
 import pathlib
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,12 +23,9 @@ import threading
 import time
 
 
-PAIR_SUM_COUNT = 511
-GROUP_COUNT = 256
-
-
-def group_for(outer: int, middle: int, inner: int, centre: int) -> int:
-    return (((outer * PAIR_SUM_COUNT) + middle) * PAIR_SUM_COUNT + inner) * 256 + centre
+# Enough complete fibres to observe durable progress, while remaining practical
+# under AddressSanitizer's deliberately slow CPU-search instrumentation.
+GROUP_COUNT = 16
 
 
 class ApiState:
@@ -35,6 +34,8 @@ class ApiState:
         self.completion = threading.Event()
         self.second_work = threading.Event()
         self.requests: list[str] = []
+        self.candidate_body: dict[str, object] | None = None
+        self.completion_attempts: list[tuple[str | None, dict[str, object]]] = []
         self.lock = threading.Lock()
 
     def record(self, path: str) -> None:
@@ -70,7 +71,10 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.state.record(self.path)
-        self.send_json(200, {"state": "leased"})
+        self.send_json(200, {
+            "assignment_id": "00000000-0000-4000-8000-000000000001",
+            "state": "leased",
+        })
 
     def do_PUT(self) -> None:
         self.read_json()
@@ -78,7 +82,7 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
         self.send_json(201, {})
 
     def do_POST(self) -> None:
-        self.read_json()
+        body = self.read_json()
         state = self.server.state
         state.record(self.path)
         if self.path.endswith("/nodes"):
@@ -86,29 +90,48 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith("/benchmark"):
             self.send_json(200, {})
         elif self.path.endswith("/work") and not state.first_work.is_set():
-            first_group = group_for(10, 10, 10, 0)
             state.first_work.set()
             self.send_json(201, {"assignment": {
                 "assignment_id": "00000000-0000-4000-8000-000000000001",
                 "work_unit_id": "00000000-0000-4000-8000-000000000002",
                 "campaign_id": "00000000-0000-4000-8000-000000000003",
                 "campaign_version": 1,
-                "target": "ffffffffffffffff",
-                "first_group": first_group,
-                "end_group": first_group + GROUP_COUNT,
-                "candidate_count": GROUP_COUNT * 11 * 11 * 11,
+                # Group zero contains the known all-zero key. The following
+                # centre-byte groups each contain one candidate as well.
+                "target": "eef6b057f92c7692",
+                "first_group": 0,
+                "end_group": GROUP_COUNT,
+                "candidate_count": GROUP_COUNT,
                 "generator_version": 1,
                 "lease_expires_at": "2099-01-01T00:00:00+00:00",
                 "heartbeat_interval_seconds": 1,
             }})
+            # Close only the listening socket. The accepted work response can
+            # finish, but candidate and heartbeat connections must fail.
+            self.server.socket.close()
+        elif self.path.endswith("/candidates"):
+            state.candidate_body = body
+            self.send_json(201, {})
         elif self.path.endswith("/heartbeat"):
             self.send_json(200, {})
         elif self.path.endswith("/completion"):
+            state.completion_attempts.append(
+                (self.headers.get("Idempotency-Key"), body))
+            if len(state.completion_attempts) == 1:
+                # Model the ambiguous case where the server accepted the body
+                # but the response disappeared. The retry must be byte-identical.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
             state.completion.set()
             self.send_json(201, {})
         elif self.path.endswith("/work"):
             state.second_work.set()
-            self.send_json(200, {})
+            # Leave the worker in its long-lived idle reconnect state. The
+            # first signal must interrupt that wait and exit normally.
+            self.server.socket.close()
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
         else:
             self.send_json(404, {"error": "unexpected test endpoint"})
 
@@ -125,7 +148,11 @@ def wait_for_checkpoint(database: pathlib.Path, process: subprocess.Popen[str]) 
                 row = connection.execute(
                     "SELECT groups_completed FROM assignment WHERE singleton=1"
                 ).fetchone()
-            if row == (GROUP_COUNT,):
+                evidence = connection.execute(
+                    "SELECT kind FROM assignment_evidence "
+                    "WHERE acknowledged=0 ORDER BY kind"
+                ).fetchall()
+            if row == (GROUP_COUNT,) and (0,) in evidence and (2,) in evidence:
                 return
         except sqlite3.Error:
             pass
@@ -147,11 +174,13 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory() as temporary:
             database = pathlib.Path(temporary) / "worker.db"
-            process = subprocess.Popen([
+            command = [
                 sys.argv[1], "--server", f"http://127.0.0.1:{port}",
                 "--state", str(database), "--backend", "cpu", "--cpu-threads", "1",
                 "--cpu-min-rate", "0",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            ]
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if not state.first_work.wait(30):
                 raise RuntimeError("worker did not receive the test assignment")
             first_server.shutdown()
@@ -162,19 +191,54 @@ def main() -> int:
             if process.poll() is not None:
                 raise RuntimeError("worker did not remain alive after checkpointing")
 
+            # Simulate a host failure after candidate and completion evidence
+            # are durable but before either can reach the server.
+            process.kill()
+            first_stdout, first_stderr = process.communicate(timeout=10)
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            # The restarted worker must also survive registration while the
+            # origin remains absent, then recover without operator action.
+            # Startup self-tests are intentionally much slower under
+            # sanitizers. Leave enough time for registration's four quick
+            # attempts to exhaust before restoring the origin.
+            time.sleep(20)
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                raise RuntimeError(
+                    f"restarted worker exited while offline\n"
+                    f"stdout:\n{stdout}\nstderr:\n{stderr}")
+
             replacement = WorkerApiServer(("127.0.0.1", port), state)
             replacement_thread = threading.Thread(
                 target=replacement.serve_forever, daemon=True)
             replacement_thread.start()
             if not state.completion.wait(30) or not state.second_work.wait(30):
-                raise RuntimeError("worker did not replay completion then request work")
+                if process.poll() is not None:
+                    stdout, stderr = process.communicate()
+                else:
+                    stdout, stderr = "<still running>", "<still running>"
+                raise RuntimeError(
+                    "worker did not replay completion then request work\n"
+                    f"requests: {state.requests}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+            # The normal four short attempts use 1+2+4 second delays. Wait for
+            # them to finish so SIGTERM exercises the interruptible outer wait.
+            time.sleep(8)
+            shutdown_started = time.monotonic()
             process.send_signal(signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=10)
+            stdout = first_stdout + stdout
+            stderr = first_stderr + stderr
+            if time.monotonic() - shutdown_started > 3:
+                raise RuntimeError("idle reconnect wait did not stop promptly")
 
         if process.returncode != 0:
             raise RuntimeError(
                 f"worker exited with {process.returncode}\nstdout:\n{stdout}\nstderr:\n{stderr}")
         with state.lock:
+            candidate_index = next(
+                index for index, path in enumerate(state.requests)
+                if path.endswith("/candidates"))
             completion_index = next(
                 index for index, path in enumerate(state.requests)
                 if path.endswith("/completion"))
@@ -182,8 +246,18 @@ def main() -> int:
                 index for index, path in enumerate(state.requests[completion_index + 1:],
                                                     completion_index + 1)
                 if path.endswith("/work"))
-        if later_work_index <= completion_index:
-            raise RuntimeError("new work was requested before completion acknowledgement")
+        if not candidate_index < completion_index < later_work_index:
+            raise RuntimeError("candidate, completion and new work were misordered")
+        if state.candidate_body != {"candidate": "00000000000000"}:
+            raise RuntimeError(f"unexpected retained candidate: {state.candidate_body}")
+        if len(state.completion_attempts) < 2 or \
+                state.completion_attempts[0] != state.completion_attempts[1]:
+            raise RuntimeError(
+                f"ambiguous completion was not replayed exactly: "
+                f"{state.completion_attempts}")
+        if state.completion_attempts[0][1].get("outcome") != "candidate_reported":
+            raise RuntimeError(f"completion omitted its candidate evidence: "
+                               f"{state.completion_attempts[0][1]}")
         if "Control plane unavailable" not in stderr or \
                 "Control plane connection restored" not in stderr:
             raise RuntimeError(f"worker did not report outage transitions:\n{stderr}")
