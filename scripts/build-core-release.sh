@@ -56,8 +56,8 @@ main() {
     printf '%s\n' 'core-linux-x86_64' > "$output_directory/RELEASE_PROFILE"
 
     # FPGA programming images are release inputs rather than products of the
-    # client container build. Keep the protocol-v3 candidate and the corrected
-    # board-qualified protocol-v2 fallback beside the executable.
+    # client container build. Keep the board-qualified protocol-v3 production
+    # image and the corrected protocol-v2 fallback beside the executable.
     mkdir -p "$output_directory/fpga/bitstreams"
     cp fpga/bitstreams/README.md \
        fpga/bitstreams/CLIENT_HANDOVER_00020008.md \

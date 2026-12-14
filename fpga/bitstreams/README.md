@@ -12,16 +12,18 @@ complete fibres.
 
 | Image | Protocol and geometry | Expected throughput | Timing slack | Qualification | SHA-256 |
 |---|---|---:|---:|---|---|
-| `cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit` | v3, 5 x 80 lanes | approximately 6.87 million candidates/s | +0.154 ns at 100 MHz, +0.391 ns at 150 MHz | Static timing and simulation passed; board qualification pending | `e903a809f3418249584fb6da4c44195c79d05d0dbd7a0f0065619d3539125b5b` |
+| `cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit` | v3, 5 x 80 lanes | 6.86 million candidates/s measured | +0.154 ns at 100 MHz, +0.391 ns at 150 MHz | Board-qualified production image | `e903a809f3418249584fb6da4c44195c79d05d0dbd7a0f0065619d3539125b5b` |
 | `cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit` | v2, 5 x 72 lanes | approximately 6.18 million candidates/s | +0.129 ns at 100 MHz, +0.351 ns at 150 MHz | Board-qualified fallback | `a92977f5a03fa781cadf2ff029274ae475f25993ac732df965adfc41b00bcb2d` |
 
 Build `0x0002000B` was built from `keysearcher-fpga` source/image commit
-`6152807`; handover commit `6a64d95` records the retained image. Its
-6.87-million-candidate/s figure is projected from a measured
-5 x 72-lane image rather than measured on this build. See
+`6152807`; handover commit `6a64d95` records the retained image. Its retained
+hardware run measured 6,863,174 candidates/s across five tiles. The
+non-retrying suite covered boundary and runtime-target positives, immediate
+target changes, partial masks, simultaneous matches, matching-batch CPU
+confirmation, telemetry interleaving and an 82,906,875-candidate throughput
+batch. See
 [`CLIENT_HANDOVER_0002000B.md`](CLIENT_HANDOVER_0002000B.md) for framing,
-matching-batch validation, implementation evidence and the required non-retrying
-board qualification.
+matching-batch validation, implementation evidence and qualification details.
 
 Build `0x00020008` reports feature mask `0x0000003f`, including advisory
 System Monitor telemetry. It fixes a persistent completion-toggle state defect

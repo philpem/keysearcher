@@ -78,10 +78,10 @@ def qualification_report(kind: str, digest: str) -> dict:
     else:
         configuration_names = ["selected"]
         if kind == "fpga":
-            provider_version = "fpga-uart-v2.build-00020008"
+            provider_version = "fpga-uart-v3.build-0002000b"
             configuration_class = (
-                "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
-                "100000000-150000000.features-0000003f"
+                "fpga-uart-v3.build-0002000b.tiles-5.lanes-400.clocks-"
+                "100000000-150000000.features-0000007f"
             )
         else:
             provider_version = f"{kind}-provider-v1"
@@ -277,8 +277,8 @@ class ReleasePromotionTests(unittest.TestCase):
 
     def test_required_fpga_identity_and_bitfile_are_enforced(self) -> None:
         mutations = {
-            "provider_version": "fpga-uart-v2.build-00020007",
-            "configuration_class": "fpga-uart-v2.build-00020008.tiles-4",
+            "provider_version": "fpga-uart-v3.build-0002000a",
+            "configuration_class": "fpga-uart-v3.build-0002000b.tiles-4",
         }
         for field, value in mutations.items():
             with self.subTest(field=field):

@@ -67,8 +67,9 @@ pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate promotion after the exact
 archive passes the repository-owned hardware policy.
-The archive contains the protocol-v3 FPGA candidate and the corrected,
-hardware-qualified protocol-v2 fallback with both operator handovers. Their
+The archive contains the hardware-qualified protocol-v3 production FPGA image
+and the corrected, hardware-qualified protocol-v2 fallback with both operator
+handovers. Their
 bitfiles and checksums are also attached as standalone assets so an FPGA host
 does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:

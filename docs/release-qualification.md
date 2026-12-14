@@ -163,7 +163,7 @@ python3 scripts/qualify-release.py "$package.tar.gz" \
   --report "$package.cuda.qualification.json"
 
 python3 scripts/qualify-release.py "$package.tar.gz" \
-  --backend-kind fpga --runtime-label protocol-v2-build-00020008 \
+  --backend-kind fpga --runtime-label protocol-v3-build-0002000b \
   --fpga qualification=uart:/dev/ttyUSB0 \
   --report "$package.fpga.qualification.json"
 ```
@@ -182,12 +182,10 @@ gh release upload "$tag" \
 
 Promotion accepts only the tag. Required backends and the 600-second minimum
 come from `packaging/release-qualification-policy.json`; they are not workflow
-inputs. That policy also requires FPGA build 00020008 with its five-tile,
-360-lane, telemetry-enabled capability fingerprint and checks the packaged
-protocol-v2 and protocol-v3 bitfiles' SHA-256 digests. Protocol-v3 build
-0002000B is included for board
-qualification but does not replace that promotion gate until its non-retrying
-hardware suite and soak have passed and the policy is deliberately updated.
+inputs. That policy requires FPGA build `0002000B` with its five-tile, 400-lane,
+protocol-v3 capability fingerprint and checks both packaged bitfiles' SHA-256
+digests. Build `00020008` remains the qualified protocol-v2 fallback, but its
+evidence cannot satisfy the production promotion gate.
 The workflow downloads release assets again, checks the archive checksum and
 tag revision, rejects missing, duplicate or mismatched reports, attaches an
 aggregate `release-qualified` attestation, re-downloads the candidate in the
