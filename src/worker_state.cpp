@@ -1,9 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * SQLite implementation of durable worker state. Every SQL statement is fixed;
- * untrusted values are bound parameters. The state database is a regular mode-
- * 0600 file and symbolic links are rejected before opening.
+ * SQLite implementation of durable worker state. Assignment evidence is kept
+ * until terminal acknowledgement; candidates are immutable, heartbeats are
+ * replaceable, and completion requests are replayed exactly. Every SQL
+ * statement is fixed and untrusted values are bound parameters. The state
+ * database is a regular mode-0600 file and symbolic links are rejected.
  */
 #include "worker_state.hpp"
 
@@ -210,6 +212,15 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             "operation TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL,"
             "method TEXT NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL)"
         );
+        execute(
+            "CREATE TABLE IF NOT EXISTS assignment_evidence ("
+            "operation TEXT PRIMARY KEY, assignment_id TEXT NOT NULL,"
+            "kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND 2),"
+            "evidence_key TEXT NOT NULL, idempotency_key TEXT NOT NULL,"
+            "method TEXT NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL,"
+            "acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)),"
+            "UNIQUE(assignment_id, kind, evidence_key))"
+        );
     } catch (...) {
         sqlite3_close(database_);
         database_ = nullptr;
@@ -364,7 +375,161 @@ void WorkerState::checkpoint(std::uint64_t groups_completed,
 
 void WorkerState::clear_assignment()
 {
-    execute("DELETE FROM assignment");
+    execute("BEGIN IMMEDIATE");
+    try {
+        execute("DELETE FROM assignment_evidence WHERE assignment_id = "
+                "(SELECT assignment_id FROM assignment WHERE singleton = 1)");
+        execute("DELETE FROM assignment");
+        execute("COMMIT");
+    } catch (...) {
+        rollback_noexcept(database_);
+        throw;
+    }
+}
+
+bool WorkerState::persist_candidate(
+    std::string_view assignment_id, std::string_view candidate,
+    std::string_view path, std::string_view body, std::string_view generated_key)
+{
+    const std::string operation = "candidate:" + std::string(assignment_id) + ":" +
+                                  std::string(candidate);
+    execute("BEGIN IMMEDIATE");
+    try {
+        Statement insert(
+            database_,
+            "INSERT OR IGNORE INTO assignment_evidence("
+            "operation, assignment_id, kind, evidence_key, idempotency_key, method, "
+            "path, body) VALUES(?, ?, 0, ?, ?, 'POST', ?, ?)");
+        bind_text(insert.get(), 1, operation);
+        bind_text(insert.get(), 2, assignment_id);
+        bind_text(insert.get(), 3, candidate);
+        bind_text(insert.get(), 4, generated_key);
+        bind_text(insert.get(), 5, path);
+        bind_text(insert.get(), 6, body);
+        insert.expect_done();
+        const bool inserted = sqlite3_changes(database_) == 1;
+        if (inserted) {
+            Statement update(database_,
+                             "UPDATE assignment SET candidates_found = "
+                             "candidates_found + 1 WHERE singleton = 1 AND "
+                             "assignment_id = ?");
+            bind_text(update.get(), 1, assignment_id);
+            update.expect_done();
+            if (sqlite3_changes(database_) != 1) {
+                throw std::runtime_error(
+                    "cannot attach candidate to absent worker assignment");
+            }
+        } else {
+            Statement verify(database_,
+                             "SELECT path, body FROM assignment_evidence "
+                             "WHERE operation = ? AND assignment_id = ?");
+            bind_text(verify.get(), 1, operation);
+            bind_text(verify.get(), 2, assignment_id);
+            if (sqlite3_step(verify.get()) != SQLITE_ROW ||
+                column_text(verify.get(), 0) != path ||
+                column_text(verify.get(), 1) != body) {
+                throw std::runtime_error(
+                    "stored candidate conflicts with rediscovered candidate content");
+            }
+        }
+        execute("COMMIT");
+        return inserted;
+    } catch (...) {
+        rollback_noexcept(database_);
+        throw;
+    }
+}
+
+void WorkerState::store_latest_heartbeat(
+    std::string_view assignment_id, std::string_view path, std::string_view body,
+    std::string_view generated_key)
+{
+    const std::string operation = "heartbeat:" + std::string(assignment_id);
+    Statement replace(
+        database_,
+        "INSERT INTO assignment_evidence(operation, assignment_id, kind, "
+        "evidence_key, idempotency_key, method, path, body, acknowledged) "
+        "VALUES(?, ?, 1, 'latest', ?, 'POST', ?, ?, 0) "
+        "ON CONFLICT(assignment_id, kind, evidence_key) DO UPDATE SET "
+        "idempotency_key=excluded.idempotency_key, path=excluded.path, "
+        "body=excluded.body, acknowledged=0");
+    bind_text(replace.get(), 1, operation);
+    bind_text(replace.get(), 2, assignment_id);
+    bind_text(replace.get(), 3, generated_key);
+    bind_text(replace.get(), 4, path);
+    bind_text(replace.get(), 5, body);
+    replace.expect_done();
+}
+
+void WorkerState::store_completion(
+    std::string_view assignment_id, std::string_view path, std::string_view body,
+    std::string_view generated_key)
+{
+    const std::string operation = "completion:" + std::string(assignment_id);
+    Statement insert(
+        database_,
+        "INSERT OR IGNORE INTO assignment_evidence(operation, assignment_id, kind, "
+        "evidence_key, idempotency_key, method, path, body) "
+        "VALUES(?, ?, 2, 'completion', ?, 'POST', ?, ?)");
+    bind_text(insert.get(), 1, operation);
+    bind_text(insert.get(), 2, assignment_id);
+    bind_text(insert.get(), 3, generated_key);
+    bind_text(insert.get(), 4, path);
+    bind_text(insert.get(), 5, body);
+    insert.expect_done();
+
+    // A completion is immutable. If one already exists, a caller must replay
+    // that exact request rather than silently substituting new elapsed data.
+    Statement verify(database_,
+                     "SELECT path, body FROM assignment_evidence "
+                     "WHERE operation = ?");
+    bind_text(verify.get(), 1, operation);
+    if (sqlite3_step(verify.get()) != SQLITE_ROW ||
+        column_text(verify.get(), 0) != path || column_text(verify.get(), 1) != body) {
+        throw std::runtime_error(
+            "stored assignment completion conflicts with new completion content");
+    }
+}
+
+std::vector<PendingAssignmentEvidence> WorkerState::pending_assignment_evidence(
+    std::string_view assignment_id) const
+{
+    Statement query(
+        database_,
+        "SELECT kind, operation, idempotency_key, method, path, body "
+        "FROM assignment_evidence WHERE assignment_id = ? AND acknowledged = 0 "
+        "ORDER BY kind, operation");
+    bind_text(query.get(), 1, assignment_id);
+    std::vector<PendingAssignmentEvidence> requests;
+    int status = SQLITE_OK;
+    while ((status = sqlite3_step(query.get())) == SQLITE_ROW) {
+        const std::uint64_t raw_kind = column_u64(query.get(), 0);
+        if (raw_kind > 2U) {
+            throw std::runtime_error("assignment evidence has an invalid kind");
+        }
+        requests.push_back(PendingAssignmentEvidence{
+            static_cast<AssignmentEvidenceKind>(raw_kind),
+            PendingRequest{column_text(query.get(), 1), column_text(query.get(), 2),
+                           column_text(query.get(), 3), column_text(query.get(), 4),
+                           column_text(query.get(), 5)}});
+    }
+    if (status != SQLITE_DONE) {
+        throw std::runtime_error(std::string("cannot read assignment evidence: ") +
+                                 sqlite3_errmsg(database_));
+    }
+    return requests;
+}
+
+void WorkerState::acknowledge_assignment_evidence(std::string_view operation)
+{
+    Statement update(database_,
+                     "UPDATE assignment_evidence SET acknowledged = 1 "
+                     "WHERE operation = ?");
+    bind_text(update.get(), 1, operation);
+    update.expect_done();
+    if (sqlite3_changes(database_) != 1) {
+        throw std::runtime_error("cannot acknowledge absent assignment evidence");
+    }
 }
 
 std::string WorkerState::idempotency_key(
@@ -401,6 +566,27 @@ std::string WorkerState::idempotency_key(
     bind_text(insert.get(), 5, body);
     insert.expect_done();
     return std::string(generated_key);
+}
+
+std::vector<PendingRequest> WorkerState::pending_operations() const
+{
+    Statement query(database_,
+                    "SELECT operation, idempotency_key, method, path, body "
+                    "FROM outbox ORDER BY operation");
+    std::vector<PendingRequest> requests;
+    int status = SQLITE_OK;
+    while ((status = sqlite3_step(query.get())) == SQLITE_ROW) {
+        requests.push_back(PendingRequest{column_text(query.get(), 0),
+                                          column_text(query.get(), 1),
+                                          column_text(query.get(), 2),
+                                          column_text(query.get(), 3),
+                                          column_text(query.get(), 4)});
+    }
+    if (status != SQLITE_DONE) {
+        throw std::runtime_error(std::string("cannot enumerate worker outbox: ") +
+                                 sqlite3_errmsg(database_));
+    }
+    return requests;
 }
 
 void WorkerState::complete_operation(std::string_view operation)

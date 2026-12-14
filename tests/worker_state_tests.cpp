@@ -141,6 +141,14 @@ bool test_recovery_and_idempotency()
         std::cerr << "pending operation did not retain its idempotency key\n";
         return false;
     }
+    const auto pending = reopened.pending_operations();
+    if (pending.size() != 1U || pending[0].operation != "completion" ||
+        pending[0].idempotency_key != "generated-key" ||
+        pending[0].method != "POST" || pending[0].path != "/completion" ||
+        pending[0].body != "{}") {
+        std::cerr << "outbox enumeration did not retain the exact request\n";
+        return false;
+    }
     try {
         static_cast<void>(reopened.idempotency_key(
             "completion", "POST", "/completion", "{\"changed\":true}",
@@ -156,8 +164,76 @@ bool test_recovery_and_idempotency()
         return false;
     }
     reopened.clear_assignment();
-    if (reopened.assignment()) {
-        std::cerr << "cleared assignment remains recoverable\n";
+    if (reopened.assignment() || reopened.pending_operations().size() != 1U) {
+        std::cerr << "assignment clearing affected unrelated durable state\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_assignment_evidence_recovery_and_ordering()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path database = temporary.path() / "evidence.db";
+    const keysearcher::StoredAssignment assignment{
+        "00000000-0000-4000-8000-000000000003",
+        "00000000-0000-4000-8000-000000000004",
+        "00000000-0000-4000-8000-000000000005", 1U, 1U,
+        "2026-12-14T12:34:56+00:00", 0U, 2U, 2U, 60U,
+        {0xEEU, 0xF6U, 0xB0U, 0x57U, 0xF9U, 0x2CU, 0x76U, 0x92U}};
+    {
+        keysearcher::WorkerState state(database);
+        state.store_assignment(assignment);
+        if (!state.persist_candidate(assignment.assignment_id, "01020304050607",
+                                     "/candidates", "{\"key\":\"one\"}",
+                                     "candidate-key") ||
+            state.persist_candidate(assignment.assignment_id, "01020304050607",
+                                    "/candidates", "{\"key\":\"one\"}",
+                                    "other-key")) {
+            std::cerr << "candidate evidence was not assignment-deduplicated\n";
+            return false;
+        }
+        state.store_latest_heartbeat(assignment.assignment_id, "/heartbeat",
+                                     "{\"groups_completed\":1}", "heartbeat-1");
+        state.store_latest_heartbeat(assignment.assignment_id, "/heartbeat",
+                                     "{\"groups_completed\":2}", "heartbeat-2");
+        state.store_completion(assignment.assignment_id, "/completion",
+                               "{\"outcome\":\"candidate_reported\"}",
+                               "completion-key");
+    }
+
+    keysearcher::WorkerState reopened(database);
+    const auto requests =
+        reopened.pending_assignment_evidence(assignment.assignment_id);
+    if (requests.size() != 3U ||
+        requests[0].kind != keysearcher::AssignmentEvidenceKind::candidate ||
+        requests[0].request.body != "{\"key\":\"one\"}" ||
+        requests[0].request.idempotency_key != "candidate-key" ||
+        requests[1].kind != keysearcher::AssignmentEvidenceKind::heartbeat ||
+        requests[1].request.body != "{\"groups_completed\":2}" ||
+        requests[1].request.idempotency_key != "heartbeat-2" ||
+        requests[2].kind != keysearcher::AssignmentEvidenceKind::completion ||
+        requests[2].request.body != "{\"outcome\":\"candidate_reported\"}" ||
+        requests[2].request.idempotency_key != "completion-key") {
+        std::cerr << "assignment evidence did not reopen exactly in send order\n";
+        return false;
+    }
+    const auto stored = reopened.assignment();
+    if (!stored || stored->candidates_found != 1U) {
+        std::cerr << "durable candidate count was not deduplicated\n";
+        return false;
+    }
+    reopened.acknowledge_assignment_evidence(requests[0].request.operation);
+    const auto remaining =
+        reopened.pending_assignment_evidence(assignment.assignment_id);
+    if (remaining.size() != 2U) {
+        std::cerr << "acknowledged evidence remained pending\n";
+        return false;
+    }
+    reopened.clear_assignment();
+    if (reopened.assignment() ||
+        !reopened.pending_assignment_evidence(assignment.assignment_id).empty()) {
+        std::cerr << "assignment clearing did not remove owned evidence\n";
         return false;
     }
     return true;
@@ -356,7 +432,9 @@ int main()
     try {
         if (!test_shared_node_identity() ||
             !test_node_identity_symbolic_link_rejected() ||
-            !test_recovery_and_idempotency() || !test_symbolic_link_rejected() ||
+            !test_recovery_and_idempotency() ||
+            !test_assignment_evidence_recovery_and_ordering() ||
+            !test_symbolic_link_rejected() ||
             !test_concurrent_state_umask_guard() ||
             !test_legacy_cpu_identity_migrated() ||
             !test_legacy_assignment_migrated()) {

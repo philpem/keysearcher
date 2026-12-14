@@ -46,6 +46,13 @@ systemd creates `/var/lib/keysearcher` with mode 0700. The node identity and
 each executor's durable assignment database survive service restarts there.
 The worker remains running and requests further assignments after each completion.
 
+A temporary control-plane outage does not require a service restart. Executors
+continue their current assignments, checkpoint complete fibres, and retain
+candidate and completion evidence in their state databases. They reconnect with
+a bounded, jittered backoff and submit retained candidates before completion.
+`Restart=on-failure` remains defence against process or host failures rather than
+the normal response to an unavailable web service.
+
 `systemctl stop` sends the first `SIGTERM`. The worker records the request in the
 journal, finishes every assignment currently active, reports the results and then
 exits successfully. The example allows 30 minutes for this drain, which is twice
