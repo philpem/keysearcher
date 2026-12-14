@@ -106,7 +106,8 @@ through the same provider registry as optional shared libraries. On Linux the
 registry checks only adjacent `keysearcher-providers/libkeysearcher_gpu_hip.so`
 and `keysearcher-providers/libkeysearcher_gpu_sycl.so` files. Missing files are
 silent; rejected providers produce a warning without preventing CPU, FPGA or
-another GPU provider from starting. HIP is not included in this revision.
+another GPU provider from starting. The HIP and SYCL providers are
+compile-tested but not yet hardware-qualified.
 
 The Intel provider is built separately with the pinned oneAPI toolchain:
 
@@ -131,6 +132,37 @@ an enumeration ordinal, and gives it an independent executor database. CUDA
 UUIDs and existing `--gpu cuda-UUID` selections remain unchanged. GPU searches
 report every candidate and continue through the complete work unit; they do not
 stop after the first key.
+
+### Optional AMD HIP provider
+
+The Linux HIP provider is a separate shared object and never adds ROCm as a
+dependency of the core CPU, FPGA and NVIDIA executable. Build it with the
+pinned ROCm container used by CI, or with an equivalent local ROCm 7.2.1
+toolchain:
+
+```sh
+cmake -S providers/hip -B build-hip \
+  -DKEYSEARCHER_SOURCE_DIR="$PWD" \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-hip --parallel
+ctest --test-dir build-hip --output-on-failure
+python3 providers/hip/check_provider_elf.py \
+  build-hip/libkeysearcher_gpu_hip.so
+```
+
+Install `libkeysearcher_gpu_hip.so` as
+`keysearcher-providers/libkeysearcher_gpu_hip.so` beside the worker. Its
+packaged HIP runtime belongs below the provider's `$ORIGIN/amd` runpath; users
+must not set `LD_LIBRARY_PATH` or `LD_PRELOAD`. A missing provider, runtime or
+AMD device leaves CPU, FPGA and other GPU executors available.
+
+The provider reuses the canonical fibre scheduler and shared word-bitsliced
+CMD05 core. It sorts every match and checks its work-record range and canonical
+key reconstruction before reporting it. The generic host adapter independently
+checks candidate verification and exact interval counts. CI currently
+establishes compilation, ABI and zero-device behavior only. AMD hardware
+qualification, performance evidence, soak testing and redistribution review
+remain required before this provider is included in a client release.
 
 ## Run a worker
 

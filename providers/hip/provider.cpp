@@ -1,0 +1,615 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * AMD HIP implementation of GPU-provider ABI v1. This file owns discovery,
+ * stable identity, runtime resources, canonical batching, result validation
+ * and C ABI error translation. Vendor objects never cross the ABI boundary.
+ *
+ * The first CMD05 round is evaluated once per fibre by the portable reference
+ * before launch. This keeps the initial implementation auditable; on-target
+ * profiling will determine whether a preparation kernel is warranted without
+ * changing work-record or result semantics.
+ */
+#include <keysearcher/cmd05.hpp>
+#include <keysearcher/gpu_provider.h>
+
+#include "../../src/gpu/fibre_schedule.hpp"
+#include "../../src/gpu/fibre_work.hpp"
+#include "fingerprint.hpp"
+#include "identity.hpp"
+#include "kernel.hpp"
+#include "result_validation.hpp"
+
+#include <hip/hip_runtime_api.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifndef KEYSEARCHER_HIP_PROVIDER_BUILD
+#define KEYSEARCHER_HIP_PROVIDER_BUILD "unknown"
+#endif
+
+namespace keysearcher::hip_provider {
+namespace {
+
+constexpr std::size_t kWorkCapacity = 8192U;
+constexpr std::uint64_t kCandidatesPerLaunch = UINT64_C(1) << 22U;
+constexpr std::string_view kProviderName = "hip";
+constexpr std::string_view kProviderVersion = "hip-bitslice-v1";
+
+/* ABI string and runtime-error utilities. */
+
+class HipError final : public std::runtime_error {
+public:
+    HipError(std::string_view operation, hipError_t status)
+        : std::runtime_error(std::string(operation) + ": " +
+                             hipGetErrorString(status))
+    {
+    }
+};
+
+void check_hip(hipError_t status, std::string_view operation)
+{
+    if (status != hipSuccess) {
+        throw HipError(operation, status);
+    }
+}
+
+bool copy_output(char* destination, std::size_t capacity,
+                 std::string_view value)
+{
+    if (destination == nullptr || capacity == 0U || value.size() >= capacity) {
+        return false;
+    }
+    std::memcpy(destination, value.data(), value.size());
+    destination[value.size()] = '\0';
+    return true;
+}
+
+void write_error(char* destination, std::size_t capacity,
+                 std::string_view value)
+{
+    if (destination == nullptr || capacity == 0U) {
+        return;
+    }
+    const std::size_t count = std::min(capacity - 1U, value.size());
+    std::memcpy(destination, value.data(), count);
+    destination[count] = '\0';
+}
+
+std::string stable_id(const hipDeviceProp_t& properties)
+{
+    std::array<std::uint8_t, 16U> uuid{};
+    static_assert(sizeof(properties.uuid.bytes) == uuid.size());
+    for (std::size_t index = 0U; index < uuid.size(); ++index) {
+        uuid[index] = static_cast<std::uint8_t>(properties.uuid.bytes[index]);
+    }
+    return device_stable_id(
+        uuid,
+        static_cast<unsigned>(properties.pciDomainID),
+        static_cast<unsigned>(properties.pciBusID),
+        static_cast<unsigned>(properties.pciDeviceID));
+}
+
+struct DeviceDescription {
+    std::uint32_t runtime_index;
+    hipDeviceProp_t properties;
+    std::string stable_id;
+};
+
+std::vector<DeviceDescription> discover_devices()
+{
+    int count = 0;
+    const hipError_t status = hipGetDeviceCount(&count);
+    if (status == hipErrorNoDevice) {
+        (void)hipGetLastError();
+        return {};
+    }
+    check_hip(status, "enumerate HIP devices");
+    if (count < 0) {
+        throw std::runtime_error("HIP returned a negative device count");
+    }
+
+    std::vector<DeviceDescription> devices;
+    devices.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
+        hipDeviceProp_t properties{};
+        check_hip(hipGetDeviceProperties(&properties, index),
+                  "inspect HIP device");
+        devices.push_back(DeviceDescription{
+            static_cast<std::uint32_t>(index), properties,
+            stable_id(properties),
+        });
+    }
+    return devices;
+}
+
+const std::vector<DeviceDescription>& device_snapshot()
+{
+    /* ABI ordinals and provider_device_index values must describe one stable
+     * view. Re-enumerating independently for each call could bind a saved
+     * index to another GPU after hotplug or runtime reordering. */
+    static const std::vector<DeviceDescription> devices = discover_devices();
+    return devices;
+}
+
+/* HIP resource ownership. Resources are released in reverse construction
+ * order, before the selected device's stream is destroyed. */
+
+class HipStream {
+public:
+    HipStream()
+    {
+        check_hip(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking),
+                  "create HIP stream");
+    }
+
+    ~HipStream()
+    {
+        if (stream_ != nullptr) {
+            (void)hipStreamDestroy(stream_);
+        }
+    }
+
+    HipStream(const HipStream&) = delete;
+    HipStream& operator=(const HipStream&) = delete;
+
+    hipStream_t get() const noexcept { return stream_; }
+
+private:
+    hipStream_t stream_ = nullptr;
+};
+
+template <typename T>
+class DeviceBuffer {
+public:
+    explicit DeviceBuffer(std::size_t count)
+    {
+        if (count == 0U || count >
+                std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            throw std::invalid_argument("invalid HIP allocation element count");
+        }
+        check_hip(hipMalloc(reinterpret_cast<void**>(&data_),
+                            count * sizeof(T)),
+                  "allocate HIP device buffer");
+    }
+
+    ~DeviceBuffer()
+    {
+        if (data_ != nullptr) {
+            (void)hipFree(data_);
+        }
+    }
+
+    DeviceBuffer(const DeviceBuffer&) = delete;
+    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+    T* get() const noexcept { return data_; }
+
+private:
+    T* data_ = nullptr;
+};
+
+class CallbackFailure final : public std::runtime_error {
+public:
+    explicit CallbackFailure(std::string operation)
+        : std::runtime_error(std::move(operation) + " callback failed")
+    {
+    }
+};
+
+/* Canonical work scheduling, launch completion and independent result checks. */
+
+class HipDevice {
+public:
+    explicit HipDevice(const DeviceDescription& description)
+        : runtime_index_(description.runtime_index),
+          properties_(description.properties),
+          stable_id_(description.stable_id),
+          domain_(gpu::build_fibre_domain(gpu::full_byte_positions()))
+    {
+        select();
+        stream_ = std::make_unique<HipStream>();
+    }
+
+    const std::string& identity() const noexcept { return stable_id_; }
+
+    std::string fingerprint() const
+    {
+        int runtime_version = 0;
+        check_hip(hipRuntimeGetVersion(&runtime_version),
+                  "read HIP runtime version");
+        /* Hash all variable-length configuration fields into a versioned,
+         * fixed-size value which always fits the node-visible ABI field. */
+        const std::string fingerprint = configuration_fingerprint(
+            kProviderVersion, KEYSEARCHER_HIP_PROVIDER_BUILD,
+            static_cast<std::uint32_t>(runtime_version),
+            properties_.gcnArchName, 128U);
+        if (fingerprint.size() >= KEYSEARCHER_GPU_VERSION_CAPACITY) {
+            throw std::runtime_error(
+                "HIP configuration fingerprint exceeds ABI capacity");
+        }
+        return fingerprint;
+    }
+
+    std::uint64_t benchmark()
+    {
+        const std::uint64_t group = gpu::canonical_group_number(
+            255U, 255U, 255U, 0U);
+        const std::array<std::uint8_t, 8U> target = {
+            0xFFU, 0xFFU, 0xFFU, 0xFFU,
+            0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        };
+        const keysearcher_gpu_callbacks_v1 callbacks{
+            sizeof(keysearcher_gpu_callbacks_v1), nullptr,
+            discard_candidate, nullptr,
+        };
+        const auto start = std::chrono::steady_clock::now();
+        const SearchEvidence evidence = search(group, group + 1U, target,
+                                               callbacks);
+        const auto nanoseconds = std::chrono::duration_cast<
+            std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+                                     .count();
+        if (nanoseconds <= 0) {
+            throw std::runtime_error("HIP benchmark clock did not advance");
+        }
+        const std::uint64_t rate = evidence.candidates_tested *
+            UINT64_C(1000000000) / static_cast<std::uint64_t>(nanoseconds);
+        return rate == 0U ? 1U : rate;
+    }
+
+    struct SearchEvidence {
+        std::uint64_t candidates_tested;
+        std::uint64_t candidates_found;
+    };
+
+    SearchEvidence search(std::uint64_t first_group, std::uint64_t end_group,
+                          const std::array<std::uint8_t, 8U>& target,
+                          const keysearcher_gpu_callbacks_v1& callbacks)
+    {
+        if (end_group < first_group || end_group > domain_.group_count) {
+            throw std::out_of_range("HIP search fibre interval is invalid");
+        }
+        if (first_group == end_group) {
+            return {0U, 0U};
+        }
+        select();
+
+        DeviceBuffer<gpu::FibreWork> device_work(kWorkCapacity);
+        DeviceBuffer<std::uint16_t> device_pairs(domain_.pair_choices.size());
+        DeviceBuffer<std::uint8_t> device_target(target.size());
+        DeviceBuffer<std::uint64_t> device_match_count(1U);
+        DeviceBuffer<gpu::FibreMatch> device_matches(gpu::kFibreMatchCapacity);
+
+        copy_to_device(device_pairs.get(), domain_.pair_choices.data(),
+                       domain_.pair_choices.size(), "copy HIP pair choices");
+        copy_to_device(device_target.get(), target.data(), target.size(),
+                       "copy HIP target");
+
+        std::vector<gpu::FibreWork> work;
+        work.reserve(kWorkCapacity);
+        std::vector<gpu::FibreMatch> matches(gpu::kFibreMatchCapacity);
+        gpu::FibreWorkSource source(domain_, first_group,
+                                    end_group - first_group);
+        std::uint64_t candidates_tested = 0U;
+        std::uint64_t candidates_found = 0U;
+        std::uint64_t prepared_group =
+            std::numeric_limits<std::uint64_t>::max();
+        std::uint8_t prepared_first_round = 0U;
+
+        for (;;) {
+            work.clear();
+            std::uint64_t launch_candidates = 0U;
+            while (work.size() < kWorkCapacity &&
+                   launch_candidates < kCandidatesPerLaunch) {
+                const std::uint64_t remaining =
+                    kCandidatesPerLaunch - launch_candidates;
+                gpu::FibreWork item{};
+                if (!source.next(&item, static_cast<std::uint32_t>(remaining))) {
+                    break;
+                }
+                if (item.group != prepared_group) {
+                    const cmd05::Key representative =
+                        gpu::key_for_work_candidate(domain_, item, 0U);
+                    prepared_first_round =
+                        cmd05::first_round_output(representative);
+                    prepared_group = item.group;
+                }
+                item.first_round_output = prepared_first_round;
+                launch_candidates += item.candidate_count;
+                work.push_back(item);
+            }
+            if (work.empty()) {
+                break;
+            }
+
+            copy_to_device(device_work.get(), work.data(), work.size(),
+                           "copy HIP work records");
+            check_hip(hipMemsetAsync(device_match_count.get(), 0,
+                                     sizeof(std::uint64_t), stream_->get()),
+                      "clear HIP match count");
+            launch_bitslice_search(
+                device_work.get(), work.size(), device_pairs.get(),
+                device_target.get(), device_match_count.get(),
+                device_matches.get(), stream_->get());
+            check_hip(hipGetLastError(), "launch HIP bitslice search");
+
+            std::uint64_t match_count = 0U;
+            copy_from_device(&match_count, device_match_count.get(), 1U,
+                             "copy HIP match count");
+            check_hip(hipStreamSynchronize(stream_->get()),
+                      "synchronize HIP search");
+            if (match_count > gpu::kFibreMatchCapacity) {
+                throw std::runtime_error(
+                    "HIP match buffer exhausted; partial results rejected");
+            }
+            if (match_count != 0U) {
+                copy_from_device(matches.data(), device_matches.get(),
+                                 static_cast<std::size_t>(match_count),
+                                 "copy HIP matches");
+                check_hip(hipStreamSynchronize(stream_->get()),
+                          "synchronize HIP match copy");
+                candidates_found += validate_and_report_matches(
+                    work, matches.data(), match_count, callbacks);
+            }
+            candidates_tested += launch_candidates;
+            if (callbacks.progress != nullptr &&
+                callbacks.progress(callbacks.context,
+                                   source.completed_groups()) !=
+                    KEYSEARCHER_GPU_STATUS_OK) {
+                throw CallbackFailure("progress");
+            }
+        }
+
+        return {candidates_tested, candidates_found};
+    }
+
+private:
+    static keysearcher_gpu_status discard_candidate(void*, const std::uint8_t[7])
+    {
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+
+    void select() const
+    {
+        check_hip(hipSetDevice(static_cast<int>(runtime_index_)),
+                  "select HIP device");
+        hipDeviceProp_t current{};
+        check_hip(hipGetDeviceProperties(
+                      &current, static_cast<int>(runtime_index_)),
+                  "recheck HIP device identity");
+        if (stable_id(current) != stable_id_) {
+            throw std::runtime_error(
+                "HIP device index no longer identifies the enumerated GPU");
+        }
+    }
+
+    template <typename T>
+    void copy_to_device(T* destination, const T* source, std::size_t count,
+                        std::string_view operation)
+    {
+        check_hip(hipMemcpyAsync(destination, source, count * sizeof(T),
+                                 hipMemcpyHostToDevice, stream_->get()),
+                  operation);
+    }
+
+    template <typename T>
+    void copy_from_device(T* destination, const T* source, std::size_t count,
+                          std::string_view operation)
+    {
+        check_hip(hipMemcpyAsync(destination, source, count * sizeof(T),
+                                 hipMemcpyDeviceToHost, stream_->get()),
+                  operation);
+    }
+
+    std::uint64_t validate_and_report_matches(
+        const std::vector<gpu::FibreWork>& work, gpu::FibreMatch* matches,
+        std::uint64_t match_count,
+        const keysearcher_gpu_callbacks_v1& callbacks) const
+    {
+        const std::vector<cmd05::Key> keys = validate_matches(
+            domain_, work, matches, match_count);
+        for (const cmd05::Key& key : keys) {
+            if (callbacks.candidate(callbacks.context, key.data()) !=
+                KEYSEARCHER_GPU_STATUS_OK) {
+                throw CallbackFailure("candidate");
+            }
+        }
+        return match_count;
+    }
+
+    std::uint32_t runtime_index_;
+    hipDeviceProp_t properties_{};
+    std::string stable_id_;
+    gpu::FibreDomain domain_;
+    std::unique_ptr<HipStream> stream_;
+};
+
+DeviceDescription selected_device(std::uint32_t runtime_index)
+{
+    const std::vector<DeviceDescription>& devices = device_snapshot();
+    auto selected = devices.begin();
+    while (selected != devices.end() &&
+           selected->runtime_index != runtime_index) {
+        ++selected;
+    }
+    if (selected == devices.end()) {
+        throw std::out_of_range("HIP device index is unavailable");
+    }
+    return *selected;
+}
+
+std::string device_error(void* handle, const std::exception& cause)
+{
+    return "HIP device " + static_cast<HipDevice*>(handle)->identity() +
+           ": " + cause.what();
+}
+
+/* GPU-provider ABI v1 operations. Every exception is translated before it can
+ * cross the C boundary. */
+
+keysearcher_gpu_status enumerate_device(
+    std::uint32_t ordinal, keysearcher_gpu_device_info_v1* output,
+    char* error, std::size_t error_capacity)
+{
+    if (output == nullptr || output->struct_size < sizeof(*output)) {
+        write_error(error, error_capacity, "invalid HIP device output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const std::vector<DeviceDescription>& devices = device_snapshot();
+        if (ordinal >= devices.size()) {
+            return KEYSEARCHER_GPU_STATUS_END;
+        }
+        const DeviceDescription& device = devices[ordinal];
+        if (!copy_output(output->stable_id, sizeof(output->stable_id),
+                         device.stable_id) ||
+            !copy_output(output->display_name, sizeof(output->display_name),
+                         device.properties.name)) {
+            throw std::runtime_error("HIP device identity exceeds ABI capacity");
+        }
+        output->provider_device_index = device.runtime_index;
+        output->compute_major =
+            static_cast<std::uint32_t>(device.properties.major);
+        output->compute_minor =
+            static_cast<std::uint32_t>(device.properties.minor);
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status create_device(
+    std::uint32_t runtime_index, void** output,
+    char* error, std::size_t error_capacity)
+{
+    if (output == nullptr) {
+        write_error(error, error_capacity, "HIP device handle output is null");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *output = nullptr;
+    try {
+        *output = new HipDevice(selected_device(runtime_index));
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+void destroy_device(void* handle)
+{
+    delete static_cast<HipDevice*>(handle);
+}
+
+keysearcher_gpu_status configuration_fingerprint(
+    void* handle, char* output, std::size_t output_capacity,
+    char* error, std::size_t error_capacity)
+{
+    if (handle == nullptr) {
+        write_error(error, error_capacity, "HIP device handle is null");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        if (!copy_output(output, output_capacity,
+                         static_cast<HipDevice*>(handle)->fingerprint())) {
+            throw std::invalid_argument("invalid HIP fingerprint output");
+        }
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::invalid_argument& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(handle, cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status benchmark_device(
+    void* handle, std::uint64_t* rate,
+    char* error, std::size_t error_capacity)
+{
+    if (handle == nullptr || rate == nullptr) {
+        write_error(error, error_capacity, "invalid HIP benchmark output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        *rate = static_cast<HipDevice*>(handle)->benchmark();
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(handle, cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status search_device(
+    void* handle, const keysearcher_gpu_search_request_v1* request,
+    const keysearcher_gpu_callbacks_v1* callbacks,
+    keysearcher_gpu_search_result_v1* result,
+    char* error, std::size_t error_capacity)
+{
+    if (handle == nullptr || request == nullptr || callbacks == nullptr ||
+        result == nullptr || request->struct_size < sizeof(*request) ||
+        callbacks->struct_size < sizeof(*callbacks) ||
+        result->struct_size < sizeof(*result) ||
+        callbacks->candidate == nullptr) {
+        write_error(error, error_capacity, "invalid HIP search request");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        std::array<std::uint8_t, 8U> target{};
+        std::copy(std::begin(request->target), std::end(request->target),
+                  target.begin());
+        const HipDevice::SearchEvidence evidence =
+            static_cast<HipDevice*>(handle)->search(
+                request->first_group, request->end_group, target, *callbacks);
+        result->candidates_tested = evidence.candidates_tested;
+        result->candidates_found = evidence.candidates_found;
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const CallbackFailure& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+    } catch (const std::out_of_range& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(handle, cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+}  // namespace
+}  // namespace keysearcher::hip_provider
+
+extern "C" __attribute__((visibility("default"))) keysearcher_gpu_status
+keysearcher_gpu_provider_query(
+    std::uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    std::size_t table_size, char* error, std::size_t error_capacity)
+{
+    using namespace keysearcher::hip_provider;
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+        provider == nullptr || table_size < sizeof(*provider)) {
+        write_error(error, error_capacity,
+                    "HIP provider does not support requested ABI");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *provider = keysearcher_gpu_provider_v1{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1,
+        kProviderName.data(), kProviderVersion.data(), enumerate_device,
+        create_device, destroy_device, configuration_fingerprint,
+        benchmark_device, search_device,
+    };
+    return KEYSEARCHER_GPU_STATUS_OK;
+}

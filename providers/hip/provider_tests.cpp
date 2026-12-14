@@ -1,0 +1,253 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Device-independent ABI test for the real HIP shared library. CI has no AMD
+ * device, so successful zero-device discovery is a required result rather
+ * than being presented as hardware qualification.
+ */
+#include <keysearcher/gpu_provider.h>
+
+#include "fingerprint.hpp"
+#include "identity.hpp"
+#include "result_validation.hpp"
+#include "ternary.hpp"
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using ProviderQuery = keysearcher_gpu_status (*)(
+    std::uint32_t, keysearcher_gpu_provider_v1*, std::size_t,
+    char*, std::size_t);
+
+ProviderQuery load_query(void* library)
+{
+    dlerror();
+    void* symbol = dlsym(library, "keysearcher_gpu_provider_query");
+    const char* error = dlerror();
+    if (error != nullptr || symbol == nullptr) {
+        throw std::runtime_error(error == nullptr
+            ? "provider query symbol is null" : error);
+    }
+    static_assert(sizeof(symbol) == sizeof(ProviderQuery));
+    ProviderQuery query = nullptr;
+    std::memcpy(&query, &symbol, sizeof(query));
+    return query;
+}
+
+void test_identity_policy()
+{
+    std::array<std::uint8_t, 16U> uuid{};
+    uuid[0] = 0x12U;
+    uuid[15] = 0xABU;
+    if (keysearcher::hip_provider::device_stable_id(uuid, 1U, 2U, 3U) !=
+        "hip-120000000000000000000000000000ab") {
+        throw std::runtime_error("HIP UUID identity encoding is incorrect");
+    }
+    uuid.fill(0U);
+    if (keysearcher::hip_provider::device_stable_id(
+            uuid, 0x1234U, 0x56U, 0x78U) != "hip-pci-1234-56-78") {
+        throw std::runtime_error("HIP PCI identity fallback is incorrect");
+    }
+}
+
+void test_fingerprint_policy()
+{
+    const std::string long_field(4096U, 'x');
+    const std::string first =
+        keysearcher::hip_provider::configuration_fingerprint(
+            "hip-bitslice-v1", long_field, 70201U, long_field, 128U);
+    const std::string repeat =
+        keysearcher::hip_provider::configuration_fingerprint(
+            "hip-bitslice-v1", long_field, 70201U, long_field, 128U);
+    const std::string changed =
+        keysearcher::hip_provider::configuration_fingerprint(
+            "hip-bitslice-v1", long_field, 70202U, long_field, 128U);
+    if (first.size() != 21U || first != repeat || first == changed) {
+        throw std::runtime_error(
+            "HIP bounded fingerprint is unstable or omits a field");
+    }
+}
+
+keysearcher::gpu::FibreMatch valid_test_match(
+    const keysearcher::gpu::FibreDomain& domain,
+    const keysearcher::gpu::FibreWork& work)
+{
+    keysearcher::gpu::FibreMatch match{};
+    match.group = work.group;
+    match.candidate = work.first_candidate;
+    const keysearcher::cmd05::Key key =
+        keysearcher::gpu::key_for_work_candidate(domain, work, 0U);
+    std::copy(key.begin(), key.end(), std::begin(match.key));
+    return match;
+}
+
+void require_invalid_matches(
+    const keysearcher::gpu::FibreDomain& domain,
+    const std::vector<keysearcher::gpu::FibreWork>& work,
+    std::vector<keysearcher::gpu::FibreMatch> matches,
+    const char* description)
+{
+    bool rejected = false;
+    try {
+        (void)keysearcher::hip_provider::validate_matches(
+            domain, work, matches.data(), matches.size());
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    if (!rejected) {
+        throw std::runtime_error(std::string("HIP accepted ") + description);
+    }
+}
+
+void test_result_validation_policy()
+{
+    std::vector<std::vector<std::uint8_t>> positions(7U);
+    for (auto& position : positions) {
+        position.push_back(0U);
+    }
+    const keysearcher::gpu::FibreDomain domain =
+        keysearcher::gpu::build_fibre_domain(positions);
+    keysearcher::gpu::FibreWorkSource source(domain, 0U, 1U);
+    keysearcher::gpu::FibreWork item{};
+    if (!source.next(&item, 1U)) {
+        throw std::runtime_error("HIP validation fixture produced no work");
+    }
+    const std::vector<keysearcher::gpu::FibreWork> work{item};
+    const keysearcher::gpu::FibreMatch valid = valid_test_match(domain, item);
+
+    std::vector<keysearcher::gpu::FibreMatch> valid_records{valid};
+    const std::vector<keysearcher::cmd05::Key> keys =
+        keysearcher::hip_provider::validate_matches(
+            domain, work, valid_records.data(), valid_records.size());
+    if (keys.size() != 1U) {
+        throw std::runtime_error("HIP rejected a valid match record");
+    }
+
+    require_invalid_matches(domain, work, {valid, valid},
+                            "duplicate match records");
+    keysearcher::gpu::FibreMatch outside = valid;
+    ++outside.group;
+    require_invalid_matches(domain, work, {outside},
+                            "a match outside the launched work");
+    keysearcher::gpu::FibreMatch malformed = valid;
+    malformed.key[0] ^= 1U;
+    require_invalid_matches(domain, work, {malformed},
+                            "a malformed match key");
+}
+
+template <unsigned TruthTable>
+bool test_ternary_tables()
+{
+    constexpr std::uint32_t kInput2 = 0xF0U;
+    constexpr std::uint32_t kInput1 = 0xCCU;
+    constexpr std::uint32_t kInput0 = 0xAAU;
+    const std::uint32_t actual =
+        keysearcher::hip_provider::portable_ternary<
+            static_cast<std::uint8_t>(TruthTable)>(
+                kInput2, kInput1, kInput0) & 0xFFU;
+    if (actual != TruthTable) {
+        std::cerr << "HIP ternary table " << TruthTable << " produced "
+                  << actual << '\n';
+        return false;
+    }
+    if constexpr (TruthTable == 255U) {
+        return true;
+    } else {
+        return test_ternary_tables<TruthTable + 1U>();
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) {
+        std::cerr << "usage: hip_provider_tests PROVIDER\n";
+        return EXIT_FAILURE;
+    }
+    if (!test_ternary_tables<0U>()) {
+        return EXIT_FAILURE;
+    }
+
+    try {
+        test_identity_policy();
+        test_fingerprint_policy();
+        test_result_validation_policy();
+    } catch (const std::exception& cause) {
+        std::cerr << cause.what() << '\n';
+        return EXIT_FAILURE;
+    }
+
+    void* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        std::cerr << "cannot load HIP provider: " << dlerror() << '\n';
+        return EXIT_FAILURE;
+    }
+
+    try {
+        const ProviderQuery query = load_query(library);
+        std::array<char, 512U> error{};
+        keysearcher_gpu_provider_v1 provider{};
+        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V1 + 1U, &provider,
+                  sizeof(provider), error.data(), error.size()) !=
+                KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
+            error.front() == '\0') {
+            throw std::runtime_error(
+                "HIP provider accepted an unsupported ABI without a diagnostic");
+        }
+
+        error.fill('\0');
+        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider,
+                  sizeof(provider), error.data(), error.size()) !=
+                KEYSEARCHER_GPU_STATUS_OK ||
+            provider.struct_size < sizeof(provider) ||
+            provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+            std::strcmp(provider.provider_name, "hip") != 0 ||
+            std::strcmp(provider.provider_version, "hip-bitslice-v1") != 0 ||
+            provider.enumerate_device == nullptr ||
+            provider.create_device == nullptr ||
+            provider.destroy_device == nullptr ||
+            provider.configuration_fingerprint == nullptr ||
+            provider.benchmark == nullptr || provider.search == nullptr) {
+            throw std::runtime_error("HIP provider returned an invalid ABI table");
+        }
+
+        keysearcher_gpu_device_info_v1 invalid{};
+        if (provider.enumerate_device(0U, &invalid, error.data(), error.size()) !=
+                KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT) {
+            throw std::runtime_error(
+                "HIP enumeration accepted a short output structure");
+        }
+
+        keysearcher_gpu_device_info_v1 device{};
+        device.struct_size = sizeof(device);
+        error.fill('\0');
+        const keysearcher_gpu_status discovery = provider.enumerate_device(
+            0U, &device, error.data(), error.size());
+        if (discovery != KEYSEARCHER_GPU_STATUS_END) {
+            throw std::runtime_error(
+                "device-free CI did not produce normal empty HIP discovery: " +
+                std::string(error.data()));
+        }
+    } catch (const std::exception& cause) {
+        (void)dlclose(library);
+        std::cerr << cause.what() << '\n';
+        return EXIT_FAILURE;
+    }
+
+    (void)dlclose(library);
+    std::cout << "HIP provider ABI and zero-device tests passed\n";
+    return EXIT_SUCCESS;
+}

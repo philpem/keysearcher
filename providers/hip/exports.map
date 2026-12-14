@@ -1,0 +1,6 @@
+{
+    global:
+        keysearcher_gpu_provider_query;
+    local:
+        *;
+};
