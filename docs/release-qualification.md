@@ -146,7 +146,7 @@ python3 scripts/qualify-release.py "$package.tar.gz" \
   --report "$package.cuda.qualification.json"
 
 python3 scripts/qualify-release.py "$package.tar.gz" \
-  --backend-kind fpga --runtime-label protocol-v2-build-00020007 \
+  --backend-kind fpga --runtime-label protocol-v2-build-00020008 \
   --fpga qualification=uart:/dev/ttyUSB0 \
   --report "$package.fpga.qualification.json"
 ```
@@ -165,7 +165,7 @@ gh release upload "$tag" \
 
 Promotion accepts only the tag. Required backends and the 600-second minimum
 come from `packaging/release-qualification-policy.json`; they are not workflow
-inputs. That policy also requires FPGA build 00020007 with its five-tile,
+inputs. That policy also requires FPGA build 00020008 with its five-tile,
 360-lane, telemetry-enabled capability fingerprint and checks the packaged
 bitfile's SHA-256.
 The workflow downloads release assets again, checks the archive checksum and

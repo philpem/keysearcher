@@ -20,7 +20,7 @@ FPGA_BITFILE = (
     ROOT
     / "fpga"
     / "bitstreams"
-    / "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit"
+    / "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
 )
 SPEC = importlib.util.spec_from_file_location("validate_release_promotion", SCRIPT)
 if SPEC is None or SPEC.loader is None:
@@ -72,9 +72,9 @@ def qualification_report(kind: str, digest: str) -> dict:
     else:
         configuration_names = ["selected"]
         if kind == "fpga":
-            provider_version = "fpga-uart-v2.build-00020007"
+            provider_version = "fpga-uart-v2.build-00020008"
             configuration_class = (
-                "fpga-uart-v2.build-00020007.tiles-5.lanes-360.clocks-"
+                "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
                 "100000000-150000000.features-0000003f"
             )
         else:
@@ -140,7 +140,7 @@ def create_archive(
             bitfile,
             arcname=(
                 f"{root.name}/fpga/bitstreams/"
-                "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit"
+                "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
             ),
         )
     return archive
@@ -264,8 +264,8 @@ class ReleasePromotionTests(unittest.TestCase):
 
     def test_required_fpga_identity_and_bitfile_are_enforced(self) -> None:
         mutations = {
-            "provider_version": "fpga-uart-v2.build-00020006",
-            "configuration_class": "fpga-uart-v2.build-00020007.tiles-4",
+            "provider_version": "fpga-uart-v2.build-00020007",
+            "configuration_class": "fpga-uart-v2.build-00020008.tiles-4",
         }
         for field, value in mutations.items():
             with self.subTest(field=field):

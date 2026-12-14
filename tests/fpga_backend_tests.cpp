@@ -119,7 +119,7 @@ void answer_information_request(int descriptor)
         throw std::runtime_error("backend sent an invalid information request");
     }
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x07U, 0x00U, 0x02U, 0x00U, 0x05U,
+        0xA5U, 0x5AU, 0x02U, 0x00U, 0x08U, 0x00U, 0x02U, 0x00U, 0x05U,
         0x68U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
         0x08U, 0x3FU, 0x00U, 0x00U, 0x00U,
     };
@@ -235,9 +235,9 @@ int main()
     try {
         std::unique_ptr<keysearcher::FpgaBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
-        if (backend->backend_version() != "fpga-uart-v2.build-00020007" ||
+        if (backend->backend_version() != "fpga-uart-v2.build-00020008" ||
             backend->configuration_fingerprint() !=
-                "fpga-uart-v2.build-00020007.tiles-5.lanes-360.clocks-"
+                "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
                 "100000000-150000000.features-0000003f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");

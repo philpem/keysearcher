@@ -44,14 +44,12 @@ main() {
     printf '%s\n' 'core-linux-x86_64' > "$output_directory/RELEASE_PROFILE"
 
     # FPGA programming images are release inputs rather than products of the
-    # client container build. Keep all qualified images and their operator
-    # notes beside the executable, then independently verify the copied bytes.
+    # client container build. Keep the corrected qualified image and its
+    # operator handover beside the executable, then independently verify it.
     mkdir -p "$output_directory/fpga/bitstreams"
     cp fpga/bitstreams/README.md \
-       fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit \
-       fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_00020006.bit \
-       fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit \
-       fpga/bitstreams/cmd05_fibre_ctrl448_protocol_v2_00020002.bit \
+       fpga/bitstreams/CLIENT_HANDOVER_00020008.md \
+       fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit \
        "$output_directory/fpga/bitstreams/"
     (
         cd "$output_directory/fpga/bitstreams"
