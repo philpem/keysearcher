@@ -233,9 +233,9 @@ failure fails the command.
 The common smoke stage also searches a three-fibre interval and requires
 strictly increasing progress ending at the exact interval boundary.
 
-The randomized GPU conformance stage then generates four ephemeral random bytes and
-derives a key in a maximum-size fibre by making each mirrored byte pair sum to
-255. It searches all 16,777,216 candidates for the portable reference output.
+The maximum-fibre conformance stage then generates four ephemeral random bytes
+and derives a key in a maximum-size fibre by making each mirrored byte pair sum
+to 255. It searches all 16,777,216 candidates for the portable reference output.
 A second, one-candidate fibre is selected only after the reference confirms
 that it cannot match the same output. The random key is neither printed nor
 sent to the control plane. This guarantees that bounded accelerator launches,
@@ -356,7 +356,8 @@ Before release, an unowned Intel Arc Pro machine must run:
 - server-issued positive and negative diagnostics;
 - the first three duplicated canonical work units with matching counts and
   results from an independently verified backend;
-- boundary intervals containing partial launch batches and a largest fibre;
+- boundary intervals containing partial launch batches and a maximum-size
+  fibre;
 - a sustained search long enough to expose asynchronous failures, throttling,
   and result-buffer reuse defects; and
 - startup with the Intel device disabled or driver unavailable, confirming
