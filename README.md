@@ -259,6 +259,10 @@ or bypass initial duplicate work and later audit policy. In particular, an
 untrusted host can fabricate local output, so operators must not use a PASS as
 evidence that a third-party node is honest.
 
+Release engineers must qualify the exact packaged archive rather than a nearby
+build. The states, privacy boundary, ten-minute soak and machine-readable report
+procedure are defined in [Client release qualification](docs/release-qualification.md).
+
 FPGAs are never probed or inferred from generic serial devices. Each repeated
 `--fpga NAME=uart:/absolute/path` option creates an independently recoverable
 executor named by the operator; stable `/dev/serial/by-id` paths are strongly

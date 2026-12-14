@@ -29,6 +29,20 @@ main() {
         .
     (cd "$output_directory" && sha256sum --check SHA256SUMS)
 
+    # Bind later hardware-qualification evidence to the exact source used for
+    # this artifact. Source archives can supply the revision explicitly; Git
+    # checkouts use the checked-out commit rather than a branch name.
+    local source_revision=${KEYSEARCHER_SOURCE_REVISION:-}
+    if [[ -z "$source_revision" ]]; then
+        source_revision=$(git rev-parse HEAD)
+    fi
+    if [[ ! "$source_revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo "invalid source revision: $source_revision" >&2
+        return 2
+    fi
+    printf '%s\n' "$source_revision" > "$output_directory/SOURCE_REVISION"
+    printf '%s\n' 'core-linux-x86_64' > "$output_directory/RELEASE_PROFILE"
+
     # FPGA programming images are release inputs rather than products of the
     # client container build. Keep both qualified images and their operator
     # notes beside the executable, then independently verify the copied bytes.
@@ -40,6 +54,13 @@ main() {
     (
         cd "$output_directory/fpga/bitstreams"
         sha256sum *.bit > SHA256SUMS
+        sha256sum --check SHA256SUMS
+    )
+
+    (
+        cd "$output_directory"
+        sha256sum keysearcher-linux-x86_64 SOURCE_REVISION RELEASE_PROFILE \
+            > SHA256SUMS
         sha256sum --check SHA256SUMS
     )
 }

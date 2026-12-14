@@ -23,6 +23,7 @@
 #include "http_tls.hpp"
 #include "node_state.hpp"
 #include "platform.hpp"
+#include "self_test_report.hpp"
 #include "worker_state.hpp"
 
 #include <curl/curl.h>
@@ -820,6 +821,13 @@ enum class GpuOptionMode {
     disabled,
 };
 
+enum class OfflineTestMode {
+    none,
+    human,
+    json,
+    conformance_json,
+};
+
 struct Options {
     std::string server;
     std::filesystem::path state_path;
@@ -833,9 +841,59 @@ struct Options {
     bool backend_option_set = false;
     GpuOptionMode gpu_option_mode = GpuOptionMode::unspecified;
     bool list_devices = false;
-    bool self_test_only = false;
+    OfflineTestMode offline_test = OfflineTestMode::none;
+    std::string qualification_backend;
     bool register_only = false;
 };
+
+void configure_qualification_selection(Options& options)
+{
+    if (options.backend_option_set) {
+        throw std::invalid_argument(
+            "--qualification-backend cannot be combined with --backend");
+    }
+    options.executor_selection.enable_cpu =
+        options.qualification_backend == "cpu";
+    options.executor_selection.enable_gpus =
+        options.qualification_backend == "cuda" ||
+        options.qualification_backend == "hip" ||
+        options.qualification_backend == "sycl";
+    options.executor_selection.enable_fpgas =
+        options.qualification_backend == "fpga";
+    options.executor_selection.require_cpu =
+        options.executor_selection.enable_cpu;
+    options.executor_selection.require_gpu =
+        options.executor_selection.enable_gpus;
+    if (options.executor_selection.enable_gpus) {
+        options.executor_selection.gpu_provider_names = {
+            options.qualification_backend};
+    }
+    if (options.executor_selection.enable_fpgas &&
+        options.executor_selection.fpgas.empty()) {
+        throw std::invalid_argument(
+            "FPGA qualification requires at least one --fpga configuration");
+    }
+    if (!options.executor_selection.enable_fpgas &&
+        !options.executor_selection.fpgas.empty()) {
+        throw std::invalid_argument(
+            "--fpga is valid only for FPGA qualification");
+    }
+    if (!options.executor_selection.enable_gpus &&
+        options.gpu_option_mode == GpuOptionMode::enabled) {
+        throw std::invalid_argument(
+            "GPU selection options require CUDA, HIP or SYCL qualification");
+    }
+}
+
+void select_offline_test(Options& options, OfflineTestMode mode,
+                         std::string_view option)
+{
+    if (options.offline_test != OfflineTestMode::none) {
+        throw std::invalid_argument(
+            "offline test modes cannot be combined: " + std::string(option));
+    }
+    options.offline_test = mode;
+}
 
 unsigned parse_cpu_thread_count(std::string_view value)
 {
@@ -871,7 +929,8 @@ Options parse_options(int argc, char** argv)
              argument == "--state-dir" || argument == "--gpus" ||
              argument == "--gpu" || argument == "--fpga" ||
              argument == "--backend" || argument == "--cpu-threads" ||
-             argument == "--cpu-priority" || argument == "--cpu-min-rate") &&
+             argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
+             argument == "--qualification-backend") &&
             index + 1 < argc) {
             const std::string value = argv[++index];
             if (argument == "--server") {
@@ -883,6 +942,13 @@ Options parse_options(int argc, char** argv)
             } else if (argument == "--backend") {
                 options.backends = keysearcher::parse_backend_selection(value);
                 options.backend_option_set = true;
+            } else if (argument == "--qualification-backend") {
+                if (value != "cpu" && value != "cuda" && value != "hip" &&
+                    value != "sycl" && value != "fpga") {
+                    throw std::invalid_argument(
+                        "--qualification-backend accepts cpu, cuda, hip, sycl or fpga");
+                }
+                options.qualification_backend = value;
             } else if (argument == "--gpus") {
                 if (value != "auto") {
                     throw std::invalid_argument("--gpus accepts only auto");
@@ -939,14 +1005,19 @@ Options parse_options(int argc, char** argv)
         } else if (argument == "--list-devices") {
             options.list_devices = true;
         } else if (argument == "--self-test") {
-            options.self_test_only = true;
+            select_offline_test(options, OfflineTestMode::human, argument);
+        } else if (argument == "--self-test-json") {
+            select_offline_test(options, OfflineTestMode::json, argument);
+        } else if (argument == "--qualification-test-json") {
+            select_offline_test(
+                options, OfflineTestMode::conformance_json, argument);
         } else {
             throw std::invalid_argument("unknown or incomplete argument: " + argument);
         }
     }
     const bool has_state_file = !options.state_path.empty();
     const bool has_state_directory = !options.state_directory.empty();
-    if (!options.list_devices && !options.self_test_only &&
+    if (!options.list_devices && options.offline_test == OfflineTestMode::none &&
         (options.server.empty() || has_state_file == has_state_directory)) {
         throw std::invalid_argument(
             "usage: keysearcher_worker --server URL "
@@ -956,14 +1027,26 @@ Options parse_options(int argc, char** argv)
             "[--gpus auto | --no-gpus] "
             "[--gpu DEVICE-ID] [--require-gpu] "
             "[--fpga NAME=uart:/absolute/device/path] [--list-devices] "
-            "[--self-test] [--register-only]");
+            "[--self-test | --self-test-json | --qualification-test-json] "
+            "[--qualification-backend KIND] "
+            "[--register-only]");
     }
-    if (options.self_test_only &&
+    if (options.offline_test != OfflineTestMode::none &&
         (!options.server.empty() || has_state_file || has_state_directory ||
          options.register_only || options.list_devices)) {
         throw std::invalid_argument(
             "--self-test is an offline mode and cannot be combined with "
             "--server, --state, --state-dir, --register-only or --list-devices");
+    }
+    if (options.offline_test == OfflineTestMode::conformance_json &&
+        options.qualification_backend.empty()) {
+        throw std::invalid_argument(
+            "--qualification-test-json requires --qualification-backend");
+    }
+    if (options.offline_test != OfflineTestMode::conformance_json &&
+        !options.qualification_backend.empty()) {
+        throw std::invalid_argument(
+            "--qualification-backend requires --qualification-test-json");
     }
     if (has_state_file && keysearcher::platform::requires_private_state_directory()) {
         throw std::invalid_argument(
@@ -974,6 +1057,9 @@ Options parse_options(int argc, char** argv)
         options.gpu_option_mode != GpuOptionMode::unspecified) {
         throw std::invalid_argument(
             "--backend cannot be combined with GPU discovery options");
+    }
+    if (options.offline_test == OfflineTestMode::conformance_json) {
+        configure_qualification_selection(options);
     }
     if (options.backend_option_set) {
         const bool has_cpu =
@@ -1137,12 +1223,35 @@ std::optional<keysearcher::BackendSelfTestReport> qualify_gpu_backend(
         backend, random_self_test_key());
 }
 
+keysearcher::OfflineSelfTestExecutorReport failed_self_test_report(
+    const keysearcher::ExecutorSpec& executor,
+    const keysearcher::SearchBackend* backend)
+{
+    if (backend != nullptr) {
+        return keysearcher::OfflineSelfTestExecutorReport{
+            std::string(backend->kind()),
+            std::string(backend->backend_version()),
+            std::string(backend->configuration_fingerprint()), std::nullopt,
+            std::nullopt, std::nullopt,
+            "backend self-test failed; see standard error"};
+    }
+    return keysearcher::OfflineSelfTestExecutorReport{
+        std::string(keysearcher::backend_kind_name(executor.backend_kind)),
+        "unavailable", "unavailable", std::nullopt, std::nullopt,
+        std::nullopt, "backend self-test failed; see standard error"};
+}
+
 bool run_offline_self_tests(
     const std::vector<keysearcher::ExecutorSpec>& executors,
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
-    const keysearcher::GpuProviderRegistry& gpu_providers)
+    const keysearcher::GpuProviderRegistry& gpu_providers,
+    OfflineTestMode mode)
 {
+    const bool json_output = mode != OfflineTestMode::human;
+    const bool conformance_test = mode == OfflineTestMode::conformance_json;
     bool passed = true;
+    std::vector<keysearcher::OfflineSelfTestExecutorReport> structured_reports;
+    structured_reports.reserve(executors.size());
     for (const keysearcher::ExecutorSpec& executor : executors) {
         const ExecutorPresentation presentation =
             describe_executor(executor, discovered_gpus);
@@ -1153,19 +1262,37 @@ bool run_offline_self_tests(
                     executor.cpu_idle_priority);
             }
             backend = make_backend(executor, gpu_providers);
-            const keysearcher::BackendSelfTestReport report =
-                keysearcher::run_backend_self_test(*backend);
-            const std::optional<keysearcher::BackendSelfTestReport>
+            std::optional<keysearcher::BackendSelfTestReport> report;
+            std::optional<keysearcher::BackendSelfTestReport>
+                randomized_report;
+            std::optional<keysearcher::BackendConformanceTestReport>
+                conformance_report;
+            if (conformance_test) {
+                conformance_report = keysearcher::run_backend_conformance_test(
+                    *backend, random_self_test_key());
+            } else {
+                report = keysearcher::run_backend_self_test(*backend);
                 randomized_report = qualify_gpu_backend(executor, *backend);
-            std::cout << self_test_summary(presentation.stable_id,
-                                          presentation.display_name, *backend,
-                                          report);
-            if (randomized_report) {
-                std::cout << randomized_self_test_summary(*randomized_report);
             }
-            std::cout << '\n';
+            structured_reports.push_back(
+                keysearcher::OfflineSelfTestExecutorReport{
+                    std::string(backend->kind()),
+                    std::string(backend->backend_version()),
+                    std::string(backend->configuration_fingerprint()), report,
+                    randomized_report, conformance_report, std::nullopt});
+            if (!json_output) {
+                std::cout << self_test_summary(presentation.stable_id,
+                                              presentation.display_name,
+                                              *backend, *report);
+                if (randomized_report) {
+                    std::cout << randomized_self_test_summary(*randomized_report);
+                }
+                std::cout << '\n';
+            }
         } catch (const std::exception& error) {
             passed = false;
+            structured_reports.push_back(
+                failed_self_test_report(executor, backend.get()));
             std::ostringstream output;
             output << "FAIL"
                    << "\tstable_id=" << presentation.stable_id
@@ -1184,6 +1311,11 @@ bool run_offline_self_tests(
             output << "\terror=" << error.what();
             std::cerr << output.str() << '\n';
         }
+    }
+    if (json_output) {
+        std::cout << keysearcher::serialize_self_test_report(
+                         kWorkerVersion, structured_reports)
+                  << '\n';
     }
     return passed;
 }
@@ -1307,9 +1439,10 @@ int main(int argc, char** argv)
             keysearcher::resolve_executor_specs(
                 options.executor_selection, discovered_gpus, options.cpu_threads,
                 options.cpu_idle_priority);
-        if (options.self_test_only) {
+        if (options.offline_test != OfflineTestMode::none) {
             return run_offline_self_tests(
-                       executor_specs, discovered_gpus, gpu_providers)
+                       executor_specs, discovered_gpus, gpu_providers,
+                       options.offline_test)
                        ? EXIT_SUCCESS
                        : EXIT_FAILURE;
         }
