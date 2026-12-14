@@ -21,7 +21,9 @@ namespace {
 void check_cuda(cudaError_t status, const char* operation)
 {
     if (status != cudaSuccess) {
-        throw std::runtime_error(std::string(operation) + ": " +
+        throw std::runtime_error(std::string(operation) + " (cuda_status=" +
+                                 std::to_string(static_cast<int>(status)) +
+                                 "): " +
                                  cudaGetErrorString(status));
     }
 }

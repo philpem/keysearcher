@@ -21,17 +21,7 @@ main() {
     fi
     mkdir -p "$output_directory"
 
-    docker buildx build \
-        --platform linux/amd64 \
-        --file packaging/core/Dockerfile \
-        --target artifact \
-        --output "type=local,dest=$output_directory" \
-        .
-    (cd "$output_directory" && sha256sum --check SHA256SUMS)
-
-    # Bind later hardware-qualification evidence to the exact source used for
-    # this artifact. Source archives can supply the revision explicitly; Git
-    # checkouts use the checked-out commit rather than a branch name.
+    # The executable reports the same immutable revision recorded beside it.
     local source_revision=${KEYSEARCHER_SOURCE_REVISION:-}
     if [[ -z "$source_revision" ]]; then
         source_revision=$(git rev-parse HEAD)
@@ -40,6 +30,19 @@ main() {
         echo "invalid source revision: $source_revision" >&2
         return 2
     fi
+
+    docker buildx build \
+        --platform linux/amd64 \
+        --file packaging/core/Dockerfile \
+        --build-arg "KEYSEARCHER_SOURCE_REVISION=$source_revision" \
+        --target artifact \
+        --output "type=local,dest=$output_directory" \
+        .
+    (cd "$output_directory" && sha256sum --check SHA256SUMS)
+
+    # Bind later hardware-qualification evidence to the exact source used for
+    # this artifact. Source archives can supply the revision explicitly; Git
+    # checkouts use the checked-out commit rather than a branch name.
     printf '%s\n' "$source_revision" > "$output_directory/SOURCE_REVISION"
     printf '%s\n' 'core-linux-x86_64' > "$output_directory/RELEASE_PROFILE"
 

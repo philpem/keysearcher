@@ -2,6 +2,17 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
+set(KEYSEARCHER_SOURCE_REVISION "unknown" CACHE STRING
+    "Git revision embedded in field diagnostic reports")
+string(LENGTH "${KEYSEARCHER_SOURCE_REVISION}" KEYSEARCHER_SOURCE_REVISION_LENGTH)
+if(NOT KEYSEARCHER_SOURCE_REVISION STREQUAL "unknown" AND
+        (NOT KEYSEARCHER_SOURCE_REVISION MATCHES "^[0-9a-f]+$" OR
+         (NOT KEYSEARCHER_SOURCE_REVISION_LENGTH EQUAL 40 AND
+          NOT KEYSEARCHER_SOURCE_REVISION_LENGTH EQUAL 64)))
+    message(FATAL_ERROR
+        "KEYSEARCHER_SOURCE_REVISION must be unknown or a Git object ID")
+endif()
+
 if(WIN32)
     # Keep Windows SDK min/max macros out of portable C++ and reduce the header
     # surface pulled in by the operating-system service implementations.
@@ -128,6 +139,19 @@ target_link_libraries(keysearcher_self_test_report PUBLIC
     keysearcher::backend_self_test
 )
 keysearcher_enable_warnings(keysearcher_self_test_report)
+
+add_library(keysearcher_field_diagnostics STATIC
+    src/field_diagnostics.cpp
+)
+target_compile_features(keysearcher_field_diagnostics PUBLIC cxx_std_17)
+target_include_directories(keysearcher_field_diagnostics PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(keysearcher_field_diagnostics PUBLIC
+    keysearcher::backend_self_test
+)
+keysearcher_enable_warnings(keysearcher_field_diagnostics)
 
 add_library(keysearcher_cpu STATIC src/cpu_search.cpp)
 add_library(keysearcher::cpu ALIAS keysearcher_cpu)
@@ -402,10 +426,12 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
     target_compile_definitions(keysearcher_worker PRIVATE
         KEYSEARCHER_VERSION="${PROJECT_VERSION}"
+        KEYSEARCHER_SOURCE_REVISION="${KEYSEARCHER_SOURCE_REVISION}"
     )
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::backend_self_test
         keysearcher_self_test_report
+        keysearcher_field_diagnostics
         keysearcher::cpu
         keysearcher_http_retry
         keysearcher_http_tls
@@ -575,6 +601,13 @@ if(BUILD_TESTING)
         keysearcher_self_test_report
     )
     keysearcher_enable_warnings(keysearcher_self_test_report_tests)
+    add_executable(keysearcher_field_diagnostics_tests
+        tests/field_diagnostics_tests.cpp
+    )
+    target_link_libraries(keysearcher_field_diagnostics_tests PRIVATE
+        keysearcher_field_diagnostics
+    )
+    keysearcher_enable_warnings(keysearcher_field_diagnostics_tests)
     add_executable(keysearcher_gpu_provider_abi_tests
         tests/gpu_provider_abi_tests.cpp
     )
@@ -817,6 +850,8 @@ if(BUILD_TESTING)
         COMMAND keysearcher_backend_self_test_tests)
     add_test(NAME keysearcher_self_test_report
         COMMAND keysearcher_self_test_report_tests)
+    add_test(NAME keysearcher_field_diagnostics
+        COMMAND keysearcher_field_diagnostics_tests)
     if(UNIX)
         # This runner qualifies the Linux release archive. Its subprocess
         # fixtures are therefore executable POSIX files, not Windows binaries.

@@ -7,13 +7,40 @@
  */
 #include "platform.hpp"
 
+#include <fcntl.h>
+#include <gnu/libc-version.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
+
+namespace {
+
+void write_all(int descriptor, const std::string& contents,
+               const std::filesystem::path& path)
+{
+    std::size_t offset = 0U;
+    while (offset < contents.size()) {
+        const ssize_t count =
+            write(descriptor, contents.data() + offset, contents.size() - offset);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            throw std::runtime_error("cannot write diagnostic bundle " +
+                                     path.string() + ": " +
+                                     std::strerror(errno));
+        }
+        offset += static_cast<std::size_t>(count);
+    }
+}
+
+}  // namespace
 
 namespace keysearcher::platform {
 
@@ -76,6 +103,53 @@ bool requires_private_state_directory()
 bool cpu_supports_avx2()
 {
     return __builtin_cpu_supports("avx2") != 0;
+}
+
+DiagnosticSystemInformation diagnostic_system_information()
+{
+    struct utsname information {};
+    if (uname(&information) != 0) {
+        throw std::runtime_error(std::string("uname failed: ") +
+                                 std::strerror(errno));
+    }
+    return DiagnosticSystemInformation{
+        information.sysname, information.release, information.machine,
+        std::string("glibc ") + gnu_get_libc_version()};
+}
+
+void write_private_file_exclusive(const std::filesystem::path& path,
+                                  const std::string& contents)
+{
+    int descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL |
+                                          O_CLOEXEC | O_NOFOLLOW,
+                          S_IRUSR | S_IWUSR);
+    if (descriptor < 0) {
+        throw std::runtime_error("cannot create diagnostic bundle " +
+                                 path.string() + ": " + std::strerror(errno));
+    }
+    try {
+        write_all(descriptor, contents, path);
+        if (fsync(descriptor) != 0) {
+            throw std::runtime_error("cannot sync diagnostic bundle " +
+                                     path.string() + ": " +
+                                     std::strerror(errno));
+        }
+        const int descriptor_to_close = descriptor;
+        descriptor = -1;
+        if (close(descriptor_to_close) != 0) {
+            throw std::runtime_error("cannot close diagnostic bundle " +
+                                     path.string() + ": " +
+                                     std::strerror(errno));
+        }
+    } catch (...) {
+        const int saved_error = errno;
+        if (descriptor >= 0) {
+            (void)close(descriptor);
+        }
+        (void)unlink(path.c_str());
+        errno = saved_error;
+        throw;
+    }
 }
 
 }  // namespace keysearcher::platform

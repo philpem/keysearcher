@@ -10,6 +10,9 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <string>
+
+#include "diagnostic_system_information.hpp"
 
 namespace keysearcher::platform {
 
@@ -18,6 +21,12 @@ void apply_cpu_priority(bool idle_priority);
 void prepare_private_state_directory(const std::filesystem::path& path);
 bool requires_private_state_directory();
 bool cpu_supports_avx2();
+DiagnosticSystemInformation diagnostic_system_information();
+
+/* Create a new owner-only regular file and durably write its complete
+ * contents. Existing files are never replaced. */
+void write_private_file_exclusive(const std::filesystem::path& path,
+                                  const std::string& contents);
 
 }  // namespace keysearcher::platform
 

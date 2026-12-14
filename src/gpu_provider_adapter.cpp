@@ -38,14 +38,17 @@ std::string bounded_string(const char* value, std::size_t capacity,
 }
 
 std::string provider_error(const std::array<char, kErrorCapacity>& error,
-                           std::string_view operation)
+                           std::string_view operation,
+                           keysearcher_gpu_status status)
 {
     const std::string detail = bounded_string(
         error.data(), error.size(), "provider error buffer");
     if (detail.empty()) {
-        return std::string(operation) + " failed without a diagnostic";
+        return std::string(operation) + " failed (provider_status=" +
+               std::to_string(status) + ") without a diagnostic";
     }
-    return std::string(operation) + " failed: " + detail;
+    return std::string(operation) + " failed (provider_status=" +
+           std::to_string(status) + "): " + detail;
 }
 
 struct CallbackContext {
@@ -130,7 +133,8 @@ public:
         const keysearcher_gpu_status status = provider_.create_device(
             device_index, &handle_, error.data(), error.size());
         if (status != KEYSEARCHER_GPU_STATUS_OK || handle_ == nullptr) {
-            throw std::runtime_error(provider_error(error, "create GPU device"));
+            throw std::runtime_error(
+                provider_error(error, "create GPU device", status));
         }
         try {
             std::array<char, KEYSEARCHER_GPU_VERSION_CAPACITY> fingerprint{};
@@ -141,7 +145,8 @@ public:
                     error.size());
             if (fingerprint_status != KEYSEARCHER_GPU_STATUS_OK) {
                 throw std::runtime_error(provider_error(
-                    error, "read GPU configuration fingerprint"));
+                    error, "read GPU configuration fingerprint",
+                    fingerprint_status));
             }
             configuration_fingerprint_ = bounded_string(
                 fingerprint.data(), fingerprint.size(),
@@ -182,7 +187,8 @@ public:
         const keysearcher_gpu_status status = provider_.benchmark(
             handle_, &rate, error.data(), error.size());
         if (status != KEYSEARCHER_GPU_STATUS_OK || rate == 0U) {
-            throw std::runtime_error(provider_error(error, "benchmark GPU device"));
+            throw std::runtime_error(
+                provider_error(error, "benchmark GPU device", status));
         }
         return rate;
     }
@@ -224,7 +230,8 @@ public:
             std::rethrow_exception(context.exception);
         }
         if (status != KEYSEARCHER_GPU_STATUS_OK) {
-            throw std::runtime_error(provider_error(error, "search GPU interval"));
+            throw std::runtime_error(
+                provider_error(error, "search GPU interval", status));
         }
         if (result.candidates_tested != expected_candidates) {
             throw std::runtime_error(
@@ -294,7 +301,7 @@ ProviderDiscoveryResult discover_provider_devices(
         if (status != KEYSEARCHER_GPU_STATUS_OK) {
             discovery.warnings.push_back(
                 provider_error(error, "enumerate GPU device " +
-                                          std::to_string(ordinal)));
+                                          std::to_string(ordinal), status));
             break;
         }
         discovery.devices.push_back(ProviderDeviceInfo{

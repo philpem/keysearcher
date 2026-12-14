@@ -14,6 +14,7 @@
 #include "result_validation.hpp"
 #include "../../src/cpu_cmd05_constants.h"
 #include "../../src/gpu/fibre_schedule.hpp"
+#include "../../src/gpu/execution_profiles.hpp"
 
 #include <level_zero/ze_api.h>
 #include <sycl/ext/oneapi/backend/level_zero.hpp>
@@ -37,10 +38,8 @@ namespace keysearcher::sycl_provider {
 namespace {
 
 constexpr std::uint32_t kIntelVendorId = 0x8086U;
-constexpr std::uint32_t kWorkGroupSize = 128U;
 constexpr std::uint32_t kCandidatesPerWorkItem = 32U;
 constexpr std::uint32_t kWorkItemsPerRecord = 128U;
-constexpr std::size_t kWorkRecordsPerBatch = 1024U;
 
 struct NativeDevice {
     sycl::device device;
@@ -58,6 +57,13 @@ struct DiscoverySnapshot {
 std::string level_zero_error(ze_result_t result)
 {
     return "Level Zero error " + std::to_string(static_cast<unsigned>(result));
+}
+
+std::string sycl_error(const sycl::exception& error)
+{
+    return std::string(error.what()) + " (sycl_error=" +
+           std::to_string(error.code().value()) + ", category=" +
+           error.code().category().name() + ")";
 }
 
 std::string uuid_text(
@@ -105,10 +111,12 @@ DiscoverySnapshot build_discovery_snapshot()
     std::vector<sycl::platform> platforms;
     try {
         platforms = sycl::platform::get_platforms();
-    } catch (const sycl::exception&) {
+    } catch (const sycl::exception& error) {
         /* A host without any installed SYCL backend is normal for an optional
-         * provider. A loadable provider with no platform therefore enumerates
-         * zero devices rather than disabling the CPU or another GPU backend. */
+         * provider. Retain the error for opt-in field diagnostics while still
+         * enumerating zero devices and leaving other executors available. */
+        snapshot.warnings.push_back(
+            "enumerate SYCL platforms: " + sycl_error(error));
         return snapshot;
     }
 
@@ -132,6 +140,11 @@ DiscoverySnapshot build_discovery_snapshot()
                     device.get_info<sycl::info::device::driver_version>(),
                 });
             }
+        } catch (const sycl::exception& error) {
+            snapshot.warnings.push_back(
+                "Intel Level Zero discovery failed: " + sycl_error(error));
+            snapshot.devices.clear();
+            break;
         } catch (const std::exception& error) {
             snapshot.warnings.push_back(
                 "Intel Level Zero discovery failed: " + std::string(error.what()));
@@ -156,6 +169,8 @@ public:
         for (const std::exception_ptr& exception : exceptions) {
             try {
                 std::rethrow_exception(exception);
+            } catch (const sycl::exception& error) {
+                messages_.push_back(sycl_error(error));
             } catch (const std::exception& error) {
                 messages_.push_back(error.what());
             } catch (...) {
@@ -310,7 +325,9 @@ public:
     void operator()(sycl::handler& handler) const
     {
         handler.parallel_for<FibreSearchKernel>(
-            sycl::nd_range<1>(global_size_, kWorkGroupSize), operation_);
+            sycl::nd_range<1>(global_size_,
+                              gpu::kSyclExecutionProfile.work_group_size),
+            operation_);
     }
 
 private:
@@ -350,11 +367,13 @@ public:
           round_modes_(queue_, CMD05_ROUND_COUNT),
           fingerprint_(sycl_provider::configuration_fingerprint(
               device_.driver_version,
-              non_unique_device_class(device_.identity), kWorkGroupSize))
+              non_unique_device_class(device_.identity),
+              gpu::kSyclExecutionProfile.work_group_size))
     {
         const std::size_t maximum_work_group =
             device_.device.get_info<sycl::info::device::max_work_group_size>();
-        if (maximum_work_group < kWorkGroupSize) {
+        if (maximum_work_group <
+            gpu::kSyclExecutionProfile.work_group_size) {
             throw std::runtime_error(
                 "Intel GPU maximum work-group size is below 128");
         }
@@ -407,9 +426,12 @@ public:
                                          candidate_callback, progress_callback);
         } catch (const CallbackFailure&) {
             throw;
+        } catch (const sycl::exception& error) {
+            throw std::runtime_error("SYCL search failed: " +
+                                     sycl_error(error));
         } catch (const std::exception& error) {
-            throw std::runtime_error("SYCL device " + device_.stable_id +
-                                     " search failed: " + error.what());
+            throw std::runtime_error("SYCL search failed: " +
+                                     std::string(error.what()));
         }
     }
 
@@ -434,15 +456,16 @@ private:
             queue_.wait_and_throw();
         } catch (const sycl::exception& error) {
             const std::string asynchronous = asynchronous_errors_->take();
-            const std::string detail = asynchronous.empty()
-                ? error.what() : std::string(error.what()) + "; " + asynchronous;
-            throw std::runtime_error("SYCL device " + device_.stable_id + " " +
-                                     std::string(operation) + ": " + detail);
+            std::string detail = sycl_error(error);
+            if (!asynchronous.empty()) {
+                detail += "; " + asynchronous;
+            }
+            throw std::runtime_error(std::string(operation) + ": " + detail);
         }
         const std::string asynchronous = asynchronous_errors_->take();
         if (!asynchronous.empty()) {
-            throw std::runtime_error("SYCL device " + device_.stable_id + " " +
-                                     std::string(operation) + ": " + asynchronous);
+            throw std::runtime_error(std::string(operation) + ": " +
+                                     asynchronous);
         }
     }
 
@@ -452,7 +475,9 @@ private:
         const CandidateCallback& candidate_callback,
         const ProgressCallback& progress_callback)
     {
-        DeviceMemory<gpu::FibreWork> device_work(queue_, kWorkRecordsPerBatch);
+        DeviceMemory<gpu::FibreWork> device_work(
+            queue_, static_cast<std::size_t>(
+                        gpu::kSyclExecutionProfile.maximum_work_records));
         DeviceMemory<std::uint8_t> device_target(queue_, target.size());
         DeviceMemory<std::uint32_t> device_match_count(queue_, 1U);
         DeviceMemory<gpu::FibreMatch> device_matches(
@@ -463,7 +488,8 @@ private:
         gpu::FibreWorkSource source(domain_, first_group,
                                     end_group - first_group);
         std::vector<gpu::FibreWork> work;
-        work.reserve(kWorkRecordsPerBatch);
+        work.reserve(static_cast<std::size_t>(
+            gpu::kSyclExecutionProfile.maximum_work_records));
         std::uint64_t candidates_tested = 0U;
         std::uint64_t candidates_found = 0U;
         std::uint64_t reported_groups = 0U;
@@ -471,7 +497,8 @@ private:
         while (true) {
             work.clear();
             std::uint64_t batch_candidates = 0U;
-            while (work.size() < kWorkRecordsPerBatch) {
+            while (work.size() <
+                   gpu::kSyclExecutionProfile.maximum_work_records) {
                 gpu::FibreWork record{};
                 if (!source.next(&record,
                                  std::numeric_limits<std::uint32_t>::max())) {
@@ -556,9 +583,11 @@ private:
     std::string fingerprint_;
 };
 
-SyclBackend::SyclBackend(std::uint32_t provider_index)
+SyclBackend::SyclBackend(std::uint32_t provider_index) try
     : implementation_(std::make_unique<Implementation>(provider_index))
 {
+} catch (const sycl::exception& error) {
+    throw std::runtime_error("create SYCL backend: " + sycl_error(error));
 }
 
 SyclBackend::~SyclBackend() = default;
