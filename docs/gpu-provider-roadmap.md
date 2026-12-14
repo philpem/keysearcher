@@ -143,9 +143,11 @@ UUID and validates every device-reported match with the portable reference.
 Its origin-relative `$ORIGIN/intel` runpath is reserved for an eventual
 reviewed runtime package.
 
-The pinned IntelLLVM 2026.2.1 container compiles the real device kernel and
-runs the fingerprint, hostile result-record, dynamic ABI-loader and ELF-policy
-tests without an Intel GPU. That evidence is compilation and host integration
-testing only. The Intel Arc Pro hardware gate in
+The focused, pinned IntelLLVM 2026.2.1 builder compiles the real device kernel
+and runs the fingerprint, hostile result-record, dynamic ABI-loader and
+ELF-policy tests without an Intel GPU. It omits unrelated oneAPI toolkit
+components so the compile gate fits reliably on hosted runners. That evidence
+is compilation and host integration testing only. The Intel Arc Pro hardware
+gate in
 [`intel-sycl-provider.md`](intel-sycl-provider.md) must pass before the provider
 is described as supported or included in a multimode release.

@@ -10,15 +10,35 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace keysearcher::sycl_provider {
 
+inline constexpr std::size_t kLocalDeviceUuidSize = 16U;
+
+/* Local identity contains the unique UUID needed for stable operator
+ * selection. non_unique_device_class() is the sole projection into
+ * server-visible fingerprint data and deliberately discards that UUID. */
+struct LocalDeviceIdentity {
+    std::array<std::uint8_t, kLocalDeviceUuidSize> uuid;
+    std::uint32_t vendor_id;
+    std::uint32_t device_id;
+};
+
+struct NonUniqueDeviceClass {
+    // Level Zero vendorId/deviceId identify a product class, not an adapter.
+    std::uint32_t vendor_id;
+    std::uint32_t device_id;
+};
+
+NonUniqueDeviceClass non_unique_device_class(
+    const LocalDeviceIdentity& identity) noexcept;
 std::array<std::uint8_t, 32> sha256(std::string_view input);
 std::string configuration_fingerprint(std::string_view driver_version,
-                                      std::string_view device_class,
+                                      NonUniqueDeviceClass device_class,
                                       std::uint32_t work_group_size);
 
 }  // namespace keysearcher::sycl_provider

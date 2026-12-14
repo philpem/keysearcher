@@ -37,7 +37,6 @@ namespace keysearcher::sycl_provider {
 namespace {
 
 constexpr std::uint32_t kIntelVendorId = 0x8086U;
-constexpr std::size_t kUuidSize = 16U;
 constexpr std::uint32_t kWorkGroupSize = 128U;
 constexpr std::uint32_t kCandidatesPerWorkItem = 32U;
 constexpr std::uint32_t kWorkItemsPerRecord = 128U;
@@ -45,7 +44,7 @@ constexpr std::size_t kWorkRecordsPerBatch = 1024U;
 
 struct NativeDevice {
     sycl::device device;
-    std::array<std::uint8_t, kUuidSize> uuid;
+    LocalDeviceIdentity identity;
     std::string stable_id;
     std::string display_name;
     std::string driver_version;
@@ -61,11 +60,12 @@ std::string level_zero_error(ze_result_t result)
     return "Level Zero error " + std::to_string(static_cast<unsigned>(result));
 }
 
-std::string uuid_text(const std::array<std::uint8_t, kUuidSize>& uuid)
+std::string uuid_text(
+    const std::array<std::uint8_t, kLocalDeviceUuidSize>& uuid)
 {
     static constexpr char kHex[] = "0123456789abcdef";
     std::string result;
-    result.reserve(kUuidSize * 2U);
+    result.reserve(kLocalDeviceUuidSize * 2U);
     for (const std::uint8_t byte : uuid) {
         result.push_back(kHex[byte >> 4U]);
         result.push_back(kHex[byte & 0x0FU]);
@@ -78,7 +78,7 @@ bool is_zero_byte(std::uint8_t byte)
     return byte == 0U;
 }
 
-std::array<std::uint8_t, kUuidSize> device_uuid(const sycl::device& device)
+LocalDeviceIdentity device_identity(const sycl::device& device)
 {
     const ze_device_handle_t native =
         sycl::get_native<sycl::backend::ext_oneapi_level_zero>(device);
@@ -86,14 +86,17 @@ std::array<std::uint8_t, kUuidSize> device_uuid(const sycl::device& device)
     properties.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES;
     const ze_result_t status = zeDeviceGetProperties(native, &properties);
     if (status != ZE_RESULT_SUCCESS) {
-        throw std::runtime_error("query device UUID: " + level_zero_error(status));
+        throw std::runtime_error(
+            "query Level Zero device properties: " + level_zero_error(status));
     }
-    std::array<std::uint8_t, kUuidSize> result{};
-    std::copy_n(properties.uuid.id, result.size(), result.begin());
-    if (std::all_of(result.begin(), result.end(), is_zero_byte)) {
+    LocalDeviceIdentity identity{};
+    std::copy_n(properties.uuid.id, identity.uuid.size(), identity.uuid.begin());
+    if (std::all_of(identity.uuid.begin(), identity.uuid.end(), is_zero_byte)) {
         throw std::runtime_error("Level Zero returned an all-zero device UUID");
     }
-    return result;
+    identity.vendor_id = properties.vendorId;
+    identity.device_id = properties.deviceId;
+    return identity;
 }
 
 DiscoverySnapshot build_discovery_snapshot()
@@ -116,16 +119,14 @@ DiscoverySnapshot build_discovery_snapshot()
         try {
             for (const sycl::device& device :
                  platform.get_devices(sycl::info::device_type::gpu)) {
-                if (device.get_info<sycl::info::device::vendor_id>() !=
-                    kIntelVendorId) {
+                const LocalDeviceIdentity identity = device_identity(device);
+                if (identity.vendor_id != kIntelVendorId) {
                     continue;
                 }
-                const std::array<std::uint8_t, kUuidSize> uuid =
-                    device_uuid(device);
-                const std::string uuid_string = uuid_text(uuid);
+                const std::string uuid_string = uuid_text(identity.uuid);
                 snapshot.devices.push_back(NativeDevice{
                     device,
-                    uuid,
+                    identity,
                     "sycl-" + uuid_string,
                     device.get_info<sycl::info::device::name>(),
                     device.get_info<sycl::info::device::driver_version>(),
@@ -348,7 +349,8 @@ public:
           round_rotations_(queue_, CMD05_ROUND_COUNT),
           round_modes_(queue_, CMD05_ROUND_COUNT),
           fingerprint_(sycl_provider::configuration_fingerprint(
-              device_.driver_version, device_.display_name, kWorkGroupSize))
+              device_.driver_version,
+              non_unique_device_class(device_.identity), kWorkGroupSize))
     {
         const std::size_t maximum_work_group =
             device_.device.get_info<sycl::info::device::max_work_group_size>();
@@ -419,7 +421,7 @@ private:
             throw std::out_of_range("SYCL provider device index is invalid");
         }
         const NativeDevice selected = snapshot.devices[provider_index];
-        if (device_uuid(selected.device) != selected.uuid) {
+        if (device_identity(selected.device).uuid != selected.identity.uuid) {
             throw std::runtime_error(
                 "Intel GPU UUID changed after provider discovery");
         }

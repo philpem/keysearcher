@@ -192,17 +192,21 @@ provider_version: sycl-bitslice-v1
 The configuration fingerprint is a bounded, deterministic string containing:
 
 ```text
-sycl-bitslice-v1;ze=<driver-version>;class=<device-name>;wg=<work-group-size>
+sycl-bitslice-v1;ze=<driver-version>;class=<vendor-id>:<device-id>;wg=<work-group-size>
 ```
 
-It includes only non-unique settings that can affect kernel correctness. It
-excludes the physical device UUID, PCI address, enumeration ordinal, benchmark
-result and transient memory size. The local UUID remains available only for
-stable device selection. The server-visible values are encoded in a versioned
-SHA-256 digest because the ABI's current 64-byte fingerprint field cannot hold
-the raw class data. Hashing a UUID would not anonymize it and is prohibited.
-Changing kernel arithmetic or launch geometry requires a new algorithm version
-or fingerprint and therefore fresh server diagnostics.
+It includes only non-unique settings that can affect kernel correctness. The
+numeric Level Zero vendor and device IDs identify a product class rather than a
+physical adapter. The opaque human-readable device name is not used because a
+runtime is not required to keep that string free of serial-like suffixes. The
+fingerprint also excludes the physical device UUID, PCI address, enumeration
+ordinal, benchmark result and transient memory size. The local UUID remains
+available only for stable device selection. The server-visible values are
+encoded in a versioned SHA-256 digest because the ABI's current 64-byte
+fingerprint field cannot hold the raw class data. Hashing a UUID would not
+anonymize it and is prohibited. Changing kernel arithmetic or launch geometry
+requires a new algorithm version or fingerprint and therefore fresh server
+diagnostics.
 
 ## Offline self-test and pre-registration gate
 
@@ -257,12 +261,23 @@ It produces `libkeysearcher_gpu_sycl.so` with hidden visibility except for
 Level Zero loader supplied in its package. It must not be linked into the core
 ELF, and the ordinary build must not require oneAPI headers or libraries.
 
-CI uses this immutable development image:
+CI builds a focused compiler image from these pinned inputs:
 
 ```text
-intel/oneapi-toolkit:2026.2.1-devel-ubuntu24.04
-sha256:6fa678072ad7fd103efccc4ee3e6e3c394fac5c6c57cb3f66bcf73c8225b05a6
+ubuntu:24.04
+sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+intel-oneapi-dpcpp-cpp-2026.2=2026.2.1-990
 ```
+
+The builder definition is `providers/sycl/ci/Dockerfile`. It verifies the
+checksum and fingerprint of Intel's repository signing-key bundle before
+installing the exact compiler version. Intel's complete toolkit image expands
+to more than 10 GB and includes unrelated profilers and numerical libraries;
+it exceeded the disk available on a hosted runner. The focused builder is
+about 3.7 GB and retains the same IntelLLVM 2026.2.1 compiler while omitting
+those unrelated components. The workflow rejects a builder of 5 GB or more so
+accidental dependency growth is visible before the hosted runner again becomes
+unreliable.
 
 The compile-tested provider currently needs `libsycl.so.9`,
 `libze_loader.so.1`, Intel compiler support libraries and the usual GNU/Linux
@@ -270,9 +285,9 @@ C++ runtime. Those libraries are not redistributed by this change. Their
 reviewed closure must eventually live below the provider's `$ORIGIN/intel`
 runpath.
 
-Compile CI runs in Intel's pinned Ubuntu 24.04 oneAPI development container.
-The container tag and immutable digest are recorded together in the workflow;
-updates are reviewed like compiler upgrades. CI performs:
+Compile CI runs inside that focused builder. Base-image digest, Intel signing
+key and compiler-package changes are reviewed like compiler upgrades. CI
+performs:
 
 1. provider compilation with warnings as errors;
 2. an exported-symbol check;

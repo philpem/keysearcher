@@ -33,21 +33,34 @@ jobs:
   compile-and-test:
     name: Compile-tested; Intel hardware qualification pending
     runs-on: ubuntu-24.04
-    container:
-      image: >-
-        intel/oneapi-toolkit:2026.2.1-devel-ubuntu24.04@sha256:6fa678072ad7fd103efccc4ee3e6e3c394fac5c6c57cb3f66bcf73c8225b05a6
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure provider
+      - name: Build focused IntelLLVM image
         shell: bash
-        run: >-
-          cmake -S providers/sycl -B build-sycl
-          -DCMAKE_CXX_COMPILER=icpx
-          -DKEYSEARCHER_SOURCE_DIR="$GITHUB_WORKSPACE"
-          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
-      - name: Build provider and tests
+        run: |
+          docker build \
+            --file providers/sycl/ci/Dockerfile \
+            --tag keysearcher-sycl-ci:2026.2.1 \
+            .
+          image_size="$(docker image inspect \
+            --format '{{.Size}}' keysearcher-sycl-ci:2026.2.1)"
+          if (( image_size >= 5000000000 )); then
+            echo "Focused IntelLLVM image is unexpectedly large: ${image_size} bytes" >&2
+            exit 1
+          fi
+      - name: Compile and run device-independent tests
         shell: bash
-        run: cmake --build build-sycl --parallel
-      - name: Run device-independent tests
-        shell: bash
-        run: ctest --test-dir build-sycl --output-on-failure
+        run: |
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            --workdir /workspace \
+            keysearcher-sycl-ci:2026.2.1 \
+            bash -lc '
+              cmake -S providers/sycl -B build-sycl \
+                -DCMAKE_CXX_COMPILER=icpx \
+                -DKEYSEARCHER_SOURCE_DIR=/workspace \
+                -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+              && cmake --build build-sycl --parallel \
+              && ctest --test-dir build-sycl --output-on-failure
+            '

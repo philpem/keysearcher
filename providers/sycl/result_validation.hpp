@@ -17,6 +17,10 @@
 
 namespace keysearcher::sycl_provider {
 
+std::vector<cmd05::Key> reconstruct_sorted_matches(
+    std::vector<gpu::FibreMatch> matches,
+    std::uint64_t first_group, std::uint64_t end_group);
+
 std::vector<cmd05::Key> validate_matches(
     std::vector<gpu::FibreMatch> matches,
     std::uint64_t first_group, std::uint64_t end_group,

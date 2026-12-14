@@ -53,20 +53,48 @@ int main()
         return 1;
     }
 
+    keysearcher::sycl_provider::LocalDeviceIdentity first_identity{};
+    first_identity.uuid.front() = 0x11U;
+    first_identity.vendor_id = 0x8086U;
+    first_identity.device_id = 0x56A6U;
+    keysearcher::sycl_provider::LocalDeviceIdentity second_identity =
+        first_identity;
+    second_identity.uuid.front() = 0x22U;
+
     const std::string first =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.3", "Intel Arc Pro A40", 128U);
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(first_identity),
+            128U);
     const std::string repeated =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.3", "Intel Arc Pro A40", 128U);
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(second_identity),
+            128U);
     const std::string changed_driver =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.4", "Intel Arc Pro A40", 128U);
+            "1.2.4",
+            keysearcher::sycl_provider::non_unique_device_class(first_identity),
+            128U);
+    keysearcher::sycl_provider::LocalDeviceIdentity different_class =
+        first_identity;
+    ++different_class.device_id;
     const std::string changed_device_class =
         keysearcher::sycl_provider::configuration_fingerprint(
-            "1.2.3", "Intel Arc A770", 128U);
-    if (first != repeated || first == changed_driver ||
-        first == changed_device_class || first.size() >= 64U ||
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(different_class),
+            128U);
+    const std::string changed_work_group =
+        keysearcher::sycl_provider::configuration_fingerprint(
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(first_identity),
+            256U);
+    if (first != repeated) {
+        std::cerr << "local device UUID changed the server-visible fingerprint\n";
+        return 1;
+    }
+    if (first == changed_driver || first == changed_device_class ||
+        first == changed_work_group || first.size() >= 64U ||
         first.rfind("sycl1-", 0U) != 0U) {
         std::cerr << "SYCL configuration fingerprint contract failed\n";
         return 1;

@@ -1,10 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Convert untrusted device records into canonical keys in deterministic order,
+ * then verify those keys with the portable CMD05 reference. Structural checks
+ * are kept separate so ordering and malformed ordinals can be tested without
+ * requiring an artificial transform collision.
  */
 #include "result_validation.hpp"
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace keysearcher::sycl_provider {
 namespace {
@@ -22,10 +28,9 @@ bool same_position(const gpu::FibreMatch& left, const gpu::FibreMatch& right)
 
 }  // namespace
 
-std::vector<cmd05::Key> validate_matches(
+std::vector<cmd05::Key> reconstruct_sorted_matches(
     std::vector<gpu::FibreMatch> matches,
-    std::uint64_t first_group, std::uint64_t end_group,
-    const cmd05::Output& target)
+    std::uint64_t first_group, std::uint64_t end_group)
 {
     std::sort(matches.begin(), matches.end(), before);
     std::vector<cmd05::Key> validated;
@@ -41,12 +46,26 @@ std::vector<cmd05::Key> validate_matches(
         const cmd05::Key key = cmd05::key_for_ordinal(match.group,
                                                        match.candidate);
         if (!std::equal(key.begin(), key.end(), match.key)) {
-            throw std::runtime_error("SYCL device match key disagrees with canonical reconstruction");
-        }
-        if (!cmd05::verifies(key, target)) {
-            throw std::runtime_error("SYCL device returned a candidate rejected by the reference verifier");
+            throw std::runtime_error(
+                "SYCL device match key disagrees with canonical reconstruction");
         }
         validated.push_back(key);
+    }
+    return validated;
+}
+
+std::vector<cmd05::Key> validate_matches(
+    std::vector<gpu::FibreMatch> matches,
+    std::uint64_t first_group, std::uint64_t end_group,
+    const cmd05::Output& target)
+{
+    std::vector<cmd05::Key> validated = reconstruct_sorted_matches(
+        std::move(matches), first_group, end_group);
+    for (const cmd05::Key& key : validated) {
+        if (!cmd05::verifies(key, target)) {
+            throw std::runtime_error(
+                "SYCL device returned a candidate rejected by the reference verifier");
+        }
     }
     return validated;
 }
