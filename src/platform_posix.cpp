@@ -31,12 +31,16 @@ void handle_shutdown_signal(int)
         shutdown_signal_count = 1;
         constexpr char message[] =
             "\nShutdown requested; finishing current work. Signal again to abandon it.\n";
-        (void)write(STDERR_FILENO, message, sizeof(message) - 1U);
+        const ssize_t write_result =
+            write(STDERR_FILENO, message, sizeof(message) - 1U);
+        (void)write_result;
     } else {
         shutdown_signal_count = 2;
         constexpr char message[] =
             "\nSecond shutdown request received; abandoning current work safely.\n";
-        (void)write(STDERR_FILENO, message, sizeof(message) - 1U);
+        const ssize_t write_result =
+            write(STDERR_FILENO, message, sizeof(message) - 1U);
+        (void)write_result;
     }
     errno = saved_error;
 }

@@ -1073,5 +1073,5 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_integration.py
                 $<TARGET_FILE:keysearcher_worker>
     )
-    set_tests_properties(worker_shutdown_integration PROPERTIES TIMEOUT 45)
+    set_tests_properties(worker_shutdown_integration PROPERTIES TIMEOUT 60)
 endif()

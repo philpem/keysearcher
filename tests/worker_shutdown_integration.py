@@ -66,11 +66,13 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(200, {})
             return
         if self.path.endswith("/work"):
-            first_group = group_for(48, 48, 48, 0)
+            first_group = group_for(10, 10, 10, 0)
             # Varying the centre byte produces exactly 256 consecutive fibres;
-            # each has 49 choices for all three mirrored byte pairs.
+            # each has 11 choices for all three mirrored byte pairs. This is
+            # long enough to signal a release worker but keeps an instrumented
+            # backend's next durable fibre boundary prompt.
             end_group = first_group + MIDDLE_BYTE_COUNT
-            candidate_count = MIDDLE_BYTE_COUNT * 49 * 49 * 49
+            candidate_count = MIDDLE_BYTE_COUNT * 11 * 11 * 11
             self.server.state.work_issued.set()
             self.send_json(201, {"assignment": {
                 "assignment_id": "00000000-0000-4000-8000-000000000001",
@@ -103,6 +105,24 @@ class WorkerApiServer(http.server.ThreadingHTTPServer):
         self.state = state
 
 
+def wait_for_assignment_request(
+        process: subprocess.Popen[str], state: ApiState, timeout: float) -> None:
+    """Wait for work issuance while retaining an early worker failure."""
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if state.work_issued.wait(0.1):
+            return
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            raise RuntimeError(
+                f"worker exited before requesting an assignment\n"
+                f"stdout:\n{stdout}\nstderr:\n{stderr}"
+            )
+    process.kill()
+    raise RuntimeError("worker did not request an assignment before the timeout")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise RuntimeError("expected the keysearcher_worker executable path")
@@ -118,19 +138,18 @@ def main() -> int:
                 "--state", str(pathlib.Path(temporary_directory) / "worker.db"),
                 "--backend", "cpu",
                 "--cpu-threads", "1",
+                "--cpu-min-rate", "0",
                 "--once",
             ]
             process = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if not state.work_issued.wait(20):
-                process.kill()
-                raise RuntimeError("worker did not request an assignment")
+            wait_for_assignment_request(process, state, 30)
 
             time.sleep(0.05)
             process.send_signal(signal.SIGTERM)
             time.sleep(0.05)
             process.send_signal(signal.SIGTERM)
-            stdout, stderr = process.communicate(timeout=20)
+            stdout, stderr = process.communicate(timeout=30)
 
         if process.returncode != 0:
             raise RuntimeError(
