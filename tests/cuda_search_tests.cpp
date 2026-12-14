@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CUDA backend contract test. Hosts without a working CUDA device skip at
- * runtime, while CUDA-capable CI and release hardware compare boundary-group
- * enumeration and candidate reporting against the shared reference model.
+ * CUDA backend contract tests. Hosts without a working CUDA device skip at
+ * runtime. On hardware, the tests cover both short multi-fibre intervals and a
+ * maximum-size fibre split across several kernel launches. Candidate evidence,
+ * canonical accounting and completed-fibre progress are checked independently.
  */
 #include <keysearcher/cuda_backend.hpp>
 
@@ -11,7 +12,176 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <string_view>
 #include <vector>
+
+namespace {
+
+struct SearchEvidence {
+    keysearcher::SearchResult result{};
+    std::vector<keysearcher::cmd05::Key> matches;
+    std::vector<std::uint64_t> progress;
+};
+
+class CandidateCollector {
+public:
+    explicit CandidateCollector(SearchEvidence& evidence) : evidence_(evidence) {}
+
+    void operator()(const keysearcher::cmd05::Key& key) const
+    {
+        evidence_.matches.push_back(key);
+    }
+
+private:
+    SearchEvidence& evidence_;
+};
+
+class ProgressCollector {
+public:
+    explicit ProgressCollector(SearchEvidence& evidence) : evidence_(evidence) {}
+
+    void operator()(std::uint64_t completed_groups) const
+    {
+        evidence_.progress.push_back(completed_groups);
+    }
+
+private:
+    SearchEvidence& evidence_;
+};
+
+SearchEvidence search_with_evidence(
+    const keysearcher::SearchBackend& backend, std::uint64_t first_group,
+    std::uint64_t end_group, const keysearcher::cmd05::Output& target)
+{
+    SearchEvidence evidence;
+    evidence.result = backend.search(
+        first_group, end_group, target, CandidateCollector(evidence),
+        ProgressCollector(evidence));
+    return evidence;
+}
+
+bool validate_common_evidence(
+    std::string_view scenario, const SearchEvidence& evidence,
+    std::uint64_t first_group, std::uint64_t end_group,
+    const keysearcher::cmd05::Output& target)
+{
+    const std::uint64_t expected_candidates =
+        keysearcher::cmd05::candidate_count(first_group, end_group);
+    if (evidence.result.candidates_tested != expected_candidates) {
+        std::cerr << scenario << " tested " << evidence.result.candidates_tested
+                  << " candidates; expected " << expected_candidates << '\n';
+        return false;
+    }
+    if (evidence.result.candidates_found != evidence.matches.size()) {
+        std::cerr << scenario << " reported "
+                  << evidence.result.candidates_found << " matches but delivered "
+                  << evidence.matches.size() << " callback(s)\n";
+        return false;
+    }
+    for (const keysearcher::cmd05::Key& match : evidence.matches) {
+        if (!keysearcher::cmd05::verifies(match, target)) {
+            std::cerr << scenario
+                      << " delivered a candidate rejected by the reference model\n";
+            return false;
+        }
+    }
+
+    const std::uint64_t expected_groups = end_group - first_group;
+    if (evidence.progress.empty() ||
+        evidence.progress.back() != expected_groups) {
+        std::cerr << scenario << " finished at completed-fibre progress "
+                  << (evidence.progress.empty() ? 0U : evidence.progress.back())
+                  << "; expected " << expected_groups << '\n';
+        return false;
+    }
+    for (std::size_t index = 1U; index < evidence.progress.size(); ++index) {
+        if (evidence.progress[index] <= evidence.progress[index - 1U]) {
+            std::cerr << scenario << " progress regressed or repeated from "
+                      << evidence.progress[index - 1U] << " to "
+                      << evidence.progress[index] << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+bool test_single_candidate_boundary(const keysearcher::SearchBackend& backend)
+{
+    const keysearcher::cmd05::Key expected_key{};
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(expected_key);
+    const SearchEvidence evidence = search_with_evidence(backend, 0U, 1U, target);
+    if (!validate_common_evidence("single-candidate CUDA fibre", evidence, 0U,
+                                  1U, target) ||
+        evidence.matches.size() != 1U || evidence.matches.front() != expected_key) {
+        std::cerr << "single-candidate CUDA fibre disagrees with reference model\n";
+        return false;
+    }
+
+    /* An empty progress callback is valid for diagnostics. It must not change
+     * candidate reporting or accounting. */
+    SearchEvidence no_progress;
+    no_progress.result =
+        backend.search(0U, 1U, target, CandidateCollector(no_progress));
+    if (no_progress.result.candidates_tested != 1U ||
+        no_progress.result.candidates_found != no_progress.matches.size() ||
+        no_progress.matches.size() != 1U ||
+        no_progress.matches.front() != expected_key) {
+        std::cerr << "CUDA search without progress callback disagrees with "
+                     "reference model\n";
+        return false;
+    }
+    return true;
+}
+
+bool test_small_multi_fibre_interval(const keysearcher::SearchBackend& backend)
+{
+    /* Groups on either side of this coordinate boundary contain one and two
+     * candidates. The interval checks completed-fibre accounting without the
+     * launch splitting exercised by the maximum-size case below. */
+    constexpr std::uint64_t kFirstGroup = 255U;
+    constexpr std::uint64_t kEndGroup = 257U;
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(keysearcher::cmd05::Key{});
+    const SearchEvidence evidence =
+        search_with_evidence(backend, kFirstGroup, kEndGroup, target);
+    return validate_common_evidence("small multi-fibre CUDA interval", evidence,
+                                    kFirstGroup, kEndGroup, target);
+}
+
+bool test_maximum_multi_launch_fibre(const keysearcher::SearchBackend& backend)
+{
+    const keysearcher::cmd05::Key expected_key = {
+        0x80U, 0x80U, 0x80U, 0x42U, 0x7FU, 0x7FU, 0x7FU,
+    };
+    const std::uint64_t group =
+        keysearcher::cmd05::encode_fibre_group(expected_key);
+    if (keysearcher::cmd05::fibre_size(group) !=
+        keysearcher::cmd05::kMaximumFibreSize) {
+        std::cerr << "CUDA maximum-fibre fixture has the wrong size\n";
+        return false;
+    }
+
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(expected_key);
+    const SearchEvidence evidence =
+        search_with_evidence(backend, group, group + 1U, target);
+    if (!validate_common_evidence("maximum multi-launch CUDA fibre", evidence,
+                                  group, group + 1U, target) ||
+        std::find(evidence.matches.begin(), evidence.matches.end(), expected_key) ==
+            evidence.matches.end()) {
+        std::cerr << "maximum multi-launch CUDA fibre missed its expected key\n";
+        return false;
+    }
+    if (evidence.progress != std::vector<std::uint64_t>{1U}) {
+        std::cerr << "maximum multi-launch CUDA fibre published progress before "
+                     "the fibre completed\n";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
 
 int main()
 {
@@ -30,77 +200,15 @@ int main()
 
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         keysearcher::make_cuda_backend(device.device_index);
-    if (backend->kind() != "cuda") {
-        std::cerr << "CUDA backend exposes the wrong protocol kind\n";
-        return EXIT_FAILURE;
-    }
-    if (backend->backend_version().empty() ||
+    if (backend->kind() != "cuda" || backend->backend_version().empty() ||
         backend->configuration_fingerprint().empty()) {
-        std::cerr << "CUDA backend does not expose configuration identity\n";
+        std::cerr << "CUDA backend exposes incomplete protocol identity\n";
         return EXIT_FAILURE;
     }
 
-    const keysearcher::cmd05::Key expected_key{};
-    const keysearcher::cmd05::Output target =
-        keysearcher::cmd05::transform(expected_key);
-    std::vector<keysearcher::cmd05::Key> matches;
-    std::uint64_t completed_groups = 0;
-    const keysearcher::SearchResult result = backend->search(
-        0U, 1U, target,
-        [&matches](const keysearcher::cmd05::Key& key) { matches.push_back(key); },
-        [&completed_groups](std::uint64_t groups) { completed_groups = groups; });
-
-    if (result.candidates_tested != keysearcher::cmd05::fibre_size(0U) ||
-        result.candidates_found != matches.size() || matches.size() != 1U ||
-        matches.front() != expected_key || completed_groups != 1U) {
-        std::cerr << "CUDA boundary-fibre result disagrees with reference model\n";
-        return EXIT_FAILURE;
-    }
-
-    /* Diagnostics report matching candidates but deliberately omit progress
-     * reporting. Exercise that API shape because an empty std::function is a
-     * valid optional callback and must not be invoked. */
-    std::vector<keysearcher::cmd05::Key> diagnostic_matches;
-    const keysearcher::SearchResult diagnostic_result = backend->search(
-        0U, 1U, target,
-        [&diagnostic_matches](const keysearcher::cmd05::Key& key) {
-            diagnostic_matches.push_back(key);
-        });
-    if (diagnostic_result.candidates_tested !=
-            keysearcher::cmd05::fibre_size(0U) ||
-        diagnostic_result.candidates_found != diagnostic_matches.size() ||
-        diagnostic_matches.size() != 1U ||
-        diagnostic_matches.front() != expected_key) {
-        std::cerr << "CUDA diagnostic search disagrees with reference model\n";
-        return EXIT_FAILURE;
-    }
-
-    /* A central fibre spans several bounded kernel launches. Progress must
-     * describe only complete fibres: publishing zero after an intermediate
-     * launch would make a durable checkpoint regress or repeat work. */
-    const keysearcher::cmd05::Key large_fibre_key = {
-        0x80U, 0x80U, 0x80U, 0x42U, 0x7FU, 0x7FU, 0x7FU,
-    };
-    const std::uint64_t large_fibre_group =
-        keysearcher::cmd05::encode_fibre_group(large_fibre_key);
-    const keysearcher::cmd05::Output large_fibre_target =
-        keysearcher::cmd05::transform(large_fibre_key);
-    std::vector<keysearcher::cmd05::Key> large_fibre_matches;
-    std::vector<std::uint64_t> progress_updates;
-    const keysearcher::SearchResult large_fibre_result = backend->search(
-        large_fibre_group, large_fibre_group + 1U, large_fibre_target,
-        [&large_fibre_matches](const keysearcher::cmd05::Key& key) {
-            large_fibre_matches.push_back(key);
-        },
-        [&progress_updates](std::uint64_t groups) {
-            progress_updates.push_back(groups);
-        });
-    if (large_fibre_result.candidates_tested !=
-            keysearcher::cmd05::fibre_size(large_fibre_group) ||
-        std::find(large_fibre_matches.begin(), large_fibre_matches.end(),
-                  large_fibre_key) == large_fibre_matches.end() ||
-        progress_updates != std::vector<std::uint64_t>{1U}) {
-        std::cerr << "CUDA multi-launch fibre progress is not monotonic\n";
+    if (!test_single_candidate_boundary(*backend) ||
+        !test_small_multi_fibre_interval(*backend) ||
+        !test_maximum_multi_launch_fibre(*backend)) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

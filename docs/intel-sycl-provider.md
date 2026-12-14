@@ -230,12 +230,17 @@ negative search must report no key. The host independently verifies candidate
 bytes. Any provider error, count mismatch, missing/extra key, or fingerprint
 failure fails the command.
 
-The GPU qualification stage then generates an ephemeral random 56-bit key and
-searches its complete canonical fibre for the portable reference output. A
-second, one-candidate fibre is selected only after the reference confirms that
-it cannot match the same output. The random key is neither printed nor sent to
-the control plane. This tests ordinary fibre enumeration and runtime target
-handling in addition to the cheap fixed smoke vectors.
+The common smoke stage also searches a three-fibre interval and requires
+strictly increasing progress ending at the exact interval boundary.
+
+The randomized GPU conformance stage then generates four ephemeral random bytes and
+derives a key in a maximum-size fibre by making each mirrored byte pair sum to
+255. It searches all 16,777,216 candidates for the portable reference output.
+A second, one-candidate fibre is selected only after the reference confirms
+that it cannot match the same output. The random key is neither printed nor
+sent to the control plane. This guarantees that bounded accelerator launches,
+ordinary fibre enumeration and runtime target handling are exercised in
+addition to the cheap fixed smoke vectors.
 
 The worker automatically runs both stages for every selected GPU before
 registration. A changed node-visible client version or configuration

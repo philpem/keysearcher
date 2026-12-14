@@ -78,6 +78,8 @@ enum class SearchBehavior {
     wrong_candidate_count,
     wrong_match_count,
     excessive_progress,
+    zero_progress,
+    duplicate_progress,
     regressing_progress,
 };
 
@@ -172,8 +174,16 @@ keysearcher_gpu_status search(
         if (search_behavior == SearchBehavior::excessive_progress) {
             ++progress;
         }
+        if (search_behavior == SearchBehavior::zero_progress) {
+            progress = 0U;
+        }
         if (callbacks->progress(callbacks->context, progress) !=
             KEYSEARCHER_GPU_STATUS_OK) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+        if (search_behavior == SearchBehavior::duplicate_progress &&
+            callbacks->progress(callbacks->context, progress) !=
+                KEYSEARCHER_GPU_STATUS_OK) {
             return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
         }
         if (search_behavior == SearchBehavior::regressing_progress &&
@@ -343,8 +353,10 @@ int main()
         {SearchBehavior::duplicate_candidate, "duplicate candidate"},
         {SearchBehavior::wrong_candidate_count, "canonical arithmetic"},
         {SearchBehavior::wrong_match_count, "validated callbacks"},
-        {SearchBehavior::excessive_progress, "outside the search interval"},
-        {SearchBehavior::regressing_progress, "outside the search interval"},
+        {SearchBehavior::excessive_progress, "not strictly increasing"},
+        {SearchBehavior::zero_progress, "not strictly increasing"},
+        {SearchBehavior::duplicate_progress, "not strictly increasing"},
+        {SearchBehavior::regressing_progress, "not strictly increasing"},
     };
     for (const RejectionCase& rejection : rejection_cases) {
         search_behavior = rejection.behavior;
