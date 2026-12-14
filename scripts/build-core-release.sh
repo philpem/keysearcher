@@ -71,9 +71,19 @@ main() {
         sha256sum --check SHA256SUMS
     )
 
+    # Deployment examples travel with the executable so a release engineer can
+    # install a service without obtaining an independently changing checkout.
+    mkdir -p "$output_directory/systemd"
+    cp packaging/systemd/* "$output_directory/systemd/"
+    cp scripts/program-xilinx-fpga.sh \
+       "$output_directory/systemd/program-xilinx-fpga"
+    chmod 0755 "$output_directory/systemd/program-xilinx-fpga"
+    cp docs/linux-service.md "$output_directory/systemd/README.md"
+
     (
         cd "$output_directory"
         sha256sum keysearcher-linux-x86_64 SOURCE_REVISION RELEASE_PROFILE \
+            systemd/* \
             > SHA256SUMS
         sha256sum --check SHA256SUMS
     )

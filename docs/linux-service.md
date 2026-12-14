@@ -1,0 +1,127 @@
+# Linux system service
+
+The release archive contains example systemd units for a continuously running
+worker and, on Xilinx FPGA hosts, programming the board before work begins.
+The examples deliberately keep site-specific values in root-owned environment
+files. They do not require a shell in the worker's startup path.
+
+## Install the worker
+
+The examples use a dedicated unprivileged account and `/opt/keysearcher` for
+the unpacked release:
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/keysearcher \
+  --shell /usr/sbin/nologin keysearcher
+sudo install -d -o root -g root -m 0755 /opt/keysearcher /etc/keysearcher
+sudo install -m 0755 keysearcher-linux-x86_64 \
+  /opt/keysearcher/keysearcher-linux-x86_64
+sudo install -m 0644 systemd/keysearcher-worker.service \
+  /etc/systemd/system/keysearcher-worker.service
+sudo install -m 0600 systemd/keysearcher-worker.env.example \
+  /etc/keysearcher/worker.env
+```
+
+Edit `/etc/keysearcher/worker.env`. `KEYSEARCHER_SERVER` is the control-plane
+URL. `KEYSEARCHER_WORKER_OPTIONS` contains ordinary worker arguments, without
+shell operators. The example enables an admitted CPU, automatic GPU discovery
+and one explicitly named FPGA. Remove CPU or GPU backends with the normal
+client options, or repeat `--fpga` for more boards.
+
+The worker account must be able to open its configured devices. The example
+unit adds the conventional `dialout` group for UARTs. Add the distribution's
+GPU access group when its driver requires one. Prefer udev rules which grant a
+specific device group over running the service as root.
+
+Start and inspect the service with:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now keysearcher-worker.service
+systemctl status keysearcher-worker.service
+journalctl --unit keysearcher-worker.service --follow
+```
+
+systemd creates `/var/lib/keysearcher` with mode 0700. The node identity and
+each executor's durable assignment database survive service restarts there.
+Stopping the service cleanly leaves an in-progress assignment recoverable.
+
+## Program an FPGA before starting the worker
+
+This optional path supports the Xilinx Platform Cable USB II (`03fd:0008`). It
+discovers the current USB bus and device numbers from sysfs, verifies the exact
+bitfile SHA-256, and runs batch-mode iMPACT in the pinned ISE 14.7 container.
+Only the selected USB device and read-only programming inputs enter the
+container. Network access and Linux capabilities are disabled.
+
+Install Docker, preload the ISE image, then install the helper, template unit,
+configuration and bitfile:
+
+```sh
+sudo docker pull registry.philpem.me.uk/docker/ise-14.7@sha256:3dcce990d58d6b3425df412aaf4e7d81d76681798bc88093a58c16f5637b2349
+sudo install -d -o root -g root -m 0755 \
+  /usr/local/libexec/keysearcher /opt/keysearcher/fpga/bitstreams
+sudo install -m 0755 systemd/program-xilinx-fpga \
+  /usr/local/libexec/keysearcher/program-xilinx-fpga
+sudo install -m 0644 systemd/keysearcher-fpga-program@.service \
+  /etc/systemd/system/keysearcher-fpga-program@.service
+sudo install -m 0644 \
+  fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit \
+  /opt/keysearcher/fpga/bitstreams/
+sudo install -m 0600 systemd/keysearcher-fpga-program.env.example \
+  /etc/keysearcher/fpga-program-main.env
+```
+
+The `main` instance name is an operator label. For several programmers, create
+one environment file and one unit instance per board. Set
+`KEYSEARCHER_XILINX_USB_SERIAL` in each file to disambiguate identical cables.
+Programming operations are serialized because legacy iMPACT installations do
+not safely share their cable stack.
+
+Test programming independently before adding it to the boot dependency:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl start keysearcher-fpga-program@main.service
+journalctl --unit keysearcher-fpga-program@main.service
+```
+
+Install the supplied worker drop-in so a programming failure prevents worker
+startup:
+
+```sh
+sudo install -d -o root -g root -m 0755 \
+  /etc/systemd/system/keysearcher-worker.service.d
+sudo install -m 0644 systemd/keysearcher-worker-fpga.conf.example \
+  /etc/systemd/system/keysearcher-worker.service.d/fpga.conf
+sudo systemctl daemon-reload
+sudo systemctl enable keysearcher-fpga-program@main.service
+sudo systemctl enable --now keysearcher-worker.service
+```
+
+The programming unit remains active after a successful run, so restarting only
+the worker does not unnecessarily reconfigure the FPGA. To load a new image,
+update the bitfile and digest together, then restart the programming unit
+before the worker:
+
+```sh
+sudo systemctl stop keysearcher-worker.service
+sudo systemctl restart keysearcher-fpga-program@main.service
+sudo systemctl start keysearcher-worker.service
+```
+
+The worker still performs its normal FPGA positive and negative startup tests.
+iMPACT success proves that configuration completed; the worker self-test proves
+that the UART protocol and search datapath agree with the client.
+
+## Validate local changes
+
+Check unit syntax and review the effective dependency graph before deployment:
+
+```sh
+systemd-analyze verify \
+  systemd/keysearcher-worker.service \
+  systemd/keysearcher-fpga-program@.service
+systemctl cat keysearcher-worker.service
+systemctl list-dependencies keysearcher-worker.service
+```

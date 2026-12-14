@@ -1,0 +1,5 @@
+[Unit]
+# Name each programming instance required by this worker. A programming failure
+# prevents worker startup; stopping the one-shot unit does not stop the worker.
+Requires=keysearcher-fpga-program@main.service
+After=keysearcher-fpga-program@main.service

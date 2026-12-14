@@ -1,0 +1,37 @@
+[Unit]
+Description=Keysearcher distributed worker
+Documentation=https://github.com/philpem/keysearcher/blob/master/docs/linux-service.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=keysearcher
+Group=keysearcher
+SupplementaryGroups=dialout
+EnvironmentFile=/etc/keysearcher/worker.env
+StateDirectory=keysearcher
+StateDirectoryMode=0700
+ExecStart=/opt/keysearcher/keysearcher-linux-x86_64 --server ${KEYSEARCHER_SERVER} --state-dir /var/lib/keysearcher $KEYSEARCHER_WORKER_OPTIONS
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=90s
+
+# The worker needs only its executable, state directory, GPU device nodes and
+# explicitly configured FPGA UARTs. Device access remains enabled because GPU
+# device numbers and drivers differ between hosts.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
