@@ -31,7 +31,7 @@ SELF_TEST_SCHEMA_VERSION = 1
 MAXIMUM_FIBRE_CANDIDATES = 1 << 24
 RELEASE_SOAK_SECONDS = 600
 SOURCE_REVISION_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-RUNTIME_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:/-]{0,95}\Z")
+RUNTIME_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,95}\Z")
 RELEASE_PROFILE_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 GPU_BACKENDS = frozenset({"cuda", "hip", "sycl"})
 

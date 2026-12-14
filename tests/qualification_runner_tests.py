@@ -103,6 +103,11 @@ def collect_keys(value):
 
 
 class QualificationRunnerTests(unittest.TestCase):
+    def test_runtime_label_cannot_contain_a_path_separator(self) -> None:
+        self.assertIsNone(
+            qualify_release.RUNTIME_VERSION_PATTERN.fullmatch("driver/runtime")
+        )
+
     def test_report_binds_exact_archive_digest_and_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = pathlib.Path(temporary)
