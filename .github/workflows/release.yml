@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
 
       - name: Enable cached container builds
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and compile-test pinned candidate
         run: ./scripts/build-core-release.sh dist/core
@@ -82,7 +82,7 @@ jobs:
           )
 
       - name: Stage candidate assets for publication
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-linux-release-candidate
           path: dist/release/*
@@ -90,7 +90,7 @@ jobs:
           retention-days: 7
 
       - name: Stage verified core for MultiGPU assembly
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-linux-build-input
           path: dist/core
@@ -113,10 +113,10 @@ jobs:
           persist-credentials: false
 
       - name: Enable cached container builds
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Download the exact core build
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: core-linux-build-input
           path: dist/core
@@ -129,7 +129,7 @@ jobs:
             ./scripts/build-multigpu-appimage.sh dist/multigpu dist/core
 
       - name: Stage MultiGPU beta assets for publication
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: multigpu-linux-release-candidate
           path: dist/multigpu/*
@@ -161,13 +161,13 @@ jobs:
           fi
 
       - name: Download staged candidate assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: core-linux-release-candidate
           path: dist/release/core
 
       - name: Download staged MultiGPU assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: multigpu-linux-release-candidate
           path: dist/release/multigpu
