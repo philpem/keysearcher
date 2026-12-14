@@ -5,8 +5,8 @@ the following terms precisely:
 
 - **compile-tested**: the source compiled and its device-independent tests
   passed. No accelerator execution is implied.
-- **startup-smoke-tested**: the packaged worker passed its immutable positive
-  and negative startup vectors on the selected backend.
+- **startup-smoke-tested**: the packaged worker passed its immutable positive,
+  negative and repeated-positive startup vectors on the selected backend.
 - **hardware-conformance-tested**: the packaged worker also passed canonical
   boundary, progress and maximum-fibre tests on the selected hardware, followed
   by the requested bounded soak.
@@ -58,9 +58,10 @@ machine-verified evidence and not a promotion-policy input. Use only a driver or
 runtime version token. Do not put a device ID, serial number or host name in it.
 
 The runner invokes the packaged worker's `--qualification-test-json` mode. Each
-iteration runs immutable smoke vectors, a three-fibre progress-contract
-interval, a random maximum-size positive fibre and a separately proven
-negative. It validates every positive and negative count, not merely the total
+iteration runs immutable positive and negative vectors, a three-fibre
+progress-contract interval, the fixed positive again, a random maximum-size
+positive fibre and a separately proven negative. It validates every positive
+and negative count, not merely the total
 size of the large fibre. The runner fails when the requested backend is absent,
 the client exits with an error, the JSON contract is malformed, backend identity
 changes during the soak, or any expected evidence is missing. It writes a

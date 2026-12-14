@@ -22,6 +22,7 @@ enum class Behaviour {
     count_mismatch,
     found_count_mismatch,
     missing_candidate,
+    missing_repeated_candidate,
     extra_candidate,
     wrong_candidate,
     provider_error,
@@ -65,10 +66,12 @@ public:
         const bool positive_vector = call_count_ == 0U;
         const bool negative_vector = call_count_ == 1U;
         const bool progress_vector = call_count_ == 2U;
+        const bool repeated_positive_vector = call_count_ == 3U;
         const bool expected_interval =
             (positive_vector && first_group == 0U && end_group == 1U) ||
             (negative_vector && first_group == 1U && end_group == 2U) ||
-            (progress_vector && first_group == 1U && end_group == 4U);
+            (progress_vector && first_group == 1U && end_group == 4U) ||
+            (repeated_positive_vector && first_group == 0U && end_group == 1U);
         if (!expected_interval) {
             throw std::runtime_error("test received an unexpected vector interval");
         }
@@ -79,7 +82,11 @@ public:
         }
 
         std::uint64_t found = 0U;
-        if (positive_vector && behaviour_ != Behaviour::missing_candidate) {
+        const bool expected_positive_candidate =
+            (positive_vector && behaviour_ != Behaviour::missing_candidate) ||
+            (repeated_positive_vector &&
+             behaviour_ != Behaviour::missing_repeated_candidate);
+        if (expected_positive_candidate) {
             keysearcher::cmd05::Key candidate{};
             if (behaviour_ == Behaviour::wrong_candidate) {
                 candidate.back() = 1U;
@@ -234,22 +241,26 @@ public:
         if (call_count_ == 2U && (first_group != 1U || end_group != 4U)) {
             throw std::runtime_error("invalid conformance progress vector");
         }
-        if (call_count_ == 3U &&
+        if (call_count_ == 3U && (first_group != 0U || end_group != 1U)) {
+            throw std::runtime_error(
+                "invalid conformance repeated smoke-positive vector");
+        }
+        if (call_count_ == 4U &&
             (first_group != expected_group_ || end_group != expected_group_ + 1U ||
              target != expected_target_)) {
             throw std::runtime_error("invalid conformance maximum-fibre vector");
         }
-        if (call_count_ == 4U &&
+        if (call_count_ == 5U &&
             (end_group != first_group + 1U || target != expected_target_ ||
              first_group == expected_group_)) {
             throw std::runtime_error("invalid conformance negative vector");
         }
 
         std::uint64_t found = 0U;
-        if (call_count_ == 0U) {
+        if (call_count_ == 0U || call_count_ == 3U) {
             candidate_callback(keysearcher::cmd05::Key{});
             found = 1U;
-        } else if (call_count_ == 3U) {
+        } else if (call_count_ == 4U) {
             candidate_callback(expected_key_);
             found = 1U;
         }
@@ -387,6 +398,8 @@ int main()
                         "candidates_found=2") ||
         !expect_failure(Behaviour::missing_candidate,
                         "did not report expected candidate") ||
+        !expect_failure(Behaviour::missing_repeated_candidate,
+                        "smoke-positive-repeat vector failed") ||
         !expect_failure(Behaviour::extra_candidate, "extra candidate") ||
         !expect_failure(Behaviour::wrong_candidate,
                         "does not produce the diagnostic target") ||

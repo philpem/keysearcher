@@ -35,13 +35,17 @@ constexpr cmd05::Output kDiagnosticTarget = {
     0xEEU, 0xF6U, 0xB0U, 0x57U, 0xF9U, 0x2CU, 0x76U, 0x92U,
 };
 constexpr cmd05::Key kZeroKey{};
-constexpr std::array<SelfTestVector, 3> kSelfTestVectors = {{
+constexpr std::array<SelfTestVector, 4> kSelfTestVectors = {{
     {"smoke-positive", 0U, 1U, kDiagnosticTarget, kZeroKey, false},
     {"smoke-negative", 1U, 2U, kDiagnosticTarget, std::nullopt, false},
     /* This known-negative interval is separate from the protocol diagnostics.
      * Its three one-candidate fibres let the validator exercise incremental
      * progress without making every startup test computationally expensive. */
     {"progress-contract", 1U, 4U, kDiagnosticTarget, std::nullopt, false},
+    /* Repeat the fixed positive after other commands have exercised backend
+     * state. This catches accelerators which pass only in one internal phase
+     * or fail to reinitialise correctly between independent searches. */
+    {"smoke-positive-repeat", 0U, 1U, kDiagnosticTarget, kZeroKey, false},
 }};
 
 std::uint64_t find_negative_group(const cmd05::Output& target)
@@ -246,6 +250,7 @@ BackendSelfTestReport run_backend_self_test(const SearchBackend& backend)
         run_vector(backend, kSelfTestVectors[1]),
     };
     static_cast<void>(run_vector(backend, kSelfTestVectors[2]));
+    static_cast<void>(run_vector(backend, kSelfTestVectors[3]));
     return report;
 }
 
