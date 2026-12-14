@@ -23,6 +23,20 @@ bool requires_private_state_directory();
 bool cpu_supports_avx2();
 DiagnosticSystemInformation diagnostic_system_information();
 
+/* Return an owner-local directory suitable for durable node credentials and
+ * executor databases. The path follows the native per-user state convention;
+ * callers remain responsible for creating and protecting it. */
+std::filesystem::path default_state_directory();
+
+struct CpuTopology {
+    unsigned logical_processors;
+    unsigned physical_cores;
+};
+
+/* Describe processors available to this process. A zero physical-core count
+ * means that the operating system did not expose reliable topology data. */
+CpuTopology available_cpu_topology();
+
 /* Create a new owner-only regular file and durably write its complete
  * contents. Existing files are never replaced. */
 void write_private_file_exclusive(const std::filesystem::path& path,

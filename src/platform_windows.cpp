@@ -16,6 +16,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 namespace keysearcher::platform {
 
@@ -44,6 +45,15 @@ void apply_cpu_priority(bool idle_priority)
 
 void prepare_private_state_directory(const std::filesystem::path& path)
 {
+    if (!path.parent_path().empty()) {
+        std::error_code directory_error;
+        std::filesystem::create_directories(path.parent_path(), directory_error);
+        if (directory_error) {
+            throw std::runtime_error(
+                "cannot create parent of worker state directory " +
+                path.string() + ": " + directory_error.message());
+        }
+    }
     windows_security::OwnerOnlySecurityAttributes security(true);
     if (CreateDirectoryW(path.c_str(), security.get()) == FALSE) {
         const DWORD error = GetLastError();
@@ -112,6 +122,67 @@ DiagnosticSystemInformation diagnostic_system_information()
     return DiagnosticSystemInformation{
         "Windows", kernel.str(), architecture,
         "Windows loader " + kernel.str()};
+}
+
+std::filesystem::path default_state_directory()
+{
+    const DWORD required = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0U);
+    if (required == 0U) {
+        throw std::runtime_error(
+            "cannot choose a default state directory: LOCALAPPDATA is not set; "
+            "specify --state-dir");
+    }
+    std::wstring value(required, L'\0');
+    const DWORD copied =
+        GetEnvironmentVariableW(L"LOCALAPPDATA", value.data(), required);
+    if (copied == 0U || copied >= required) {
+        throw std::runtime_error(
+            "cannot read LOCALAPPDATA while choosing the default state directory");
+    }
+    value.resize(copied);
+    const std::filesystem::path base(value);
+    if (!base.is_absolute()) {
+        throw std::runtime_error(
+            "cannot choose a default state directory: LOCALAPPDATA is not "
+            "absolute; specify --state-dir");
+    }
+    return base / L"Keysearcher";
+}
+
+CpuTopology available_cpu_topology()
+{
+    const unsigned logical_processors =
+        static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    DWORD bytes = 0U;
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes) !=
+            FALSE ||
+        GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return CpuTopology{logical_processors, 0U};
+    }
+    const std::size_t entry_size =
+        sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+    const std::size_t entry_count =
+        (static_cast<std::size_t>(bytes) + entry_size - 1U) / entry_size;
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX> buffer(entry_count);
+    auto* information = buffer.data();
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, information,
+                                         &bytes) == FALSE) {
+        return CpuTopology{logical_processors, 0U};
+    }
+
+    unsigned physical_cores = 0U;
+    DWORD offset = 0U;
+    while (offset < bytes) {
+        const auto* entry =
+            reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+                reinterpret_cast<const unsigned char*>(buffer.data()) + offset);
+        if (entry->Size == 0U || entry->Size > bytes - offset) {
+            return CpuTopology{logical_processors, 0U};
+        }
+        ++physical_cores;
+        offset += entry->Size;
+    }
+    return CpuTopology{logical_processors, physical_cores};
 }
 
 void write_private_file_exclusive(const std::filesystem::path& path,

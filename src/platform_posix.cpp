@@ -9,6 +9,7 @@
 
 #include <fcntl.h>
 #include <gnu/libc-version.h>
+#include <sched.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -16,8 +17,13 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <optional>
+#include <set>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -38,6 +44,16 @@ void write_all(int descriptor, const std::string& contents,
         }
         offset += static_cast<std::size_t>(count);
     }
+}
+
+std::optional<unsigned> read_topology_value(const std::filesystem::path& path)
+{
+    std::ifstream input(path);
+    unsigned value = 0U;
+    if (!(input >> value)) {
+        return std::nullopt;
+    }
+    return value;
 }
 
 }  // namespace
@@ -82,6 +98,15 @@ void prepare_private_state_directory(const std::filesystem::path& path)
             throw std::runtime_error("cannot inspect worker state directory " +
                                      path.string() + ": " + std::strerror(errno));
         }
+        if (!path.parent_path().empty()) {
+            std::error_code directory_error;
+            std::filesystem::create_directories(path.parent_path(), directory_error);
+            if (directory_error) {
+                throw std::runtime_error(
+                    "cannot create parent of worker state directory " +
+                    path.string() + ": " + directory_error.message());
+            }
+        }
         if (mkdir(path.c_str(), S_IRWXU) != 0) {
             throw std::runtime_error("cannot create worker state directory " +
                                      path.string() + ": " + std::strerror(errno));
@@ -115,6 +140,69 @@ DiagnosticSystemInformation diagnostic_system_information()
     return DiagnosticSystemInformation{
         information.sysname, information.release, information.machine,
         std::string("glibc ") + gnu_get_libc_version()};
+}
+
+std::filesystem::path default_state_directory()
+{
+    const char* xdg_state_home = std::getenv("XDG_STATE_HOME");
+    if (xdg_state_home != nullptr && *xdg_state_home != '\0') {
+        const std::filesystem::path base(xdg_state_home);
+        if (!base.is_absolute()) {
+            throw std::runtime_error("XDG_STATE_HOME must be an absolute path");
+        }
+        return base / "keysearcher";
+    }
+
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0') {
+        throw std::runtime_error(
+            "cannot choose a default state directory: HOME is not set; "
+            "specify --state-dir");
+    }
+    const std::filesystem::path base(home);
+    if (!base.is_absolute()) {
+        throw std::runtime_error(
+            "cannot choose a default state directory: HOME is not absolute; "
+            "specify --state-dir");
+    }
+    return base / ".local" / "state" / "keysearcher";
+}
+
+CpuTopology available_cpu_topology()
+{
+    cpu_set_t affinity;
+    CPU_ZERO(&affinity);
+    if (sched_getaffinity(0, sizeof(affinity), &affinity) != 0) {
+        return CpuTopology{std::thread::hardware_concurrency(), 0U};
+    }
+
+    unsigned logical_processors = 0U;
+    bool topology_complete = true;
+    std::set<std::pair<unsigned, unsigned>> cores;
+    for (unsigned cpu = 0U; cpu < static_cast<unsigned>(CPU_SETSIZE); ++cpu) {
+        if (CPU_ISSET(cpu, &affinity) == 0) {
+            continue;
+        }
+        ++logical_processors;
+        const std::filesystem::path topology =
+            std::filesystem::path("/sys/devices/system/cpu") /
+            ("cpu" + std::to_string(cpu)) / "topology";
+        const std::optional<unsigned> package =
+            read_topology_value(topology / "physical_package_id");
+        const std::optional<unsigned> core =
+            read_topology_value(topology / "core_id");
+        if (!package || !core) {
+            topology_complete = false;
+            continue;
+        }
+        cores.emplace(*package, *core);
+    }
+    if (logical_processors == 0U) {
+        logical_processors = std::thread::hardware_concurrency();
+    }
+    return CpuTopology{
+        logical_processors,
+        topology_complete ? static_cast<unsigned>(cores.size()) : 0U};
 }
 
 void write_private_file_exclusive(const std::filesystem::path& path,

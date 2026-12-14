@@ -43,6 +43,16 @@ bool rejects_executor_selection(
 int main()
 {
     using keysearcher::CpuAdmissionDecision;
+    if (keysearcher::recommended_cpu_threads(12U, 6U) != 5U ||
+        keysearcher::recommended_cpu_threads(20U, 14U) != 13U ||
+        keysearcher::recommended_cpu_threads(8U, 0U) != 7U ||
+        keysearcher::recommended_cpu_threads(1U, 1U) != 1U ||
+        keysearcher::recommended_cpu_threads(0U, 0U) != 1U ||
+        keysearcher::recommended_cpu_threads(1024U, 512U) !=
+            keysearcher::kMaximumCpuThreads) {
+        std::cerr << "default CPU concurrency policy mishandled topology\n";
+        return EXIT_FAILURE;
+    }
     if (keysearcher::evaluate_cpu_admission(50000U, 50000U, false) !=
             CpuAdmissionDecision::admit ||
         keysearcher::evaluate_cpu_admission(49999U, 50000U, false) !=

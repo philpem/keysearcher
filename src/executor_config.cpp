@@ -121,6 +121,17 @@ CpuAdmissionDecision evaluate_cpu_admission(
     return required ? CpuAdmissionDecision::reject : CpuAdmissionDecision::skip;
 }
 
+unsigned recommended_cpu_threads(unsigned logical_processors,
+                                 unsigned physical_cores)
+{
+    const unsigned usable_logical = std::max(1U, logical_processors);
+    const unsigned topology_limit = physical_cores == 0U
+        ? usable_logical
+        : std::min(physical_cores, usable_logical);
+    const unsigned reserved = topology_limit > 1U ? 1U : 0U;
+    return std::min(kMaximumCpuThreads, topology_limit - reserved);
+}
+
 namespace {
 
 bool selected_gpu(const ExecutorSelection& selection,
