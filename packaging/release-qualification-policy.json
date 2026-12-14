@@ -25,12 +25,12 @@
       },
       "required_backend_identity": {
         "fpga": {
-          "provider_version": "fpga-uart-v2.build-00020004",
-          "configuration_class": "fpga-uart-v2.build-00020004.tiles-5.lanes-320.clocks-100000000-160000000.features-0000001f"
+          "provider_version": "fpga-uart-v2.build-00020006",
+          "configuration_class": "fpga-uart-v2.build-00020006.tiles-5.lanes-360.clocks-100000000-150000000.features-0000001f"
         }
       },
       "required_archive_files": {
-        "fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit": "098cf261cce0219aa859d367e19770f80e985263ab306f584c13b288ca138f07"
+        "fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_00020006.bit": "2079ce0a6bcbdd8a910b4a00d01cf1094e5d3114b8f07e08e8c12d73ce3724aa"
       }
     }
   }

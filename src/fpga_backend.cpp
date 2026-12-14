@@ -252,9 +252,14 @@ void validate_information(const fpga_protocol::DeviceInformation& information)
     const bool supported_tile_count =
         information.tile_count > 0U &&
         information.tile_count <= fpga_protocol::kMaximumTileCount;
-    const std::uint16_t expected_lane_count = static_cast<std::uint16_t>(
-        information.tile_count * fpga_protocol::kLanesPerTile);
-    if (!supported_tile_count || information.lane_count != expected_lane_count) {
+    // Protocol v2 reports the total lane count independently from the tile
+    // count. Images may change the uniform number of lanes in each tile
+    // without changing request framing, which contains one fibre descriptor
+    // per tile. Reject only geometries which cannot describe equal tiles.
+    const bool supported_lane_count =
+        supported_tile_count && information.lane_count > 0U &&
+        information.lane_count % information.tile_count == 0U;
+    if (!supported_lane_count) {
         throw std::runtime_error(
             "FPGA image has incompatible geometry: " +
             std::to_string(information.tile_count) + " tiles, " +
