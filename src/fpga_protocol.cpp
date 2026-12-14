@@ -17,6 +17,7 @@ constexpr std::uint8_t kRequestMagic = 0xA5U;
 constexpr std::uint8_t kResponseMagic = 0x5AU;
 constexpr std::uint8_t kInformationType = 0U;
 constexpr std::uint8_t kSearchType = 1U;
+constexpr std::uint8_t kTelemetryType = 2U;
 constexpr std::size_t kSearchRequestPrefixSize = 16U;
 constexpr std::size_t kDescriptorSize = 12U;
 constexpr std::size_t kCrcSize = 2U;
@@ -113,6 +114,14 @@ std::vector<std::uint8_t> make_information_request()
     return frame;
 }
 
+std::vector<std::uint8_t> make_telemetry_request()
+{
+    std::vector<std::uint8_t> frame{kRequestMagic, kProtocolVersion,
+                                    kTelemetryType};
+    append_crc(frame);
+    return frame;
+}
+
 std::vector<std::uint8_t> make_search_request(
     const std::vector<std::uint64_t>& groups, std::size_t tile_count,
     std::uint32_t sequence,
@@ -171,6 +180,31 @@ SearchResponse parse_search_response(const std::vector<std::uint8_t>& frame)
     validate_response(frame, kSearchResponseSize, kSearchType);
     return SearchResponse{read_u32(frame, 4U), frame[8], frame[9],
                           read_u64(frame, 10U), read_u16(frame, 18U)};
+}
+
+TelemetrySnapshot parse_telemetry_response(
+    const std::vector<std::uint8_t>& frame)
+{
+    validate_response(frame, kTelemetryResponseSize, kTelemetryType);
+    if (frame[5] != 0U) {
+        throw std::invalid_argument(
+            "FPGA telemetry response has a non-zero reserved byte");
+    }
+    return TelemetrySnapshot{
+        frame[4], read_u16(frame, 6U), read_u16(frame, 8U),
+        read_u16(frame, 10U), read_u32(frame, 12U)};
+}
+
+double telemetry_temperature_celsius(std::uint16_t raw_value) noexcept
+{
+    const unsigned adc_code = static_cast<unsigned>(raw_value) >> 6U;
+    return static_cast<double>(adc_code) * 503.975 / 1024.0 - 273.15;
+}
+
+double telemetry_supply_volts(std::uint16_t raw_value) noexcept
+{
+    const unsigned adc_code = static_cast<unsigned>(raw_value) >> 6U;
+    return static_cast<double>(adc_code) * 3.0 / 1024.0;
 }
 
 }  // namespace keysearcher::fpga_protocol

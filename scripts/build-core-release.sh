@@ -48,6 +48,7 @@ main() {
     # notes beside the executable, then independently verify the copied bytes.
     mkdir -p "$output_directory/fpga/bitstreams"
     cp fpga/bitstreams/README.md \
+       fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit \
        fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_00020006.bit \
        fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit \
        fpga/bitstreams/cmd05_fibre_ctrl448_protocol_v2_00020002.bit \

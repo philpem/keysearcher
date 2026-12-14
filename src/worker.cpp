@@ -10,10 +10,8 @@
  */
 #include <keysearcher/backend_self_test.hpp>
 #include <keysearcher/cpu_search.hpp>
-#include <keysearcher/search_backend.hpp>
-#ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
 #include <keysearcher/fpga_backend.hpp>
-#endif
+#include <keysearcher/search_backend.hpp>
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
 #include <keysearcher/cuda_backend.hpp>
 #endif
@@ -1249,6 +1247,85 @@ std::string randomized_self_test_summary(
     return output.str();
 }
 
+std::string fpga_telemetry_status(std::uint8_t status)
+{
+    std::vector<std::string_view> names;
+    if ((status & keysearcher::kFpgaTelemetrySampleValid) != 0U) {
+        names.push_back("valid");
+    }
+    if ((status & keysearcher::kFpgaTelemetryJtagBusy) != 0U) {
+        names.push_back("jtag-busy");
+    }
+    if ((status & keysearcher::kFpgaTelemetryJtagLocked) != 0U) {
+        names.push_back("jtag-locked");
+    }
+    if ((status & keysearcher::kFpgaTelemetryJtagModified) != 0U) {
+        names.push_back("jtag-modified");
+    }
+    if ((status & keysearcher::kFpgaTelemetryDrpTimeout) != 0U) {
+        names.push_back("drp-timeout");
+    }
+    std::ostringstream output;
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        if (index != 0U) {
+            output << ',';
+        }
+        output << names[index];
+    }
+    const std::uint8_t unknown = static_cast<std::uint8_t>(
+        status & ~keysearcher::kFpgaTelemetryKnownStatus);
+    if (unknown != 0U) {
+        if (!names.empty()) {
+            output << ',';
+        }
+        output << "unknown-0x" << std::hex << static_cast<unsigned>(unknown);
+    }
+    const std::string description = output.str();
+    return description.empty() ? "not-yet-sampled" : description;
+}
+
+void report_fpga_telemetry(
+    const keysearcher::ExecutorSpec& executor,
+    const keysearcher::SearchBackend& backend)
+{
+    if (executor.backend_kind != keysearcher::BackendKind::fpga) {
+        return;
+    }
+    const auto* fpga = dynamic_cast<const keysearcher::FpgaBackend*>(&backend);
+    if (fpga == nullptr) {
+        std::cerr << "keysearcher_worker (" << executor.instance_name
+                  << "): FPGA backend does not expose its telemetry interface\n";
+        return;
+    }
+    try {
+        const std::optional<keysearcher::FpgaTelemetry> telemetry =
+            fpga->telemetry();
+        if (!telemetry) {
+            return;
+        }
+        std::ostringstream output;
+        output << "FPGA_TELEMETRY"
+               << "\tname=" << executor.instance_name
+               << "\tstatus=0x" << std::hex << std::setfill('0')
+               << std::setw(2) << static_cast<unsigned>(telemetry->status)
+               << "\tstatus_names=" << fpga_telemetry_status(telemetry->status)
+               << std::dec << "\tsample=" << telemetry->sample_counter
+               << "\ttemperature_raw=0x" << std::hex << std::setw(4)
+               << telemetry->temperature_raw
+               << "\tvccint_raw=0x" << std::setw(4) << telemetry->vccint_raw
+               << "\tvccaux_raw=0x" << std::setw(4) << telemetry->vccaux_raw
+               << std::dec << std::fixed << std::setprecision(2)
+               << "\ttemperature_c=" << telemetry->temperature_celsius
+               << std::setprecision(3)
+               << "\tvccint_v=" << telemetry->vccint_volts
+               << "\tvccaux_v=" << telemetry->vccaux_volts;
+        std::cout << output.str() << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "keysearcher_worker (" << executor.instance_name
+                  << "): FPGA telemetry unavailable: " << error.what() << '\n';
+    }
+}
+
 std::optional<keysearcher::BackendSelfTestReport> qualify_gpu_backend(
     const keysearcher::ExecutorSpec& executor,
     const keysearcher::SearchBackend& backend)
@@ -1301,6 +1378,9 @@ bool run_offline_self_tests(
             }
             backend = make_backend(
                 executor, gpu_providers, cpu_implementation);
+            if (!json_output) {
+                report_fpga_telemetry(executor, *backend);
+            }
             std::optional<keysearcher::BackendSelfTestReport> report;
             std::optional<keysearcher::BackendSelfTestReport>
                 randomized_report;
@@ -1401,6 +1481,7 @@ bool run_executor(const ExecutorRun& run)
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor, *run.gpu_providers);
+    report_fpga_telemetry(run.executor, *backend);
     const keysearcher::BackendSelfTestReport self_test =
         keysearcher::run_backend_self_test(*backend);
     const std::optional<keysearcher::BackendSelfTestReport>
