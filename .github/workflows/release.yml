@@ -75,10 +75,15 @@ jobs:
             sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256"
             sha256sum --check "$package_name.tar.gz.sha256"
             cp "../../fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" .
+            cp "../../fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit" .
             sha256sum cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit > \
               cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
+            sha256sum cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit > \
+              cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256
             sha256sum --check \
               cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
+            sha256sum --check \
+              cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256
           )
 
       - name: Stage candidate assets for publication
@@ -197,6 +202,8 @@ jobs:
             "dist/release/core/$package_name.tar.gz.sha256" \
             "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" \
             "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256" \
+            "dist/release/core/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit" \
+            "dist/release/core/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256" \
             dist/release/multigpu/keysearcher-multigpu-x86_64.AppImage \
             dist/release/multigpu/keysearcher-multigpu.spdx.json \
             dist/release/multigpu/THIRD_PARTY.md \

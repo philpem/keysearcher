@@ -67,9 +67,10 @@ pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate promotion after the exact
 archive passes the repository-owned hardware policy.
-The archive contains the corrected, hardware-qualified FPGA image and its
-operator handover. Build `00020008` and its checksum are also attached as
-standalone assets so an FPGA host does not need to download the full client.
+The archive contains the protocol-v3 FPGA candidate and the corrected,
+hardware-qualified protocol-v2 fallback with both operator handovers. Their
+bitfiles and checksums are also attached as standalone assets so an FPGA host
+does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh
@@ -342,8 +343,9 @@ procedure are defined in [Client release qualification](docs/release-qualificati
 FPGAs are never probed or inferred from generic serial devices. Each repeated
 `--fpga NAME=uart:/absolute/path` option creates an independently recoverable
 executor named by the operator; stable `/dev/serial/by-id` paths are strongly
-preferred over `/dev/ttyUSBN`. The client requires protocol version 2 and checks
-the image geometry, feature flags, CRC and sequence echo before accepting work.
+preferred over `/dev/ttyUSBN`. The client supports protocol versions 2 and 3
+and checks the image geometry, version-specific feature flags, CRC and sequence
+echo before accepting work.
 It keeps each UART exclusively open for the executor lifetime, uses monotonic
 session sequence numbers and rechecks image capabilities between search batches.
 Malformed or timed-out exchanges are retried with the same sequence number;
@@ -352,8 +354,8 @@ build IDs must change when logic changes because protocol v2 cannot distinguish
 a same-ID image reloaded through a separate programming interface.
 It accepts one to eight reported tiles with a positive, uniform lane count and
 sizes each search request from the capability response. This preserves
-compatibility with protocol-v2 geometries while supporting the qualified
-72-lane-per-tile image without a separate client build. Builds `00020001`
+compatibility with protocol-v2 geometries while supporting protocol-v3
+matching-batch responses without a separate client build. Builds `00020001`
 through `00020007` contain a repeated-command false-negative defect and have
 been removed; they must not be used for distributed search.
 Build `00020008` also advertises a read-only System Monitor endpoint. The client
@@ -363,12 +365,15 @@ cannot admit, reject, throttle or stop search work. The project's current
 qualification board returns unreliable readings, possibly because its System
 Monitor VDDA supply is absent; this is a property of that board, not the
 telemetry protocol or other users' hardware.
-Qualified images and their checksums are recorded in
+Retained images, qualification states and checksums are recorded in
 [`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
-The FPGA returns a matching fibre bitmap rather than an exact key, so the client
-independently enumerates each reported fibre with all host CPU cores before it
-submits candidates. Recovery uses runtime-selected AVX2 or baseline SSE2
-bitslicing, then confirms every SIMD match with the scalar reference verifier.
+Protocol v3 additionally reports the first matching physical-lane batch. The
+client scalar-verifies every candidate in that bounded batch and emits every
+confirmed key. An overflow flag, malformed batch metadata, or a protocol-v2
+match cannot silently narrow recovery: overflow and v2 select the complete
+fibre, while malformed metadata is rejected. Complete-fibre recovery uses
+runtime-selected AVX2 or baseline SSE2 bitslicing, then confirms every SIMD
+match with the scalar reference verifier.
 This recovery remains available when the host CPU was too slow to be admitted as
 an ordinary search executor. A failed board does not stop CPU, GPU or other FPGA
 executors.

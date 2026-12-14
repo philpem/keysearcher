@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * five-tile, 72-lane-per-tile protocol-v2 peer advertises telemetry and its
- * geometry, then reports the fibre containing the all-zero key. The backend
+ * five-tile, 80-lane-per-tile protocol-v3 peer advertises telemetry and its
+ * geometry, then reports the matching batch containing the all-zero key. The backend
  * must decode the advisory System Monitor snapshot, hold
  * exclusive UART ownership, retry a damaged response without changing its
  * sequence, recheck capabilities between batches, recover and independently
@@ -112,16 +112,26 @@ void append_crc(std::vector<std::uint8_t>& frame)
     frame.push_back(static_cast<std::uint8_t>(crc >> 8U));
 }
 
-void answer_information_request(int descriptor)
+void answer_information_request(int descriptor, bool discovery = false)
 {
-    const std::vector<std::uint8_t> request = read_exact(descriptor, 5U);
-    if (request != keysearcher::fpga_protocol::make_information_request()) {
+    const std::vector<std::uint8_t> request =
+        read_exact(descriptor, discovery ? 10U : 5U);
+    std::vector<std::uint8_t> expected =
+        keysearcher::fpga_protocol::make_information_request(
+            keysearcher::fpga_protocol::kProtocolVersion3);
+    if (discovery) {
+        const std::vector<std::uint8_t> version2 =
+            keysearcher::fpga_protocol::make_information_request(
+                keysearcher::fpga_protocol::kProtocolVersion2);
+        expected.insert(expected.end(), version2.begin(), version2.end());
+    }
+    if (request != expected) {
         throw std::runtime_error("backend sent an invalid information request");
     }
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x08U, 0x00U, 0x02U, 0x00U, 0x05U,
-        0x68U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
-        0x08U, 0x3FU, 0x00U, 0x00U, 0x00U,
+        0xA5U, 0x5AU, 0x03U, 0x00U, 0x0BU, 0x00U, 0x02U, 0x00U, 0x05U,
+        0x90U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
+        0x08U, 0x7FU, 0x00U, 0x00U, 0x00U,
     };
     append_crc(response);
     write_all(descriptor, response);
@@ -130,11 +140,12 @@ void answer_information_request(int descriptor)
 void answer_telemetry_request(int descriptor)
 {
     const std::vector<std::uint8_t> request = read_exact(descriptor, 5U);
-    if (request != keysearcher::fpga_protocol::make_telemetry_request()) {
+    if (request != keysearcher::fpga_protocol::make_telemetry_request(
+                       keysearcher::fpga_protocol::kProtocolVersion3)) {
         throw std::runtime_error("backend sent an invalid telemetry request");
     }
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x02U, 0x01U, 0x00U, 0x40U, 0xA1U,
+        0xA5U, 0x5AU, 0x03U, 0x02U, 0x01U, 0x00U, 0x40U, 0xA1U,
         0x50U, 0x55U, 0x90U, 0x99U, 0x07U, 0x00U, 0x00U, 0x00U,
     };
     append_crc(response);
@@ -142,12 +153,17 @@ void answer_telemetry_request(int descriptor)
 }
 
 std::vector<std::uint8_t> search_response(
-    const std::vector<std::uint8_t>& request, std::uint8_t match_bitmap)
+    const std::vector<std::uint8_t>& request, std::uint8_t match_bitmap,
+    std::uint8_t overflow_bitmap = 0U)
 {
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x01U,
+        0xA5U, 0x5AU, 0x03U, 0x01U,
         request[3], request[4], request[5], request[6],
-        request[15], match_bitmap,
+        request[15], match_bitmap, overflow_bitmap,
+        // Five little-endian uint24 batch bases. The mock match is in batch 0.
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U,
         0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
     };
@@ -160,27 +176,95 @@ void expect_search_request(int descriptor,
                            std::uint32_t sequence,
                            const keysearcher::cmd05::Output& target,
                            std::uint8_t match_bitmap,
-                           bool damage_response)
+                           bool damage_response,
+                           std::uint8_t overflow_bitmap = 0U)
 {
     const std::vector<std::uint8_t> request =
         read_exact(descriptor, kMockSearchRequestSize);
     const std::vector<std::uint8_t> expected =
         keysearcher::fpga_protocol::make_search_request(
-            groups, kMockTileCount, sequence, target);
+            groups, kMockTileCount, sequence,
+            keysearcher::fpga_protocol::kProtocolVersion3, target);
     if (request != expected) {
         throw std::runtime_error("backend sent an invalid search request");
     }
-    std::vector<std::uint8_t> response = search_response(request, match_bitmap);
+    std::vector<std::uint8_t> response =
+        search_response(request, match_bitmap, overflow_bitmap);
     if (damage_response) {
         response.back() ^= 1U;
     }
     write_all(descriptor, response);
 }
 
+bool version2_discovery_works()
+{
+    const int master_descriptor = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master_descriptor < 0 || grantpt(master_descriptor) != 0 ||
+        unlockpt(master_descriptor) != 0) {
+        return false;
+    }
+    FileDescriptor master(master_descriptor);
+    const char* slave_name = ptsname(master.get());
+    if (slave_name == nullptr) {
+        return false;
+    }
+    FileDescriptor retained_slave(
+        open(slave_name, O_RDWR | O_NOCTTY | O_CLOEXEC));
+    if (retained_slave.get() < 0) {
+        return false;
+    }
+
+    std::exception_ptr emulator_failure;
+    std::thread emulator([&]() {
+        try {
+            std::vector<std::uint8_t> expected =
+                keysearcher::fpga_protocol::make_information_request(
+                    keysearcher::fpga_protocol::kProtocolVersion3);
+            const std::vector<std::uint8_t> version2 =
+                keysearcher::fpga_protocol::make_information_request(
+                    keysearcher::fpga_protocol::kProtocolVersion2);
+            expected.insert(expected.end(), version2.begin(), version2.end());
+            if (read_exact(master.get(), expected.size()) != expected) {
+                throw std::runtime_error(
+                    "backend sent an invalid dual-version discovery probe");
+            }
+            std::vector<std::uint8_t> response{
+                0xA5U, 0x5AU, 0x02U, 0x00U, 0x08U, 0x00U, 0x02U, 0x00U,
+                0x05U, 0x68U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U,
+                0xD1U, 0xF0U, 0x08U, 0x3FU, 0x00U, 0x00U, 0x00U,
+            };
+            append_crc(response);
+            write_all(master.get(), response);
+        } catch (...) {
+            emulator_failure = std::current_exception();
+        }
+    });
+
+    bool passed = false;
+    try {
+        const std::unique_ptr<keysearcher::FpgaBackend> backend =
+            keysearcher::make_fpga_uart_backend("test-v2", slave_name);
+        passed = backend->backend_version() ==
+                     "fpga-uart-v2.build-00020008" &&
+                 backend->configuration_fingerprint() ==
+                     "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
+                     "100000000-150000000.features-0000003f";
+    } catch (const std::exception&) {
+        passed = false;
+    }
+    emulator.join();
+    return passed && !emulator_failure;
+}
+
 }  // namespace
 
 int main()
 {
+    if (!version2_discovery_works()) {
+        std::cerr << "FPGA backend did not retain protocol-v2 compatibility\n";
+        return EXIT_FAILURE;
+    }
+
     const int master_descriptor = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master_descriptor < 0 || grantpt(master_descriptor) != 0 ||
         unlockpt(master_descriptor) != 0) {
@@ -207,7 +291,7 @@ int main()
     std::exception_ptr emulator_failure;
     std::thread emulator([&]() {
         try {
-            answer_information_request(master.get());
+            answer_information_request(master.get(), true);
             answer_telemetry_request(master.get());
             answer_information_request(master.get());
             const std::vector<std::uint64_t> first_batch{0U, 1U, 2U, 3U, 4U};
@@ -218,6 +302,9 @@ int main()
             answer_information_request(master.get());
             expect_search_request(
                 master.get(), {5U}, 2U, target, 0x00U, false);
+            answer_information_request(master.get());
+            expect_search_request(
+                master.get(), {0U}, 3U, target, 0x01U, false, 0x01U);
         } catch (...) {
             emulator_failure = std::current_exception();
             try {
@@ -235,10 +322,10 @@ int main()
     try {
         std::unique_ptr<keysearcher::FpgaBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
-        if (backend->backend_version() != "fpga-uart-v2.build-00020008" ||
+        if (backend->backend_version() != "fpga-uart-v3.build-0002000b" ||
             backend->configuration_fingerprint() !=
-                "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
-                "100000000-150000000.features-0000003f") {
+                "fpga-uart-v3.build-0002000b.tiles-5.lanes-400.clocks-"
+                "100000000-150000000.features-0000007f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");
         }
@@ -280,6 +367,19 @@ int main()
             result.candidates_found != 1U || !candidate_reported ||
             completed_groups != kMockTileCount + 1U) {
             std::cerr << "FPGA backend did not recover the mock match\n";
+            status = EXIT_FAILURE;
+        }
+        bool overflow_candidate_reported = false;
+        const keysearcher::SearchResult overflow_result = backend->search(
+            0U, 1U, target,
+            [&](const keysearcher::cmd05::Key& candidate) {
+                overflow_candidate_reported = candidate == expected_key;
+            },
+            {});
+        if (overflow_result.candidates_tested != 1U ||
+            overflow_result.candidates_found != 1U ||
+            !overflow_candidate_reported) {
+            std::cerr << "FPGA backend did not recover an overflow fibre\n";
             status = EXIT_FAILURE;
         }
     } catch (const std::exception& error) {

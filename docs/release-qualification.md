@@ -119,7 +119,7 @@ gh release create "$tag" --verify-tag --prerelease \
 The `Build Linux release candidate` workflow checks out that tag and builds the
 core package. It then assembles the AMD and Intel beta providers in the pinned
 SDK containers. Publication is atomic across both jobs: the workflow attaches
-the core archive, recommended FPGA image, MultiGPU AppImage, SPDX inventory,
+the core archive, FPGA images, MultiGPU AppImage, SPDX inventory,
 third-party notices and checksums only after both builds pass. It refuses a
 release which is not marked as a prerelease. Wait for that workflow to pass,
 then download and verify the candidate:
@@ -184,7 +184,10 @@ Promotion accepts only the tag. Required backends and the 600-second minimum
 come from `packaging/release-qualification-policy.json`; they are not workflow
 inputs. That policy also requires FPGA build 00020008 with its five-tile,
 360-lane, telemetry-enabled capability fingerprint and checks the packaged
-bitfile's SHA-256.
+protocol-v2 and protocol-v3 bitfiles' SHA-256 digests. Protocol-v3 build
+0002000B is included for board
+qualification but does not replace that promotion gate until its non-retrying
+hardware suite and soak have passed and the policy is deliberately updated.
 The workflow downloads release assets again, checks the archive checksum and
 tag revision, rejects missing, duplicate or mismatched reports, attaches an
 aggregate `release-qualified` attestation, re-downloads the candidate in the
