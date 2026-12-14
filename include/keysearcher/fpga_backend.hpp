@@ -10,12 +10,43 @@
 
 #include <keysearcher/search_backend.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace keysearcher {
 
-std::unique_ptr<SearchBackend> make_fpga_uart_backend(
+inline constexpr std::uint8_t kFpgaTelemetrySampleValid = 0x01U;
+inline constexpr std::uint8_t kFpgaTelemetryJtagBusy = 0x02U;
+inline constexpr std::uint8_t kFpgaTelemetryJtagLocked = 0x04U;
+inline constexpr std::uint8_t kFpgaTelemetryJtagModified = 0x08U;
+inline constexpr std::uint8_t kFpgaTelemetryDrpTimeout = 0x10U;
+inline constexpr std::uint8_t kFpgaTelemetryKnownStatus = 0x1FU;
+
+struct FpgaTelemetry {
+    // Status bits describe sample validity and FPGA-side JTAG/DRP conditions.
+    // Raw values are the exact left-aligned 10-bit System Monitor registers;
+    // converted values are advisory and are not used to control searching.
+    std::uint8_t status;
+    std::uint16_t temperature_raw;
+    std::uint16_t vccint_raw;
+    std::uint16_t vccaux_raw;
+    std::uint32_t sample_counter;
+    double temperature_celsius;
+    double vccint_volts;
+    double vccaux_volts;
+};
+
+class FpgaBackend : public SearchBackend {
+public:
+    // Older qualified images have no telemetry endpoint. A supported image
+    // returns its latest advisory System Monitor snapshot without changing
+    // search state or treating sensor status as a correctness decision.
+    virtual std::optional<FpgaTelemetry> telemetry() const = 0;
+};
+
+std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
     std::string operator_name, std::string device_path);
 
 }  // namespace keysearcher

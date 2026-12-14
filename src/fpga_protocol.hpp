@@ -19,8 +19,10 @@ namespace keysearcher::fpga_protocol {
 inline constexpr std::uint8_t kProtocolVersion = 2U;
 inline constexpr std::size_t kMaximumTileCount = 8U;
 inline constexpr std::uint32_t kRequiredFeatures = 0x1FU;
+inline constexpr std::uint32_t kTelemetryFeature = 0x20U;
 inline constexpr std::size_t kInformationResponseSize = 25U;
 inline constexpr std::size_t kSearchResponseSize = 22U;
+inline constexpr std::size_t kTelemetryResponseSize = 18U;
 
 struct DeviceInformation {
     std::uint32_t build_id;
@@ -39,9 +41,21 @@ struct SearchResponse {
     std::uint16_t status;
 };
 
+// Raw Virtex-6 System Monitor registers are retained so diagnostics can show
+// the exact wire values as well as advisory engineering-unit conversions.
+struct TelemetrySnapshot {
+    std::uint8_t status;
+    std::uint16_t temperature_raw;
+    std::uint16_t vccint_raw;
+    std::uint16_t vccaux_raw;
+    std::uint32_t sample_counter;
+};
+
 std::uint16_t crc16(const std::uint8_t* data, std::size_t size);
 
 std::vector<std::uint8_t> make_information_request();
+// The telemetry request is read-only and carries no payload or sequence state.
+std::vector<std::uint8_t> make_telemetry_request();
 
 // Groups occupy tiles zero through groups.size()-1. The request contains one
 // descriptor for every physical tile reported by the information response;
@@ -55,6 +69,14 @@ std::vector<std::uint8_t> make_search_request(
 DeviceInformation parse_information_response(
     const std::vector<std::uint8_t>& frame);
 SearchResponse parse_search_response(const std::vector<std::uint8_t>& frame);
+TelemetrySnapshot parse_telemetry_response(
+    const std::vector<std::uint8_t>& frame);
+
+// Virtex-6 System Monitor values are left-aligned 10-bit ADC codes. These
+// conversions follow the FPGA's XADC transfer functions and do not imply that
+// a particular board's analogue readings have been calibrated.
+double telemetry_temperature_celsius(std::uint16_t raw_value) noexcept;
+double telemetry_supply_volts(std::uint16_t raw_value) noexcept;
 
 }  // namespace keysearcher::fpga_protocol
 

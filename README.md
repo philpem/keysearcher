@@ -68,7 +68,7 @@ software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate promotion after the exact
 archive passes the repository-owned hardware policy.
 The archive contains all hardware-tested FPGA images and their operator notes.
-The recommended build `00020006` bitfile and its checksum are also attached as
+The recommended build `00020007` bitfile and its checksum are also attached as
 standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
@@ -285,6 +285,11 @@ sizes each search request from the capability response. This preserves
 compatibility with the 64-lane-per-tile development and fallback images while
 supporting the recommended 72-lane-per-tile image without a separate client
 build.
+Build `00020007` also advertises a read-only System Monitor endpoint. The client
+prints one advisory startup/self-test snapshot containing raw and converted die
+temperature, VCCINT and VCCAUX values. Telemetry is never sent to the server and
+cannot admit, reject, throttle or stop search work; the present board readings
+are transport-qualified but not physically calibrated.
 Qualified images and their checksums are recorded in
 [`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client

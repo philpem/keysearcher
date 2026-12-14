@@ -2,8 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * five-tile, 72-lane-per-tile protocol-v2 peer advertises its geometry and
- * reports the fibre containing the all-zero key. The backend must hold
+ * five-tile, 72-lane-per-tile protocol-v2 peer advertises telemetry and its
+ * geometry, then reports the fibre containing the all-zero key. The backend
+ * must decode the advisory System Monitor snapshot, hold
  * exclusive UART ownership, retry a damaged response without changing its
  * sequence, recheck capabilities between batches, recover and independently
  * verify the exact key, account for every active fibre and publish progress.
@@ -18,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -117,9 +119,23 @@ void answer_information_request(int descriptor)
         throw std::runtime_error("backend sent an invalid information request");
     }
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x06U, 0x00U, 0x02U, 0x00U, 0x05U,
+        0xA5U, 0x5AU, 0x02U, 0x00U, 0x07U, 0x00U, 0x02U, 0x00U, 0x05U,
         0x68U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
-        0x08U, 0x1FU, 0x00U, 0x00U, 0x00U,
+        0x08U, 0x3FU, 0x00U, 0x00U, 0x00U,
+    };
+    append_crc(response);
+    write_all(descriptor, response);
+}
+
+void answer_telemetry_request(int descriptor)
+{
+    const std::vector<std::uint8_t> request = read_exact(descriptor, 5U);
+    if (request != keysearcher::fpga_protocol::make_telemetry_request()) {
+        throw std::runtime_error("backend sent an invalid telemetry request");
+    }
+    std::vector<std::uint8_t> response{
+        0xA5U, 0x5AU, 0x02U, 0x02U, 0x01U, 0x00U, 0x40U, 0xA1U,
+        0x50U, 0x55U, 0x90U, 0x99U, 0x07U, 0x00U, 0x00U, 0x00U,
     };
     append_crc(response);
     write_all(descriptor, response);
@@ -192,6 +208,7 @@ int main()
     std::thread emulator([&]() {
         try {
             answer_information_request(master.get());
+            answer_telemetry_request(master.get());
             answer_information_request(master.get());
             const std::vector<std::uint64_t> first_batch{0U, 1U, 2U, 3U, 4U};
             expect_search_request(
@@ -216,14 +233,28 @@ int main()
     std::uint64_t completed_groups = 0U;
     int status = EXIT_SUCCESS;
     try {
-        std::unique_ptr<keysearcher::SearchBackend> backend =
+        std::unique_ptr<keysearcher::FpgaBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
-        if (backend->backend_version() != "fpga-uart-v2.build-00020006" ||
+        if (backend->backend_version() != "fpga-uart-v2.build-00020007" ||
             backend->configuration_fingerprint() !=
-                "fpga-uart-v2.build-00020006.tiles-5.lanes-360.clocks-"
-                "100000000-150000000.features-0000001f") {
+                "fpga-uart-v2.build-00020007.tiles-5.lanes-360.clocks-"
+                "100000000-150000000.features-0000003f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");
+        }
+        const std::optional<keysearcher::FpgaTelemetry> telemetry =
+            backend->telemetry();
+        if (!telemetry || telemetry->status != 0x01U ||
+            telemetry->temperature_raw != 0xA140U ||
+            telemetry->vccint_raw != 0x5550U ||
+            telemetry->vccaux_raw != 0x9990U ||
+            telemetry->sample_counter != 7U ||
+            std::abs(telemetry->temperature_celsius - 44.29519042968752) >
+                0.0001 ||
+            std::abs(telemetry->vccint_volts - 0.9990234375) > 0.000001 ||
+            std::abs(telemetry->vccaux_volts - 1.798828125) > 0.000001) {
+            throw std::runtime_error(
+                "FPGA backend telemetry differs from the wire snapshot");
         }
         errno = 0;
         const int competing_descriptor =

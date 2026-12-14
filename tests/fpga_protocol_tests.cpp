@@ -8,6 +8,7 @@
 #include "fpga_protocol.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -27,6 +28,16 @@ bool rejects_information(const std::vector<std::uint8_t>& frame)
 {
     try {
         (void)keysearcher::fpga_protocol::parse_information_response(frame);
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+bool rejects_telemetry(const std::vector<std::uint8_t>& frame)
+{
+    try {
+        (void)keysearcher::fpga_protocol::parse_telemetry_response(frame);
     } catch (const std::invalid_argument&) {
         return true;
     }
@@ -58,6 +69,15 @@ int main()
                                                      0x92U, 0xFCU};
     if (information_request != expected_request) {
         std::cerr << "information request differs from RTL fixture\n";
+        return EXIT_FAILURE;
+    }
+
+    const std::vector<std::uint8_t> telemetry_request =
+        make_telemetry_request();
+    const std::vector<std::uint8_t> expected_telemetry_request{
+        0xA5U, 0x02U, 0x02U, 0xD0U, 0xDCU};
+    if (telemetry_request != expected_telemetry_request) {
+        std::cerr << "telemetry request differs from RTL fixture\n";
         return EXIT_FAILURE;
     }
 
@@ -166,6 +186,35 @@ int main()
         response.match_bitmap != 0x01U ||
         response.execution_cycles != 123456789ULL || response.status != 0U) {
         std::cerr << "search response fields were decoded incorrectly\n";
+        return EXIT_FAILURE;
+    }
+
+    std::vector<std::uint8_t> telemetry_frame{
+        0xA5U, 0x5AU, 0x02U, 0x02U, 0x01U, 0x00U, 0x34U, 0x12U,
+        0x78U, 0x56U, 0xBCU, 0x9AU, 0x2AU, 0x00U, 0x00U, 0x00U,
+    };
+    append_crc(telemetry_frame);
+    const TelemetrySnapshot telemetry =
+        parse_telemetry_response(telemetry_frame);
+    if (telemetry.status != 0x01U ||
+        telemetry.temperature_raw != 0x1234U ||
+        telemetry.vccint_raw != 0x5678U ||
+        telemetry.vccaux_raw != 0x9ABCU || telemetry.sample_counter != 42U) {
+        std::cerr << "telemetry response fields were decoded incorrectly\n";
+        return EXIT_FAILURE;
+    }
+    if (std::abs(telemetry_temperature_celsius(0x8000U) - (-21.1625)) >
+            0.0001 ||
+        std::abs(telemetry_supply_volts(0x8000U) - 1.5) > 0.000001) {
+        std::cerr << "System Monitor telemetry conversion is incorrect\n";
+        return EXIT_FAILURE;
+    }
+    std::vector<std::uint8_t> reserved_telemetry = telemetry_frame;
+    reserved_telemetry.resize(reserved_telemetry.size() - 2U);
+    reserved_telemetry[5] = 0x01U;
+    append_crc(reserved_telemetry);
+    if (!rejects_telemetry(reserved_telemetry)) {
+        std::cerr << "telemetry parser accepted a non-zero reserved byte\n";
         return EXIT_FAILURE;
     }
 

@@ -38,6 +38,7 @@ namespace {
 
 constexpr unsigned kMaximumAttempts = 4U;
 constexpr std::chrono::seconds kInformationTimeout{5};
+constexpr std::chrono::seconds kTelemetryTimeout{5};
 constexpr std::chrono::seconds kSearchTimeout{150};
 
 std::runtime_error system_error(const std::string& operation,
@@ -115,6 +116,8 @@ public:
                 frame_size = fpga_protocol::kInformationResponseSize;
             } else if (type == 1U) {
                 frame_size = fpga_protocol::kSearchResponseSize;
+            } else if (type == 2U) {
+                frame_size = fpga_protocol::kTelemetryResponseSize;
             } else {
                 throw std::runtime_error("FPGA UART returned unknown response type " +
                                          std::to_string(type));
@@ -247,6 +250,36 @@ fpga_protocol::DeviceInformation query_information(SerialPort& port)
     throw std::runtime_error("FPGA information request exhausted retries");
 }
 
+fpga_protocol::TelemetrySnapshot query_telemetry(SerialPort& port)
+{
+    const std::vector<std::uint8_t> request =
+        fpga_protocol::make_telemetry_request();
+    for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
+        try {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  kTelemetryTimeout;
+            port.write_frame(request, deadline);
+            for (;;) {
+                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                if (frame[3] == 2U) {
+                    return fpga_protocol::parse_telemetry_response(frame);
+                }
+            }
+        } catch (const std::invalid_argument&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+            port.discard_input();
+        } catch (const std::runtime_error&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+            port.discard_input();
+        }
+    }
+    throw std::runtime_error("FPGA telemetry request exhausted retries");
+}
+
 void validate_information(const fpga_protocol::DeviceInformation& information)
 {
     const bool supported_tile_count =
@@ -367,7 +400,7 @@ std::string hexadecimal(std::uint32_t value)
     return output.str();
 }
 
-class FpgaUartBackend final : public SearchBackend {
+class FpgaUartBackend final : public FpgaBackend {
 public:
     explicit FpgaUartBackend(std::string device_path)
         : port_(device_path)
@@ -420,6 +453,26 @@ public:
             result.candidates_tested * 1000000000ULL /
             static_cast<std::uint64_t>(nanoseconds);
         return rate == 0U ? 1U : rate;
+    }
+
+    std::optional<FpgaTelemetry> telemetry() const override
+    {
+        if ((information_.features & fpga_protocol::kTelemetryFeature) == 0U) {
+            return std::nullopt;
+        }
+        const fpga_protocol::TelemetrySnapshot snapshot =
+            query_telemetry(port_);
+        return FpgaTelemetry{
+            snapshot.status,
+            snapshot.temperature_raw,
+            snapshot.vccint_raw,
+            snapshot.vccaux_raw,
+            snapshot.sample_counter,
+            fpga_protocol::telemetry_temperature_celsius(
+                snapshot.temperature_raw),
+            fpga_protocol::telemetry_supply_volts(snapshot.vccint_raw),
+            fpga_protocol::telemetry_supply_volts(snapshot.vccaux_raw),
+        };
     }
 
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
@@ -502,7 +555,7 @@ private:
 
 }  // namespace
 
-std::unique_ptr<SearchBackend> make_fpga_uart_backend(
+std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
     std::string operator_name, std::string device_path)
 {
     if (operator_name.empty()) {
