@@ -123,7 +123,8 @@ void GpuProviderRegistry::add_provider(std::string expected_name,
                 continue;
             }
             devices_.push_back(DiscoveredGpu{
-                reference, device.stable_id, device.display_name});
+                reference, device.stable_id, device.display_name,
+                device.compute_major, device.compute_minor});
         }
     } catch (const std::exception& error) {
         warnings_.push_back(source_description + " rejected: " + error.what());

@@ -15,6 +15,7 @@
 
 #include "../../src/gpu/fibre_schedule.hpp"
 #include "../../src/gpu/fibre_work.hpp"
+#include "../../src/gpu/execution_profiles.hpp"
 #include "fingerprint.hpp"
 #include "identity.hpp"
 #include "kernel.hpp"
@@ -43,8 +44,6 @@
 namespace keysearcher::hip_provider {
 namespace {
 
-constexpr std::size_t kWorkCapacity = 8192U;
-constexpr std::uint64_t kCandidatesPerLaunch = UINT64_C(1) << 22U;
 constexpr std::string_view kProviderName = "hip";
 constexpr std::string_view kProviderVersion = "hip-bitslice-v1";
 
@@ -53,7 +52,8 @@ constexpr std::string_view kProviderVersion = "hip-bitslice-v1";
 class HipError final : public std::runtime_error {
 public:
     HipError(std::string_view operation, hipError_t status)
-        : std::runtime_error(std::string(operation) + ": " +
+        : std::runtime_error(std::string(operation) + " (hip_status=" +
+                             std::to_string(static_cast<int>(status)) + "): " +
                              hipGetErrorString(status))
     {
     }
@@ -223,8 +223,6 @@ public:
         stream_ = std::make_unique<HipStream>();
     }
 
-    const std::string& identity() const noexcept { return stable_id_; }
-
     std::string fingerprint() const
     {
         int runtime_version = 0;
@@ -286,7 +284,9 @@ public:
         }
         select();
 
-        DeviceBuffer<gpu::FibreWork> device_work(kWorkCapacity);
+        DeviceBuffer<gpu::FibreWork> device_work(
+            static_cast<std::size_t>(
+                gpu::kHipExecutionProfile.maximum_work_records));
         DeviceBuffer<std::uint16_t> device_pairs(domain_.pair_choices.size());
         DeviceBuffer<std::uint8_t> device_target(target.size());
         DeviceBuffer<std::uint64_t> device_match_count(1U);
@@ -298,7 +298,8 @@ public:
                        "copy HIP target");
 
         std::vector<gpu::FibreWork> work;
-        work.reserve(kWorkCapacity);
+        work.reserve(static_cast<std::size_t>(
+            gpu::kHipExecutionProfile.maximum_work_records));
         std::vector<gpu::FibreMatch> matches(gpu::kFibreMatchCapacity);
         gpu::FibreWorkSource source(domain_, first_group,
                                     end_group - first_group);
@@ -312,10 +313,13 @@ public:
         for (;;) {
             work.clear();
             std::uint64_t launch_candidates = 0U;
-            while (work.size() < kWorkCapacity &&
-                   launch_candidates < kCandidatesPerLaunch) {
+            while (work.size() <
+                       gpu::kHipExecutionProfile.maximum_work_records &&
+                   launch_candidates <
+                       gpu::kHipExecutionProfile.maximum_candidates) {
                 const std::uint64_t remaining =
-                    kCandidatesPerLaunch - launch_candidates;
+                    gpu::kHipExecutionProfile.maximum_candidates -
+                    launch_candidates;
                 gpu::FibreWork item{};
                 if (!source.next(&item, static_cast<std::uint32_t>(remaining))) {
                     break;
@@ -454,10 +458,9 @@ DeviceDescription selected_device(std::uint32_t runtime_index)
     return *selected;
 }
 
-std::string device_error(void* handle, const std::exception& cause)
+std::string device_error(const std::exception& cause)
 {
-    return "HIP device " + static_cast<HipDevice*>(handle)->identity() +
-           ": " + cause.what();
+    return "HIP device operation failed: " + std::string(cause.what());
 }
 
 /* GPU-provider ABI v1 operations. Every exception is translated before it can
@@ -536,7 +539,7 @@ keysearcher_gpu_status configuration_fingerprint(
         write_error(error, error_capacity, cause.what());
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     } catch (const std::exception& cause) {
-        write_error(error, error_capacity, device_error(handle, cause));
+        write_error(error, error_capacity, device_error(cause));
         return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
     }
 }
@@ -553,7 +556,7 @@ keysearcher_gpu_status benchmark_device(
         *rate = static_cast<HipDevice*>(handle)->benchmark();
         return KEYSEARCHER_GPU_STATUS_OK;
     } catch (const std::exception& cause) {
-        write_error(error, error_capacity, device_error(handle, cause));
+        write_error(error, error_capacity, device_error(cause));
         return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
     }
 }
@@ -589,7 +592,7 @@ keysearcher_gpu_status search_device(
         write_error(error, error_capacity, cause.what());
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     } catch (const std::exception& cause) {
-        write_error(error, error_capacity, device_error(handle, cause));
+        write_error(error, error_capacity, device_error(cause));
         return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
     }
 }

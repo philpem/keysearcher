@@ -71,6 +71,7 @@ RUN curl --fail --location --show-error --silent \
 
 WORKDIR /source
 COPY . .
+ARG KEYSEARCHER_SOURCE_REVISION=unknown
 RUN cmake -S . -B /build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="${STATIC_PREFIX}" \
@@ -80,6 +81,7 @@ RUN cmake -S . -B /build -G Ninja \
         -DKEYSEARCHER_BUILD_FPGA=ON \
         -DKEYSEARCHER_STATIC_RUNTIME_DEPS=ON \
         -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+        -DKEYSEARCHER_SOURCE_REVISION="${KEYSEARCHER_SOURCE_REVISION}" \
         -DCMAKE_CUDA_ARCHITECTURES="75;86;89" \
         -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
         -DCURL_DIR="${STATIC_PREFIX}/lib/cmake/CURL" \

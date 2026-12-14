@@ -266,6 +266,37 @@ or bypass initial duplicate work and later audit policy. In particular, an
 untrusted host can fabricate local output, so operators must not use a PASS as
 evidence that a third-party node is honest.
 
+### Privacy-safe field diagnostics
+
+Beta testers can write a bounded diagnostic bundle when an optional GPU
+provider fails. This mode is offline and never uploads the result. Supply the
+SHA-256 published for the exact downloaded artifact:
+
+```sh
+./keysearcher-linux-x86_64 \
+  --diagnostic-bundle keysearcher-diagnostic.json \
+  --artifact-sha256 64_HEXADECIMAL_DIGITS \
+  --gpus auto
+```
+
+Add `--state-dir /path/to/existing/state` to include the project-issued node
+UUID. That UUID lets an administrator correlate the report with server-side
+assignments, so publishing the file links the issue to that pseudonymous node.
+The node credential is never included and the command does not create a node.
+
+The output is a new owner-only file; an existing file is not replaced. Review
+it before attaching it to an issue. Provider diagnostics are bounded and
+redact common paths, physical UUIDs, PCI addresses and credential-like tokens,
+while retaining the failed operation and vendor status text needed for remote
+diagnosis. Device stable IDs, names, environment variables, command lines,
+campaign work, targets and candidate keys have no fields in the schema.
+
+The command runs the common positive, negative and maximum-fibre conformance
+vectors. If the first run fails it retries once with a newly constructed
+backend and records whether the failure recurred. A non-zero exit status means
+discovery or conformance failed; the bundle is still written. Stage durations
+and the UTC capture time are the only intentionally non-deterministic fields.
+
 Release engineers must qualify the exact packaged archive rather than a nearby
 build. The states, privacy boundary, ten-minute soak and machine-readable report
 procedure are defined in [Client release qualification](docs/release-qualification.md).

@@ -6,6 +6,8 @@
  * work item evaluates up to 32 candidates.
  */
 #include "kernel.hpp"
+
+#include "../../src/gpu/execution_profiles.hpp"
 #include "device_core.hpp"
 #include "../../src/cpu_cmd05_constants.h"
 
@@ -116,7 +118,8 @@ void launch_bitslice_search(const gpu::FibreWork* work,
         throw std::invalid_argument("HIP launch work count is out of range");
     }
     const unsigned blocks = static_cast<unsigned>(work_count);
-    hipLaunchKernelGGL(bitslice_search_kernel, dim3(blocks), dim3(128U),
+    hipLaunchKernelGGL(bitslice_search_kernel, dim3(blocks),
+                       dim3(gpu::kHipExecutionProfile.work_group_size),
                        0U, stream, work, pair_choices, target, match_count,
                        matches);
 }

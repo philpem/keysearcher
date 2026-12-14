@@ -30,6 +30,10 @@ struct DiscoveredGpu {
     GpuDeviceReference reference;
     std::string stable_id;
     std::string display_name;
+    /* Coarse architecture numbers are deliberately non-unique and may be
+     * included in a field diagnostic. Stable IDs and display names may not. */
+    unsigned compute_major = 0U;
+    unsigned compute_minor = 0U;
 };
 
 }  // namespace keysearcher

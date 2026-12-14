@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace keysearcher::platform {
@@ -83,6 +84,84 @@ bool cpu_supports_avx2()
     __cpuidex(registers, 7, 0);
     constexpr int kAvx2 = 1 << 5;
     return (registers[1] & kAvx2) != 0;
+}
+
+DiagnosticSystemInformation diagnostic_system_information()
+{
+    OSVERSIONINFOW version{};
+    version.dwOSVersionInfoSize = sizeof(version);
+    using RtlGetVersionFunction = LONG(WINAPI*)(OSVERSIONINFOW*);
+    const HMODULE module = GetModuleHandleW(L"ntdll.dll");
+    const auto function = module == nullptr
+        ? nullptr
+        : reinterpret_cast<RtlGetVersionFunction>(
+              GetProcAddress(module, "RtlGetVersion"));
+    if (function == nullptr || function(&version) != 0) {
+        throw std::runtime_error("cannot read the Windows kernel version");
+    }
+    std::ostringstream kernel;
+    kernel << version.dwMajorVersion << '.' << version.dwMinorVersion << '.'
+           << version.dwBuildNumber;
+#if defined(_M_X64)
+    constexpr const char* architecture = "x86_64";
+#elif defined(_M_ARM64)
+    constexpr const char* architecture = "arm64";
+#else
+    constexpr const char* architecture = "unknown";
+#endif
+    return DiagnosticSystemInformation{
+        "Windows", kernel.str(), architecture,
+        "Windows loader " + kernel.str()};
+}
+
+void write_private_file_exclusive(const std::filesystem::path& path,
+                                  const std::string& contents)
+{
+    windows_security::OwnerOnlySecurityAttributes security;
+    const HANDLE handle = CreateFileW(
+        path.c_str(), GENERIC_WRITE, 0, security.get(), CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("cannot create diagnostic bundle " +
+                                 path.string() + ": " +
+                                 windows_security::error_message(GetLastError()));
+    }
+    try {
+        if (contents.size() >
+            static_cast<std::size_t>(std::numeric_limits<DWORD>::max())) {
+            throw std::length_error("diagnostic bundle exceeds Win32 limit");
+        }
+        DWORD written = 0U;
+        const DWORD expected = static_cast<DWORD>(contents.size());
+        if (WriteFile(handle, contents.data(), expected, &written, nullptr) ==
+            FALSE) {
+            throw std::runtime_error("cannot write diagnostic bundle " +
+                                     path.string() + ": " +
+                                     windows_security::error_message(
+                                         GetLastError()));
+        }
+        if (written != expected) {
+            throw std::runtime_error(
+                "short write while creating diagnostic bundle " +
+                path.string());
+        }
+        if (FlushFileBuffers(handle) == FALSE) {
+            throw std::runtime_error("cannot sync diagnostic bundle " +
+                                     path.string() + ": " +
+                                     windows_security::error_message(
+                                         GetLastError()));
+        }
+    } catch (...) {
+        CloseHandle(handle);
+        DeleteFileW(path.c_str());
+        throw;
+    }
+    if (CloseHandle(handle) == FALSE) {
+        DeleteFileW(path.c_str());
+        throw std::runtime_error("cannot close diagnostic bundle " +
+                                 path.string() + ": " +
+                                 windows_security::error_message(GetLastError()));
+    }
 }
 
 }  // namespace keysearcher::platform
