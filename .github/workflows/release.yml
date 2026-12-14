@@ -70,11 +70,11 @@ jobs:
             cd dist/release
             sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256"
             sha256sum --check "$package_name.tar.gz.sha256"
-            cp "../../fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit" .
-            sha256sum cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit > \
-              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit.sha256
+            cp "../../fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" .
+            sha256sum cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit > \
+              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
             sha256sum --check \
-              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit.sha256
+              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
           )
 
       - name: Stage candidate assets for publication
@@ -135,6 +135,6 @@ jobs:
           gh release upload "$RELEASE_TAG" \
             "dist/release/$package_name.tar.gz" \
             "dist/release/$package_name.tar.gz.sha256" \
-            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit" \
-            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020007.bit.sha256" \
+            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" \
+            "dist/release/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256" \
             --clobber --repo "$GITHUB_REPOSITORY"

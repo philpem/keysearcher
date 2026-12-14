@@ -67,8 +67,8 @@ pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate promotion after the exact
 archive passes the repository-owned hardware policy.
-The archive contains all hardware-tested FPGA images and their operator notes.
-The recommended build `00020007` bitfile and its checksum are also attached as
+The archive contains the corrected, hardware-qualified FPGA image and its
+operator handover. Build `00020008` and its checksum are also attached as
 standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
@@ -283,10 +283,11 @@ build IDs must change when logic changes because protocol v2 cannot distinguish
 a same-ID image reloaded through a separate programming interface.
 It accepts one to eight reported tiles with a positive, uniform lane count and
 sizes each search request from the capability response. This preserves
-compatibility with the 64-lane-per-tile development and fallback images while
-supporting the recommended 72-lane-per-tile image without a separate client
-build.
-Build `00020007` also advertises a read-only System Monitor endpoint. The client
+compatibility with protocol-v2 geometries while supporting the qualified
+72-lane-per-tile image without a separate client build. Builds `00020001`
+through `00020007` contain a repeated-command false-negative defect and have
+been removed; they must not be used for distributed search.
+Build `00020008` also advertises a read-only System Monitor endpoint. The client
 prints one advisory startup/self-test snapshot containing raw and converted die
 temperature, VCCINT and VCCAUX values. Telemetry is never sent to the server and
 cannot admit, reject, throttle or stop search work. The project's current
