@@ -61,12 +61,14 @@ artifact. The core job's `DT_NEEDED` allow-list deliberately permits only the
 Linux/glibc boundary; it fails if curl, SQLite, OpenSSL, the CUDA runtime or the
 C++ support libraries accidentally become dynamic runtime dependencies.
 
-Publishing a GitHub release starts the `Release Linux client` workflow. It
-checks out the release tag rather than `master`, repeats the pinned core build
-and verification, packages the result with its licences and software bill of
-materials, and attaches the archive and its SHA-256 checksum to that release.
-The archive contains both qualified FPGA images and their operator notes. The
-recommended build `00020004` bitfile and its checksum are also attached as
+Publishing a GitHub prerelease starts the `Build Linux release candidate`
+workflow. It checks out the release tag rather than `master`, repeats the
+pinned core build and compile tests, packages the result with its licences and
+software bill of materials, and attaches the archive and its SHA-256 checksum
+to that prerelease. A full release is a separate promotion after the exact
+archive passes the repository-owned hardware policy.
+The archive contains both hardware-tested FPGA images and their operator notes.
+The recommended build `00020004` bitfile and its checksum are also attached as
 standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
@@ -75,7 +77,11 @@ gh workflow run release.yml --ref master -f tag=v0.8.0-beta.1
 ```
 
 The manual path replaces assets with the same names, which makes a failed or
-expired release job recoverable without moving the tag.
+expired candidate build recoverable without moving the tag. Rebuilding deletes
+the previous candidate's qualification evidence, so the replacement must be
+qualified again. The workflow refuses a release which is no longer marked as a
+prerelease. Qualification and promotion commands are documented in
+[`docs/release-qualification.md`](docs/release-qualification.md).
 
 ### CUDA engine from source
 

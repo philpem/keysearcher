@@ -104,3 +104,95 @@ backend required by the release profile passed against the same archive
 SHA-256, source revision, profile and worker version. Server cross-validation
 of a new node's first work units is additional containment; it does not replace
 this artifact qualification.
+
+## Release engineer procedure
+
+Create and publish a prerelease. Do not publish the tag as a full release:
+
+```sh
+tag=v0.9.0-beta.1
+gh release create "$tag" --verify-tag --prerelease \
+  --title "$tag" --generate-notes
+```
+
+The `Build Linux release candidate` workflow checks out that tag, builds the
+core package and attaches the archive, checksum, recommended FPGA image and
+image checksum. It refuses a release which is not marked as a prerelease. Wait
+for that workflow to pass, then download and verify the candidate:
+
+```sh
+package="keysearcher-${tag}-linux-x86_64"
+gh release download "$tag" \
+  --pattern "$package.tar.gz" \
+  --pattern "$package.tar.gz.sha256"
+sha256sum --check "$package.tar.gz.sha256"
+```
+
+Use the qualification script from the same tagged source. Run all three core
+profile backends against that one downloaded archive; do not rebuild it between
+runs. The default soak is ten minutes per report. CPU qualification explicitly
+tests SSE2 and AVX2 with one and four threads. Use a CUDA selector when more
+than one NVIDIA device is available. Replace the example FPGA path with the
+actual UART device:
+
+```sh
+python3 scripts/qualify-release.py "$package.tar.gz" \
+  --backend-kind cpu --runtime-label linux-glibc \
+  --report "$package.cpu.qualification.json"
+
+python3 scripts/qualify-release.py "$package.tar.gz" \
+  --backend-kind cuda --runtime-label nvidia-580.196.07 \
+  --report "$package.cuda.qualification.json"
+
+python3 scripts/qualify-release.py "$package.tar.gz" \
+  --backend-kind fpga --runtime-label protocol-v2-build-00020004 \
+  --fpga qualification=uart:/dev/ttyUSB0 \
+  --report "$package.fpga.qualification.json"
+```
+
+Inspect each JSON file before upload. It must name the same artifact digest,
+source revision and `core-linux-x86_64` profile, finish at
+`hardware-conformance-tested`, and contain no physical-device UUID, serial,
+PCI address, host name, user name or local path. Upload the reviewed evidence:
+
+```sh
+gh release upload "$tag" \
+  "$package.cpu.qualification.json" \
+  "$package.cuda.qualification.json" \
+  "$package.fpga.qualification.json"
+```
+
+Promotion accepts only the tag. Required backends and the 600-second minimum
+come from `packaging/release-qualification-policy.json`; they are not workflow
+inputs. That policy also requires FPGA build 00020004 with its five-tile,
+320-lane capability fingerprint and checks the packaged bitfile's SHA-256.
+The workflow downloads release assets again, checks the archive checksum and
+tag revision, rejects missing, duplicate or mismatched reports, attaches an
+aggregate `release-qualified` attestation, re-downloads the candidate in the
+write-capable job to prevent asset-replacement races, and only then marks the
+prerelease as the latest full release:
+
+```sh
+gh workflow run promote-release.yml --ref master -f tag="$tag"
+```
+
+Rebuilding a candidate deletes its existing per-backend reports and aggregate
+attestation because they describe the previous archive. Requalify all required
+backends after every rebuild. If evidence is wrong before promotion, delete or
+replace the affected report asset and rerun promotion. If a promoted release
+must be withdrawn, immediately mark it as a prerelease and clear its latest
+status:
+
+```sh
+gh release edit "$tag" --prerelease --latest=false
+```
+
+That correction cannot revoke copies which have already been downloaded; add
+an explicit release note and publish a corrected version. Repository
+administrators can bypass GitHub workflows manually, so branch/release access
+remains part of the trust boundary. The workflow validates submitted evidence;
+the physical hardware runs necessarily happen outside GitHub-hosted CI.
+
+The existing `v0.8.0-beta.1` remains a prerelease. It predates the packaged
+profile and aggregate promotion evidence and is not retrospectively called
+`release-qualified`.

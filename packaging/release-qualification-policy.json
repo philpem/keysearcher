@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "core-linux-x86_64": {
+      "artifact_name_template": "keysearcher-{tag}-linux-x86_64.tar.gz",
+      "minimum_soak_seconds": 600,
+      "required_backend_kinds": [
+        "cpu",
+        "cuda",
+        "fpga"
+      ],
+      "required_configurations": {
+        "cpu": [
+          "sse2-threads-1",
+          "sse2-threads-4",
+          "avx2-threads-1",
+          "avx2-threads-4"
+        ],
+        "cuda": [
+          "selected"
+        ],
+        "fpga": [
+          "selected"
+        ]
+      },
+      "required_backend_identity": {
+        "fpga": {
+          "provider_version": "fpga-uart-v2.build-00020004",
+          "configuration_class": "fpga-uart-v2.build-00020004.tiles-5.lanes-320.clocks-100000000-160000000.features-0000001f"
+        }
+      },
+      "required_archive_files": {
+        "fpga/bitstreams/cmd05_fibre_ctrl320_quad_protocol_v2_00020004.bit": "098cf261cce0219aa859d367e19770f80e985263ab306f584c13b288ca138f07"
+      }
+    }
+  }
+}
