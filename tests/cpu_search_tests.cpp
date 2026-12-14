@@ -35,6 +35,9 @@ constexpr keysearcher::cmd05::Key kKnownKey = {
 constexpr keysearcher::cmd05::Output kKnownTarget = {
     0xD7U, 0x9FU, 0x84U, 0x4AU, 0x03U, 0x69U, 0xD0U, 0x48U,
 };
+constexpr keysearcher::cmd05::Key kThreadedKey = {
+    0x01U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U,
+};
 
 using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
                                unsigned, std::uint8_t, const std::uint8_t*);
@@ -139,6 +142,10 @@ bool test_explicit_backend(keysearcher::CpuImplementation implementation,
                            unsigned thread_count,
                            std::string_view expected_version)
 {
+    const std::uint64_t group =
+        keysearcher::cmd05::encode_fibre_group(kThreadedKey);
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(kThreadedKey);
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         keysearcher::make_cpu_backend_for_qualification(
             thread_count, implementation);
@@ -148,13 +155,12 @@ bool test_explicit_backend(keysearcher::CpuImplementation implementation,
     recorded_candidates.clear();
     recorded_groups = 0U;
     const keysearcher::SearchResult result = backend->search(
-        kKnownGroup, kKnownGroup + 1U, kKnownTarget, record_candidate,
-        record_progress);
+        group, group + 1U, target, record_candidate, record_progress);
     if (backend->backend_version() != expected_version ||
         backend->configuration_fingerprint() != expected_fingerprint ||
-        result.candidates_tested != keysearcher::cmd05::fibre_size(kKnownGroup) ||
+        result.candidates_tested != keysearcher::cmd05::fibre_size(group) ||
         result.candidates_found != 1U || recorded_candidates.size() != 1U ||
-        recorded_candidates.front() != kKnownKey || recorded_groups != 1U) {
+        recorded_candidates.front() != kThreadedKey || recorded_groups != 1U) {
         std::cerr << "explicit " << expected_version
                   << " qualification backend with " << thread_count
                   << " threads did not complete one fibre correctly\n";
