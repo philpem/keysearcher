@@ -383,6 +383,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         ${KEYSEARCHER_STATE_PLATFORM_SOURCES}
     )
     add_library(keysearcher_http_retry STATIC src/http_retry.cpp)
+    add_library(keysearcher_reconnect_policy STATIC src/reconnect_policy.cpp)
     add_library(keysearcher_http_tls STATIC src/http_tls.cpp)
     add_library(keysearcher_worker_protocol STATIC src/worker_protocol.cpp)
     target_compile_features(keysearcher_http_retry PUBLIC cxx_std_17)
@@ -391,6 +392,10 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     target_link_libraries(keysearcher_http_retry PUBLIC CURL::libcurl)
     keysearcher_enable_warnings(keysearcher_http_retry)
+    target_compile_features(keysearcher_reconnect_policy PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_reconnect_policy PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+    keysearcher_enable_warnings(keysearcher_reconnect_policy)
     target_compile_features(keysearcher_http_tls PUBLIC cxx_std_17)
     target_include_directories(keysearcher_http_tls PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -434,6 +439,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_field_diagnostics
         keysearcher::cpu
         keysearcher_http_retry
+        keysearcher_reconnect_policy
         keysearcher_http_tls
         keysearcher_gpu_provider_registry
         keysearcher_worker_config
@@ -951,11 +957,16 @@ if(BUILD_TESTING)
                 tests/worker_state_tests.cpp)
         endif()
         add_executable(keysearcher_http_retry_tests tests/http_retry_tests.cpp)
+        add_executable(keysearcher_reconnect_policy_tests
+            tests/reconnect_policy_tests.cpp)
         add_executable(keysearcher_http_tls_tests tests/http_tls_tests.cpp)
         target_link_libraries(keysearcher_http_retry_tests PRIVATE
             keysearcher_http_retry
         )
         keysearcher_enable_warnings(keysearcher_http_retry_tests)
+        target_link_libraries(keysearcher_reconnect_policy_tests PRIVATE
+            keysearcher_reconnect_policy)
+        keysearcher_enable_warnings(keysearcher_reconnect_policy_tests)
         target_link_libraries(keysearcher_http_tls_tests PRIVATE
             keysearcher_http_tls
         )
@@ -988,6 +999,8 @@ if(BUILD_TESTING)
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
+        add_test(NAME keysearcher_reconnect_policy
+            COMMAND keysearcher_reconnect_policy_tests)
         add_test(NAME keysearcher_http_tls COMMAND keysearcher_http_tls_tests)
         add_test(NAME keysearcher_worker_cpu_no_gpus_cli
             COMMAND keysearcher_worker
@@ -1085,4 +1098,9 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
                 $<TARGET_FILE:keysearcher_worker>
     )
     set_tests_properties(worker_shutdown_integration PROPERTIES TIMEOUT 60)
+    add_test(NAME worker_reconnect_integration
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_reconnect_integration.py
+            $<TARGET_FILE:keysearcher_worker>)
+    set_tests_properties(worker_reconnect_integration PROPERTIES TIMEOUT 90)
 endif()

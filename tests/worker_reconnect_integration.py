@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Verify durable assignment completion across a real HTTP outage and crash.
+
+The fixture removes the listening socket immediately after issuing work. The
+worker must finish and checkpoint the assignment while no server exists. A new
+process then reopens the state, waits through an unavailable registration path,
+and submits candidate evidence before an exactly replayed completion when the
+same origin returns. The final work poll also verifies interruptible idle drain.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import pathlib
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+# Enough complete fibres to observe durable progress, while remaining practical
+# under AddressSanitizer's deliberately slow CPU-search instrumentation.
+GROUP_COUNT = 16
+
+
+class ApiState:
+    def __init__(self) -> None:
+        self.first_work = threading.Event()
+        self.completion = threading.Event()
+        self.second_work = threading.Event()
+        self.requests: list[str] = []
+        self.candidate_body: dict[str, object] | None = None
+        self.completion_attempts: list[tuple[str | None, dict[str, object]]] = []
+        self.lock = threading.Lock()
+
+    def record(self, path: str) -> None:
+        with self.lock:
+            self.requests.append(path)
+
+
+class WorkerApiServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], state: ApiState) -> None:
+        super().__init__(address, WorkerApiHandler)
+        self.state = state
+
+
+class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
+    server: WorkerApiServer
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def read_json(self) -> dict[str, object]:
+        length = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def send_json(self, status: int, body: dict[str, object]) -> None:
+        encoded = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self) -> None:
+        self.server.state.record(self.path)
+        self.send_json(200, {
+            "assignment_id": "00000000-0000-4000-8000-000000000001",
+            "state": "leased",
+        })
+
+    def do_PUT(self) -> None:
+        self.read_json()
+        self.server.state.record(self.path)
+        self.send_json(201, {})
+
+    def do_POST(self) -> None:
+        body = self.read_json()
+        state = self.server.state
+        state.record(self.path)
+        if self.path.endswith("/nodes"):
+            self.send_json(201, {})
+        elif self.path.endswith("/benchmark"):
+            self.send_json(200, {})
+        elif self.path.endswith("/work") and not state.first_work.is_set():
+            state.first_work.set()
+            self.send_json(201, {"assignment": {
+                "assignment_id": "00000000-0000-4000-8000-000000000001",
+                "work_unit_id": "00000000-0000-4000-8000-000000000002",
+                "campaign_id": "00000000-0000-4000-8000-000000000003",
+                "campaign_version": 1,
+                # Group zero contains the known all-zero key. The following
+                # centre-byte groups each contain one candidate as well.
+                "target": "eef6b057f92c7692",
+                "first_group": 0,
+                "end_group": GROUP_COUNT,
+                "candidate_count": GROUP_COUNT,
+                "generator_version": 1,
+                "lease_expires_at": "2099-01-01T00:00:00+00:00",
+                "heartbeat_interval_seconds": 1,
+            }})
+            # Close only the listening socket. The accepted work response can
+            # finish, but candidate and heartbeat connections must fail.
+            self.server.socket.close()
+        elif self.path.endswith("/candidates"):
+            state.candidate_body = body
+            self.send_json(201, {})
+        elif self.path.endswith("/heartbeat"):
+            self.send_json(200, {})
+        elif self.path.endswith("/completion"):
+            state.completion_attempts.append(
+                (self.headers.get("Idempotency-Key"), body))
+            if len(state.completion_attempts) == 1:
+                # Model the ambiguous case where the server accepted the body
+                # but the response disappeared. The retry must be byte-identical.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+            state.completion.set()
+            self.send_json(201, {})
+        elif self.path.endswith("/work"):
+            state.second_work.set()
+            # Leave the worker in its long-lived idle reconnect state. The
+            # first signal must interrupt that wait and exit normally.
+            self.server.socket.close()
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+        else:
+            self.send_json(404, {"error": "unexpected test endpoint"})
+
+
+def wait_for_checkpoint(database: pathlib.Path, process: subprocess.Popen[str]) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            raise RuntimeError(
+                f"worker exited during outage\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        try:
+            with sqlite3.connect(database) as connection:
+                row = connection.execute(
+                    "SELECT groups_completed FROM assignment WHERE singleton=1"
+                ).fetchone()
+                evidence = connection.execute(
+                    "SELECT kind FROM assignment_evidence "
+                    "WHERE acknowledged=0 ORDER BY kind"
+                ).fetchall()
+            if row == (GROUP_COUNT,) and (0,) in evidence and (2,) in evidence:
+                return
+        except sqlite3.Error:
+            pass
+        time.sleep(0.05)
+    raise RuntimeError("worker did not finish its durable checkpoint during outage")
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        raise RuntimeError("expected the keysearcher_worker executable path")
+    state = ApiState()
+    first_server = WorkerApiServer(("127.0.0.1", 0), state)
+    port = first_server.server_port
+    first_thread = threading.Thread(target=first_server.serve_forever, daemon=True)
+    first_thread.start()
+    process: subprocess.Popen[str] | None = None
+    replacement: WorkerApiServer | None = None
+    replacement_thread: threading.Thread | None = None
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = pathlib.Path(temporary) / "worker.db"
+            command = [
+                sys.argv[1], "--server", f"http://127.0.0.1:{port}",
+                "--state", str(database), "--backend", "cpu", "--cpu-threads", "1",
+                "--cpu-min-rate", "0",
+            ]
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if not state.first_work.wait(30):
+                raise RuntimeError("worker did not receive the test assignment")
+            first_server.shutdown()
+            first_server.server_close()
+            first_thread.join()
+
+            wait_for_checkpoint(database, process)
+            if process.poll() is not None:
+                raise RuntimeError("worker did not remain alive after checkpointing")
+
+            # Simulate a host failure after candidate and completion evidence
+            # are durable but before either can reach the server.
+            process.kill()
+            first_stdout, first_stderr = process.communicate(timeout=10)
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            # The restarted worker must also survive registration while the
+            # origin remains absent, then recover without operator action.
+            # Startup self-tests are intentionally much slower under
+            # sanitizers. Leave enough time for registration's four quick
+            # attempts to exhaust before restoring the origin.
+            time.sleep(20)
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                raise RuntimeError(
+                    f"restarted worker exited while offline\n"
+                    f"stdout:\n{stdout}\nstderr:\n{stderr}")
+
+            replacement = WorkerApiServer(("127.0.0.1", port), state)
+            replacement_thread = threading.Thread(
+                target=replacement.serve_forever, daemon=True)
+            replacement_thread.start()
+            if not state.completion.wait(30) or not state.second_work.wait(30):
+                if process.poll() is not None:
+                    stdout, stderr = process.communicate()
+                else:
+                    stdout, stderr = "<still running>", "<still running>"
+                raise RuntimeError(
+                    "worker did not replay completion then request work\n"
+                    f"requests: {state.requests}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+            # The normal four short attempts use 1+2+4 second delays. Wait for
+            # them to finish so SIGTERM exercises the interruptible outer wait.
+            time.sleep(8)
+            shutdown_started = time.monotonic()
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=10)
+            stdout = first_stdout + stdout
+            stderr = first_stderr + stderr
+            if time.monotonic() - shutdown_started > 3:
+                raise RuntimeError("idle reconnect wait did not stop promptly")
+
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"worker exited with {process.returncode}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        with state.lock:
+            candidate_index = next(
+                index for index, path in enumerate(state.requests)
+                if path.endswith("/candidates"))
+            completion_index = next(
+                index for index, path in enumerate(state.requests)
+                if path.endswith("/completion"))
+            later_work_index = next(
+                index for index, path in enumerate(state.requests[completion_index + 1:],
+                                                    completion_index + 1)
+                if path.endswith("/work"))
+        if not candidate_index < completion_index < later_work_index:
+            raise RuntimeError("candidate, completion and new work were misordered")
+        if state.candidate_body != {"candidate": "00000000000000"}:
+            raise RuntimeError(f"unexpected retained candidate: {state.candidate_body}")
+        if len(state.completion_attempts) < 2 or \
+                state.completion_attempts[0] != state.completion_attempts[1]:
+            raise RuntimeError(
+                f"ambiguous completion was not replayed exactly: "
+                f"{state.completion_attempts}")
+        if state.completion_attempts[0][1].get("outcome") != "candidate_reported":
+            raise RuntimeError(f"completion omitted its candidate evidence: "
+                               f"{state.completion_attempts[0][1]}")
+        if "Control plane unavailable" not in stderr or \
+                "Control plane connection restored" not in stderr:
+            raise RuntimeError(f"worker did not report outage transitions:\n{stderr}")
+        return 0
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        if replacement is not None:
+            replacement.shutdown()
+            replacement.server_close()
+        if replacement_thread is not None:
+            replacement_thread.join()
+        if first_thread.is_alive():
+            first_server.shutdown()
+            first_server.server_close()
+            first_thread.join()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

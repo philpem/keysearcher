@@ -2,8 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Durable worker state. SQLite transactions keep identity, the current
- * assignment checkpoint and pending idempotency keys recoverable across process
- * termination without exposing SQL details to the network or compute layers.
+ * assignment checkpoint, evidence and pending idempotent requests recoverable
+ * across process termination without exposing SQL details to the network or
+ * compute layers.
  */
 #ifndef KEYSEARCHER_WORKER_STATE_HPP
 #define KEYSEARCHER_WORKER_STATE_HPP
@@ -16,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct sqlite3;
 
@@ -47,6 +49,27 @@ struct StoredAssignment {
     std::uint64_t candidates_found = 0;
 };
 
+// Exact durable HTTP request. Replaying this value preserves both request
+// content and idempotency identity after an ambiguous transport failure.
+struct PendingRequest {
+    std::string operation;
+    std::string idempotency_key;
+    std::string method;
+    std::string path;
+    std::string body;
+};
+
+enum class AssignmentEvidenceKind {
+    candidate = 0,
+    heartbeat = 1,
+    completion = 2,
+};
+
+struct PendingAssignmentEvidence {
+    AssignmentEvidenceKind kind;
+    PendingRequest request;
+};
+
 class WorkerState {
 public:
     explicit WorkerState(const std::filesystem::path& path);
@@ -65,11 +88,26 @@ public:
                     std::uint64_t candidates_found);
     void clear_assignment();
 
+    bool persist_candidate(std::string_view assignment_id,
+                           std::string_view candidate,
+                           std::string_view path, std::string_view body,
+                           std::string_view generated_key);
+    void store_latest_heartbeat(std::string_view assignment_id,
+                                std::string_view path, std::string_view body,
+                                std::string_view generated_key);
+    void store_completion(std::string_view assignment_id,
+                          std::string_view path, std::string_view body,
+                          std::string_view generated_key);
+    std::vector<PendingAssignmentEvidence> pending_assignment_evidence(
+        std::string_view assignment_id) const;
+    void acknowledge_assignment_evidence(std::string_view operation);
+
     std::string idempotency_key(std::string_view operation,
                                 std::string_view method,
                                 std::string_view path,
                                 std::string_view body,
                                 std::string_view generated_key);
+    std::vector<PendingRequest> pending_operations() const;
     void complete_operation(std::string_view operation);
 
 private:
