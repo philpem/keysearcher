@@ -18,7 +18,6 @@ namespace keysearcher::fpga_protocol {
 
 inline constexpr std::uint8_t kProtocolVersion = 2U;
 inline constexpr std::size_t kMaximumTileCount = 8U;
-inline constexpr std::uint16_t kLanesPerTile = 64U;
 inline constexpr std::uint32_t kRequiredFeatures = 0x1FU;
 inline constexpr std::size_t kInformationResponseSize = 25U;
 inline constexpr std::size_t kSearchResponseSize = 22U;

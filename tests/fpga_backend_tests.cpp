@@ -2,11 +2,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * five-tile protocol-v2 peer advertises its geometry and reports the fibre
- * containing the all-zero key. The backend must hold exclusive UART ownership,
- * retry a damaged response without changing its sequence, recheck capabilities
- * between batches, recover and independently verify the exact key, account for
- * every active fibre and publish progress.
+ * five-tile, 72-lane-per-tile protocol-v2 peer advertises its geometry and
+ * reports the fibre containing the all-zero key. The backend must hold
+ * exclusive UART ownership, retry a damaged response without changing its
+ * sequence, recheck capabilities between batches, recover and independently
+ * verify the exact key, account for every active fibre and publish progress.
  */
 #include <keysearcher/cmd05.hpp>
 #include <keysearcher/fpga_backend.hpp>
@@ -116,11 +116,12 @@ void answer_information_request(int descriptor)
     if (request != keysearcher::fpga_protocol::make_information_request()) {
         throw std::runtime_error("backend sent an invalid information request");
     }
-    const std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x02U, 0x00U, 0x04U, 0x00U, 0x02U, 0x00U, 0x05U,
-        0x40U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x00U, 0x68U, 0x89U,
-        0x09U, 0x1FU, 0x00U, 0x00U, 0x00U, 0xA3U, 0x5AU,
+    std::vector<std::uint8_t> response{
+        0xA5U, 0x5AU, 0x02U, 0x00U, 0x06U, 0x00U, 0x02U, 0x00U, 0x05U,
+        0x68U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
+        0x08U, 0x1FU, 0x00U, 0x00U, 0x00U,
     };
+    append_crc(response);
     write_all(descriptor, response);
 }
 
@@ -217,10 +218,10 @@ int main()
     try {
         std::unique_ptr<keysearcher::SearchBackend> backend =
             keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
-        if (backend->backend_version() != "fpga-uart-v2.build-00020004" ||
+        if (backend->backend_version() != "fpga-uart-v2.build-00020006" ||
             backend->configuration_fingerprint() !=
-                "fpga-uart-v2.build-00020004.tiles-5.lanes-320.clocks-"
-                "100000000-160000000.features-0000001f") {
+                "fpga-uart-v2.build-00020006.tiles-5.lanes-360.clocks-"
+                "100000000-150000000.features-0000001f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");
         }

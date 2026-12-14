@@ -67,8 +67,8 @@ pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate promotion after the exact
 archive passes the repository-owned hardware policy.
-The archive contains both hardware-tested FPGA images and their operator notes.
-The recommended build `00020004` bitfile and its checksum are also attached as
+The archive contains all hardware-tested FPGA images and their operator notes.
+The recommended build `00020006` bitfile and its checksum are also attached as
 standalone assets so an FPGA host does not need to download the full client.
 An existing release can be rebuilt from the Actions page or with:
 
@@ -280,10 +280,11 @@ Malformed or timed-out exchanges are retried with the same sequence number;
 valid negative responses are never retried or converted into errors. Bitstream
 build IDs must change when logic changes because protocol v2 cannot distinguish
 a same-ID image reloaded through a separate programming interface.
-It accepts one to eight reported tiles with 64 lanes per tile and sizes each
-search request from the capability response, preserving compatibility with the
-four-tile development image while supporting the recommended five-tile image
-and higher-timing-margin seven-tile fallback without separate client builds.
+It accepts one to eight reported tiles with a positive, uniform lane count and
+sizes each search request from the capability response. This preserves
+compatibility with the 64-lane-per-tile development and fallback images while
+supporting the recommended 72-lane-per-tile image without a separate client
+build.
 Qualified images and their checksums are recorded in
 [`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client
