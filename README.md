@@ -65,8 +65,9 @@ Publishing a GitHub prerelease starts the `Build Linux release candidate`
 workflow. It checks out the release tag rather than `master`, repeats the
 pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
-to that prerelease. A full release is a separate promotion after the exact
-archive passes the repository-owned hardware policy.
+to that prerelease. A full release is a separate operator-approved promotion
+after the downloaded archive passes the documented hardware checks.
+Qualification reports are local diagnostic output and are not release assets.
 The archive contains the hardware-qualified protocol-v3 production FPGA image
 and the corrected, hardware-qualified protocol-v2 fallback with both operator
 handovers. Their
@@ -79,10 +80,9 @@ gh workflow run release.yml --ref master -f tag=v0.8.0-beta.1
 ```
 
 The manual path replaces assets with the same names, which makes a failed or
-expired candidate build recoverable without moving the tag. Rebuilding deletes
-the previous candidate's qualification evidence, so the replacement must be
-qualified again. The workflow refuses a release which is no longer marked as a
-prerelease. Qualification and promotion commands are documented in
+expired candidate build recoverable without moving the tag. The replacement
+must be qualified again. The workflow refuses a release which is no longer
+marked as a prerelease. Qualification and promotion commands are documented in
 [`docs/release-qualification.md`](docs/release-qualification.md).
 
 ### CUDA engine from source

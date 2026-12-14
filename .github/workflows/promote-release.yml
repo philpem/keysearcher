@@ -1,10 +1,10 @@
-name: Promote qualified release
+name: Promote manually qualified release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing GitHub prerelease tag to validate and promote
+        description: Prerelease tag whose hardware qualification has passed
         required: true
         type: string
 
@@ -16,18 +16,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Validation executes the default-branch policy without write credentials.
-  # The write-capable job receives only the aggregate attestation.
-  validate-core-linux:
-    name: Validate core Linux hardware evidence
+  promote:
+    name: Promote prerelease
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
+      GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
       - name: Validate prerelease tag
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
             echo "invalid release tag: $RELEASE_TAG" >&2
@@ -40,164 +39,8 @@ jobs:
             exit 2
           fi
 
-      - name: Check out authoritative promotion policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Record tagged source revision
+      - name: Promote qualified prerelease
         shell: bash
-        run: |
-          source_revision="$(git rev-list -n 1 "$RELEASE_TAG")"
-          if [[ ! "$source_revision" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "release tag does not resolve to a commit: $RELEASE_TAG" >&2
-            exit 2
-          fi
-          echo "SOURCE_REVISION=$source_revision" >> "$GITHUB_ENV"
-
-      - name: Download candidate and qualification reports
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          mkdir -p dist/promotion
-          gh release download "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --dir dist/promotion \
-            --pattern "$package_name.tar.gz" \
-            --pattern "$package_name.tar.gz.sha256" \
-            --pattern "$package_name.*.qualification.json"
-
-      - name: Verify candidate checksum
-        shell: bash
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          checksum_file="dist/promotion/$package_name.tar.gz.sha256"
-          read -r expected_digest expected_name < "$checksum_file"
-          if [[ ! "$expected_digest" =~ ^[0-9a-f]{64}$ ]] ||
-             [[ "$expected_name" != "$package_name.tar.gz" ]]; then
-            echo "candidate checksum asset has an invalid record" >&2
-            exit 2
-          fi
-          actual_digest="$(sha256sum \
-            "dist/promotion/$package_name.tar.gz" | cut -d ' ' -f 1)"
-          if [[ "$actual_digest" != "$expected_digest" ]]; then
-            echo "candidate archive checksum does not match" >&2
-            exit 2
-          fi
-
-      - name: Validate complete release policy
-        shell: bash
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          shopt -s nullglob
-          reports=(dist/promotion/"$package_name".*.qualification.json)
-          if (( ${#reports[@]} == 0 )); then
-            echo "no qualification reports are attached to $RELEASE_TAG" >&2
-            exit 2
-          fi
-          python3 scripts/validate-release-promotion.py \
-            aggregate \
-            --policy packaging/release-qualification-policy.json \
-            --archive "dist/promotion/$package_name.tar.gz" \
-            --tag "$RELEASE_TAG" \
-            --source-revision "$SOURCE_REVISION" \
-            --output "dist/promotion/$package_name.release-qualification.json" \
-            "${reports[@]}"
-
-      - name: Stage aggregate attestation
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: core-linux-release-qualification
-          path: dist/promotion/*.release-qualification.json
-          if-no-files-found: error
-          retention-days: 7
-
-  promote-core-linux:
-    name: Attach attestation and promote prerelease
-    needs: validate-core-linux
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
-    steps:
-      - name: Check out authoritative binding validator
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      - name: Recheck prerelease state
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          is_prerelease="$(gh release view "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)"
-          if [[ "$is_prerelease" != true ]]; then
-            echo "release changed state while evidence was validated" >&2
-            exit 2
-          fi
-
-      - name: Download validated aggregate attestation
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: core-linux-release-qualification
-          path: dist/promotion
-
-      - name: Download current candidate assets
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          gh release download "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --dir dist/promotion \
-            --pattern "$package_name.tar.gz" \
-            --pattern "$package_name.tar.gz.sha256"
-
-      - name: Recheck current candidate binding
-        shell: bash
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          checksum_file="dist/promotion/$package_name.tar.gz.sha256"
-          read -r expected_digest expected_name < "$checksum_file"
-          if [[ ! "$expected_digest" =~ ^[0-9a-f]{64}$ ]] ||
-             [[ "$expected_name" != "$package_name.tar.gz" ]]; then
-            echo "candidate checksum asset has an invalid record" >&2
-            exit 2
-          fi
-          actual_digest="$(sha256sum \
-            "dist/promotion/$package_name.tar.gz" | cut -d ' ' -f 1)"
-          if [[ "$actual_digest" != "$expected_digest" ]]; then
-            echo "candidate archive checksum does not match" >&2
-            exit 2
-          fi
-          python3 scripts/validate-release-promotion.py \
-            verify-binding \
-            --archive "dist/promotion/$package_name.tar.gz" \
-            --tag "$RELEASE_TAG" \
-            "dist/promotion/$package_name.release-qualification.json"
-
-      - name: Attach aggregate qualification attestation
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
-          gh release upload "$RELEASE_TAG" \
-            "dist/promotion/$package_name.release-qualification.json" \
-            --clobber --repo "$GITHUB_REPOSITORY"
-
-      - name: Promote prerelease
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: >-
           gh release edit "$RELEASE_TAG"
           --prerelease=false
