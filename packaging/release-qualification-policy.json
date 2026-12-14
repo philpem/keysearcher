@@ -25,8 +25,8 @@
       },
       "required_backend_identity": {
         "fpga": {
-          "provider_version": "fpga-uart-v2.build-00020008",
-          "configuration_class": "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-100000000-150000000.features-0000003f"
+          "provider_version": "fpga-uart-v3.build-0002000b",
+          "configuration_class": "fpga-uart-v3.build-0002000b.tiles-5.lanes-400.clocks-100000000-150000000.features-0000007f"
         }
       },
       "required_archive_files": {
