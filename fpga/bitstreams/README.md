@@ -24,9 +24,12 @@ All images accept a runtime target. Build `0x00020007` reports feature mask
 `0x00020007` use 72 lanes per tile; the other fallback images use 64. Build
 `0x00020007` passed positive and negative runtime-target tests, simultaneous
 matches on all five tiles, and a 22,826,650-candidate soak. Its telemetry
-transport is qualified, but the current board's analogue readings are not
-physically calibrated and must not control search operation. Build `0x00020006`
-passed the same target and simultaneous-match tests plus a
+transport is qualified. The project's current qualification board returns
+unreliable temperature and voltage readings, possibly because its System
+Monitor VDDA supply is absent. This board-specific limitation does not apply to
+the protocol or necessarily to other hardware; telemetry must remain advisory
+and must not control search operation. Build `0x00020006` passed the same target
+and simultaneous-match tests plus a
 22,826,650-candidate soak.
 Build `0x00020004` passed the same target and simultaneous-match tests plus a
 51.5-million-candidate soak. Build `0x00020002` remains useful when its larger
