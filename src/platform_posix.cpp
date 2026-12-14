@@ -9,6 +9,7 @@
 
 #include <fcntl.h>
 #include <gnu/libc-version.h>
+#include <signal.h>
 #include <sched.h>
 #include <sys/random.h>
 #include <sys/resource.h>
@@ -26,6 +27,29 @@
 #include <thread>
 
 namespace {
+
+volatile sig_atomic_t shutdown_signal_count = 0;
+
+void handle_shutdown_signal(int)
+{
+    const int saved_error = errno;
+    if (shutdown_signal_count == 0) {
+        shutdown_signal_count = 1;
+        constexpr char message[] =
+            "\nShutdown requested; finishing current work. Signal again to abandon it.\n";
+        const ssize_t write_result =
+            write(STDERR_FILENO, message, sizeof(message) - 1U);
+        (void)write_result;
+    } else {
+        shutdown_signal_count = 2;
+        constexpr char message[] =
+            "\nSecond shutdown request received; abandoning current work safely.\n";
+        const ssize_t write_result =
+            write(STDERR_FILENO, message, sizeof(message) - 1U);
+        (void)write_result;
+    }
+    errno = saved_error;
+}
 
 void write_all(int descriptor, const std::string& contents,
                const std::filesystem::path& path)
@@ -59,6 +83,37 @@ std::optional<unsigned> read_topology_value(const std::filesystem::path& path)
 }  // namespace
 
 namespace keysearcher::platform {
+
+void install_shutdown_handlers()
+{
+    struct sigaction action {};
+    action.sa_handler = handle_shutdown_signal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+
+    struct sigaction previous_interrupt {};
+    if (sigaction(SIGINT, &action, &previous_interrupt) != 0) {
+        throw std::runtime_error(std::string("cannot install SIGINT handler: ") +
+                                 std::strerror(errno));
+    }
+    if (sigaction(SIGTERM, &action, nullptr) != 0) {
+        const int saved_error = errno;
+        (void)sigaction(SIGINT, &previous_interrupt, nullptr);
+        throw std::runtime_error(std::string("cannot install SIGTERM handler: ") +
+                                 std::strerror(saved_error));
+    }
+}
+
+ShutdownRequest shutdown_request() noexcept
+{
+    if (shutdown_signal_count >= 2) {
+        return ShutdownRequest::abandon;
+    }
+    if (shutdown_signal_count == 1) {
+        return ShutdownRequest::drain;
+    }
+    return ShutdownRequest::none;
+}
 
 void secure_random(void* destination, std::size_t size)
 {

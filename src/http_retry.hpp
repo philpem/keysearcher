@@ -29,7 +29,8 @@ enum class Action {
 
 bool is_transient_transport_failure(CURLcode result) noexcept;
 bool is_transient_status(long status) noexcept;
-Action action(unsigned attempt, CURLcode result, long status) noexcept;
+Action action(unsigned attempt, unsigned maximum_attempts, CURLcode result,
+              long status) noexcept;
 
 // failed_attempt is one-based. Retry-After values are supplied by libcurl in
 // seconds; zero means that the server did not provide a usable value.

@@ -20,6 +20,62 @@
 
 namespace keysearcher::platform {
 
+namespace {
+
+volatile LONG shutdown_signal_count = 0;
+
+BOOL WINAPI handle_console_control(DWORD control_type)
+{
+    /* Console close and operating-system shutdown events impose short external
+     * deadlines and cannot provide the drain guarantee. Leave those events to
+     * the default handler instead of falsely acknowledging them as graceful. */
+    if (control_type != CTRL_C_EVENT && control_type != CTRL_BREAK_EVENT) {
+        return FALSE;
+    }
+
+    const LONG previous = InterlockedCompareExchange(&shutdown_signal_count, 1, 0);
+    if (previous == 0) {
+        constexpr char message[] =
+            "\r\nShutdown requested; finishing current work. Signal again to abandon it.\r\n";
+        DWORD written = 0U;
+        (void)WriteFile(GetStdHandle(STD_ERROR_HANDLE), message,
+                        static_cast<DWORD>(sizeof(message) - 1U), &written,
+                        nullptr);
+    } else {
+        InterlockedExchange(&shutdown_signal_count, 2);
+        constexpr char message[] =
+            "\r\nSecond shutdown request received; abandoning current work safely.\r\n";
+        DWORD written = 0U;
+        (void)WriteFile(GetStdHandle(STD_ERROR_HANDLE), message,
+                        static_cast<DWORD>(sizeof(message) - 1U), &written,
+                        nullptr);
+    }
+    return TRUE;
+}
+
+}  // namespace
+
+void install_shutdown_handlers()
+{
+    if (SetConsoleCtrlHandler(handle_console_control, TRUE) == FALSE) {
+        throw std::runtime_error(
+            "cannot install console shutdown handler: " +
+            windows_security::error_message(GetLastError()));
+    }
+}
+
+ShutdownRequest shutdown_request() noexcept
+{
+    const LONG count = InterlockedCompareExchange(&shutdown_signal_count, 0, 0);
+    if (count >= 2) {
+        return ShutdownRequest::abandon;
+    }
+    if (count == 1) {
+        return ShutdownRequest::drain;
+    }
+    return ShutdownRequest::none;
+}
+
 void secure_random(void* destination, std::size_t size)
 {
     if (size > static_cast<std::size_t>(std::numeric_limits<ULONG>::max())) {

@@ -44,7 +44,25 @@ journalctl --unit keysearcher-worker.service --follow
 
 systemd creates `/var/lib/keysearcher` with mode 0700. The node identity and
 each executor's durable assignment database survive service restarts there.
-Stopping the service cleanly leaves an in-progress assignment recoverable.
+The worker remains running and requests further assignments after each completion.
+
+`systemctl stop` sends the first `SIGTERM`. The worker records the request in the
+journal, finishes every assignment currently active, reports the results and then
+exits successfully. The example allows 30 minutes for this drain, which is twice
+the normal 15-minute work-unit target. If an operator needs to stop sooner, send a
+second `SIGTERM` while the stop job is waiting:
+
+```sh
+sudo systemctl kill --kill-whom=main --signal=SIGTERM \
+  keysearcher-worker.service
+```
+
+The second signal makes each executor stop at its next complete fibre boundary and
+send a bounded, best-effort incomplete report so the server can reassign the work
+immediately. If that report cannot reach the server, the local checkpoint remains
+recoverable and the server will eventually recover the expired lease. At the
+30-minute hard timeout systemd uses `SIGKILL`; that last resort cannot send a server
+report, but the same durable recovery rules apply.
 
 ## Program an FPGA before starting the worker
 

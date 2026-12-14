@@ -177,7 +177,8 @@ bool test_request_serialization(const std::filesystem::path& fixture_directory)
            request_matches_fixture(
                fixture_directory,
                keysearcher::worker_protocol::serialize_completion(
-                   true, 456533U, 1234U),
+                   keysearcher::worker_protocol::CompletionOutcome::candidate_reported,
+                   456533U, 1234U),
                "worker-v1-completion.json") &&
            request_matches_fixture(
                fixture_directory,
