@@ -1,16 +1,27 @@
-# Qualified FPGA image
+# FPGA images
 
-This Xilinx bitstream implements version 2 of the CMD05 UART protocol used by
-the `fpga` worker backend. The client discovers geometry and clock information
-from the running image; it does not require an image-specific client build.
+The client supports versions 2 and 3 of the CMD05 UART protocol. It discovers
+the running image's protocol, geometry and clocks; it does not require an
+image-specific client build.
 
-The corrected image was built from `keysearcher-fpga` revision
-`7f99c836f51fe83fcee16b98cfa02077fec3f5a3`. The retained file at that
-revision has the exact digest recorded below.
+Protocol v3 reports the first matching 80-candidate batch for each tile. The
+client treats this only as a hint and verifies that bounded interval on the CPU.
+If the FPGA reports matches in more than one batch, the overflow flag makes the
+client verify the complete fibre instead. Protocol-v2 matches continue to select
+complete fibres.
 
-| Image | Geometry | Clocks | Expected throughput | Fast timing slack | SHA-256 |
-|---|---|---|---:|---:|---|
-| `cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit` | 5 tiles, 360 lanes | 100 MHz control, 150 MHz nonlinear-function | approximately 6.18 million candidates/s | +0.351 ns | `a92977f5a03fa781cadf2ff029274ae475f25993ac732df965adfc41b00bcb2d` |
+| Image | Protocol and geometry | Expected throughput | Timing slack | Qualification | SHA-256 |
+|---|---|---:|---:|---|---|
+| `cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit` | v3, 5 x 80 lanes | approximately 6.87 million candidates/s | +0.154 ns at 100 MHz, +0.391 ns at 150 MHz | Static timing and simulation passed; board qualification pending | `e903a809f3418249584fb6da4c44195c79d05d0dbd7a0f0065619d3539125b5b` |
+| `cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit` | v2, 5 x 72 lanes | approximately 6.18 million candidates/s | +0.129 ns at 100 MHz, +0.351 ns at 150 MHz | Board-qualified fallback | `a92977f5a03fa781cadf2ff029274ae475f25993ac732df965adfc41b00bcb2d` |
+
+Build `0x0002000B` was built from `keysearcher-fpga` source/image commit
+`6152807`; handover commit `6a64d95` records the retained image. Its
+6.87-million-candidate/s figure is projected from a measured
+5 x 72-lane image rather than measured on this build. See
+[`CLIENT_HANDOVER_0002000B.md`](CLIENT_HANDOVER_0002000B.md) for framing,
+matching-batch validation, implementation evidence and the required non-retrying
+board qualification.
 
 Build `0x00020008` reports feature mask `0x0000003f`, including advisory
 System Monitor telemetry. It fixes a persistent completion-toggle state defect
@@ -37,6 +48,6 @@ Verify the image before programming it:
 sha256sum fpga/bitstreams/*.bit
 ```
 
-The build ID is part of the backend fingerprint recorded by the control plane.
-FPGA logic changes must therefore use a new build ID even when protocol framing
-does not change.
+The protocol version and build ID are part of the backend fingerprint recorded
+by the control plane. FPGA logic changes must therefore use a new build ID even
+when protocol framing does not change.

@@ -30,7 +30,8 @@
         }
       },
       "required_archive_files": {
-        "fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit": "a92977f5a03fa781cadf2ff029274ae475f25993ac732df965adfc41b00bcb2d"
+        "fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit": "a92977f5a03fa781cadf2ff029274ae475f25993ac732df965adfc41b00bcb2d",
+        "fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit": "e903a809f3418249584fb6da4c44195c79d05d0dbd7a0f0065619d3539125b5b"
       }
     }
   }

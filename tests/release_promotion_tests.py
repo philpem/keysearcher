@@ -22,6 +22,12 @@ FPGA_BITFILE = (
     / "bitstreams"
     / "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
 )
+FPGA_V3_BITFILE = (
+    ROOT
+    / "fpga"
+    / "bitstreams"
+    / "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
+)
 SPEC = importlib.util.spec_from_file_location("validate_release_promotion", SCRIPT)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError("cannot load release promotion validator")
@@ -141,6 +147,13 @@ def create_archive(
             arcname=(
                 f"{root.name}/fpga/bitstreams/"
                 "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
+            ),
+        )
+        package.add(
+            FPGA_V3_BITFILE,
+            arcname=(
+                f"{root.name}/fpga/bitstreams/"
+                "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
             ),
         )
     return archive

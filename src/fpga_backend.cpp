@@ -1,12 +1,12 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * FPGA SearchBackend implementation for the version-2 UART image. The backend
- * owns one UART exclusively for its lifetime, validates capabilities before
- * each batch, sizes requests from the reported tile count and retries only
- * idempotent sequence-numbered requests. A tile match identifies a fibre rather
- * than an exact key, so software independently enumerates and verifies that
- * fibre before reporting keys.
+ * FPGA SearchBackend implementation for protocol-v2 and protocol-v3 UART
+ * images. The backend owns one UART exclusively for its lifetime, discovers
+ * the protocol and geometry, and retries only idempotent sequence-numbered
+ * requests. Protocol v2 reports matching fibres. Protocol v3 reports bounded
+ * matching-batch hints, with an overflow flag requiring complete-fibre
+ * recovery. CPU verification remains authoritative in both cases.
  */
 #include <keysearcher/fpga_backend.hpp>
 #include <keysearcher/cpu_search.hpp>
@@ -96,7 +96,8 @@ public:
     }
 
     std::vector<std::uint8_t> read_frame(
-        std::chrono::steady_clock::time_point deadline)
+        std::chrono::steady_clock::time_point deadline,
+        std::size_t tile_count = 0U)
     {
         for (;;) {
             if (read_byte(deadline) != 0xA5U) {
@@ -107,20 +108,18 @@ public:
             }
             const std::uint8_t version = read_byte(deadline);
             const std::uint8_t type = read_byte(deadline);
-            if (version != fpga_protocol::kProtocolVersion) {
+            if (!fpga_protocol::is_supported_version(version)) {
                 throw std::runtime_error("FPGA UART returned unsupported protocol " +
                                          std::to_string(version));
             }
             std::size_t frame_size = 0U;
-            if (type == 0U) {
-                frame_size = fpga_protocol::kInformationResponseSize;
-            } else if (type == 1U) {
-                frame_size = fpga_protocol::kSearchResponseSize;
-            } else if (type == 2U) {
-                frame_size = fpga_protocol::kTelemetryResponseSize;
-            } else {
-                throw std::runtime_error("FPGA UART returned unknown response type " +
-                                         std::to_string(type));
+            try {
+                frame_size =
+                    fpga_protocol::response_size(version, type, tile_count);
+            } catch (const std::invalid_argument& error) {
+                throw std::runtime_error(
+                    "FPGA UART returned an unsupported response: " +
+                    std::string(error.what()));
             }
             std::vector<std::uint8_t> frame{0xA5U, 0x5AU, version, type};
             frame.reserve(frame_size);
@@ -221,20 +220,39 @@ private:
     int descriptor_ = -1;
 };
 
-fpga_protocol::DeviceInformation query_information(SerialPort& port)
+void require_protocol_version(const std::vector<std::uint8_t>& frame,
+                              std::uint8_t expected_version,
+                              const char* operation)
 {
-    const std::vector<std::uint8_t> request =
-        fpga_protocol::make_information_request();
+    if (frame[2] != expected_version) {
+        throw std::runtime_error(
+            std::string("FPGA ") + operation + " response changed protocol from " +
+            std::to_string(expected_version) + " to " +
+            std::to_string(frame[2]));
+    }
+}
+
+fpga_protocol::DeviceInformation discover_information(SerialPort& port)
+{
+    const std::vector<std::uint8_t> version3_request =
+        fpga_protocol::make_information_request(fpga_protocol::kProtocolVersion3);
+    const std::vector<std::uint8_t> version2_request =
+        fpga_protocol::make_information_request(fpga_protocol::kProtocolVersion2);
     for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
         try {
             const auto deadline = std::chrono::steady_clock::now() +
                                   kInformationTimeout;
-            port.write_frame(request, deadline);
-            const std::vector<std::uint8_t> frame = port.read_frame(deadline);
-            if (frame[3] != 0U) {
-                continue;
+            /* A peer silently ignores a request for another protocol version.
+             * Sending both fixed-size discovery requests back-to-back avoids a
+             * timeout while remaining unambiguous to either state machine. */
+            port.write_frame(version3_request, deadline);
+            port.write_frame(version2_request, deadline);
+            for (;;) {
+                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                if (frame[3] == 0U) {
+                    return fpga_protocol::parse_information_response(frame);
+                }
             }
-            return fpga_protocol::parse_information_response(frame);
         } catch (const std::invalid_argument&) {
             if (attempt == kMaximumAttempts) {
                 throw;
@@ -250,18 +268,55 @@ fpga_protocol::DeviceInformation query_information(SerialPort& port)
     throw std::runtime_error("FPGA information request exhausted retries");
 }
 
-fpga_protocol::TelemetrySnapshot query_telemetry(SerialPort& port)
+fpga_protocol::DeviceInformation query_information(
+    SerialPort& port, std::uint8_t protocol_version)
 {
     const std::vector<std::uint8_t> request =
-        fpga_protocol::make_telemetry_request();
+        fpga_protocol::make_information_request(protocol_version);
+    for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
+        try {
+            const auto deadline = std::chrono::steady_clock::now() +
+                                  kInformationTimeout;
+            port.write_frame(request, deadline);
+            for (;;) {
+                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                if (frame[3] == 0U) {
+                    require_protocol_version(
+                        frame, protocol_version, "information");
+                    return fpga_protocol::parse_information_response(frame);
+                }
+            }
+        } catch (const std::invalid_argument&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+            port.discard_input();
+        } catch (const std::runtime_error&) {
+            if (attempt == kMaximumAttempts) {
+                throw;
+            }
+            port.discard_input();
+        }
+    }
+    throw std::runtime_error("FPGA information request exhausted retries");
+}
+
+fpga_protocol::TelemetrySnapshot query_telemetry(
+    SerialPort& port, const fpga_protocol::DeviceInformation& information)
+{
+    const std::vector<std::uint8_t> request =
+        fpga_protocol::make_telemetry_request(information.protocol_version);
     for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
         try {
             const auto deadline = std::chrono::steady_clock::now() +
                                   kTelemetryTimeout;
             port.write_frame(request, deadline);
             for (;;) {
-                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                const std::vector<std::uint8_t> frame =
+                    port.read_frame(deadline, information.tile_count);
                 if (frame[3] == 2U) {
+                    require_protocol_version(
+                        frame, information.protocol_version, "telemetry");
                     return fpga_protocol::parse_telemetry_response(frame);
                 }
             }
@@ -285,7 +340,7 @@ void validate_information(const fpga_protocol::DeviceInformation& information)
     const bool supported_tile_count =
         information.tile_count > 0U &&
         information.tile_count <= fpga_protocol::kMaximumTileCount;
-    // Protocol v2 reports the total lane count independently from the tile
+    // Both protocols report the total lane count independently from the tile
     // count. Images may change the uniform number of lanes in each tile
     // without changing request framing, which contains one fibre descriptor
     // per tile. Reject only geometries which cannot describe equal tiles.
@@ -298,8 +353,12 @@ void validate_information(const fpga_protocol::DeviceInformation& information)
             std::to_string(information.tile_count) + " tiles, " +
             std::to_string(information.lane_count) + " lanes");
     }
-    if ((information.features & fpga_protocol::kRequiredFeatures) !=
-        fpga_protocol::kRequiredFeatures) {
+    const std::uint32_t required_features =
+        fpga_protocol::kBaseRequiredFeatures |
+        (information.protocol_version == fpga_protocol::kProtocolVersion3
+             ? fpga_protocol::kMatchBatchFeature
+             : 0U);
+    if ((information.features & required_features) != required_features) {
         std::ostringstream message;
         message << "FPGA image lacks required protocol features: 0x" << std::hex
                 << information.features;
@@ -314,7 +373,8 @@ bool has_same_capabilities(
     const fpga_protocol::DeviceInformation& left,
     const fpga_protocol::DeviceInformation& right)
 {
-    return left.build_id == right.build_id &&
+    return left.protocol_version == right.protocol_version &&
+           left.build_id == right.build_id &&
            left.tile_count == right.tile_count &&
            left.lane_count == right.lane_count &&
            left.slow_clock_hz == right.slow_clock_hz &&
@@ -324,6 +384,7 @@ bool has_same_capabilities(
 
 fpga_protocol::SearchResponse exchange_search(
     SerialPort& port, const std::vector<std::uint8_t>& request,
+    const fpga_protocol::DeviceInformation& information,
     std::uint32_t expected_sequence, std::uint8_t expected_mask)
 {
     for (unsigned attempt = 1U; attempt <= kMaximumAttempts; ++attempt) {
@@ -331,22 +392,22 @@ fpga_protocol::SearchResponse exchange_search(
             const auto deadline = std::chrono::steady_clock::now() + kSearchTimeout;
             port.write_frame(request, deadline);
             for (;;) {
-                const std::vector<std::uint8_t> frame = port.read_frame(deadline);
+                const std::vector<std::uint8_t> frame =
+                    port.read_frame(deadline, information.tile_count);
                 if (frame[3] != 1U) {
                     continue;
                 }
+                require_protocol_version(
+                    frame, information.protocol_version, "search");
                 const fpga_protocol::SearchResponse response =
-                    fpga_protocol::parse_search_response(frame);
+                    fpga_protocol::parse_search_response(
+                        frame, information.tile_count);
                 if (response.sequence != expected_sequence) {
                     continue;
                 }
                 if (response.active_mask != expected_mask) {
                     throw std::runtime_error(
                         "FPGA response active mask does not match request");
-                }
-                if ((response.match_bitmap & ~response.active_mask) != 0U) {
-                    throw std::runtime_error(
-                        "FPGA response reports a match on an inactive tile");
                 }
                 if (response.status == 0U) {
                     return response;
@@ -393,6 +454,34 @@ std::uint64_t recover_fibre_candidates(
     return recovery.candidates_found;
 }
 
+std::uint64_t recover_candidate_batch(
+    std::uint64_t group, std::uint32_t first_ordinal,
+    std::uint32_t candidate_count, const cmd05::Output& target,
+    const CandidateCallback& candidate_callback)
+{
+    /* A non-overflow protocol-v3 result narrows CPU work but never supplies a
+     * trusted key. Enumerate the complete reported lane batch and scalar-check
+     * every candidate so several target collisions in one batch are retained. */
+    std::uint64_t candidates_found = 0U;
+    const std::uint32_t end_ordinal = first_ordinal + candidate_count;
+    for (std::uint32_t ordinal = first_ordinal; ordinal < end_ordinal;
+         ++ordinal) {
+        const cmd05::Key candidate = cmd05::key_for_ordinal(group, ordinal);
+        if (!cmd05::verifies(candidate, target)) {
+            continue;
+        }
+        ++candidates_found;
+        if (candidate_callback) {
+            candidate_callback(candidate);
+        }
+    }
+    if (candidates_found == 0U) {
+        throw std::runtime_error(
+            "FPGA reported a matching batch but software found no candidate");
+    }
+    return candidates_found;
+}
+
 std::string hexadecimal(std::uint32_t value)
 {
     std::ostringstream output;
@@ -405,9 +494,11 @@ public:
     explicit FpgaUartBackend(std::string device_path)
         : port_(device_path)
     {
-        information_ = query_information(port_);
+        information_ = discover_information(port_);
         validate_information(information_);
-        backend_version_ = "fpga-uart-v2.build-" +
+        backend_version_ = "fpga-uart-v" +
+                           std::to_string(information_.protocol_version) +
+                           ".build-" +
                            hexadecimal(information_.build_id);
         configuration_fingerprint_ =
             backend_version_ + ".tiles-" +
@@ -461,7 +552,7 @@ public:
             return std::nullopt;
         }
         const fpga_protocol::TelemetrySnapshot snapshot =
-            query_telemetry(port_);
+            query_telemetry(port_, information_);
         return FpgaTelemetry{
             snapshot.status,
             snapshot.temperature_raw,
@@ -500,18 +591,29 @@ public:
             const std::uint32_t sequence = take_sequence();
             const std::vector<std::uint8_t> request =
                 fpga_protocol::make_search_request(
-                    groups, information_.tile_count, sequence, target);
+                    groups, information_.tile_count, sequence,
+                    information_.protocol_version, target);
             const std::uint8_t active_mask =
                 static_cast<std::uint8_t>((1U << group_count) - 1U);
             const fpga_protocol::SearchResponse response = exchange_search(
-                port_, request, sequence, active_mask);
+                port_, request, information_, sequence, active_mask);
+            const std::vector<fpga_protocol::VerificationInterval> intervals =
+                fpga_protocol::verification_intervals(
+                    groups, information_, response);
 
             for (std::size_t tile = 0U; tile < group_count; ++tile) {
                 const std::uint64_t group = groups[tile];
                 result.candidates_tested += cmd05::fibre_size(group);
-                if ((response.match_bitmap & (1U << tile)) != 0U) {
+            }
+            for (const fpga_protocol::VerificationInterval& interval :
+                 intervals) {
+                if (interval.exhaustive) {
                     result.candidates_found += recover_fibre_candidates(
-                        group, target, candidate_callback);
+                        interval.group, target, candidate_callback);
+                } else {
+                    result.candidates_found += recover_candidate_batch(
+                        interval.group, interval.first_ordinal,
+                        interval.candidate_count, target, candidate_callback);
                 }
             }
             batch_first += group_count;
@@ -526,7 +628,7 @@ private:
     void validate_current_information() const
     {
         const fpga_protocol::DeviceInformation current_information =
-            query_information(port_);
+            query_information(port_, information_.protocol_version);
         validate_information(current_information);
         if (!has_same_capabilities(current_information, information_)) {
             throw std::runtime_error(

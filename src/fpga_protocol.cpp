@@ -1,14 +1,18 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Encoder and decoder for FPGA protocol-v2 frames. Search request length is
- * determined by the tile count reported during capability discovery; response
- * frames remain fixed length. Parsing rejects malformed framing and CRCs before
- * any field reaches backend policy.
+ * Encoder and decoder for FPGA protocol-v2 and protocol-v3 frames. Search
+ * request length is determined by the discovered tile count. Protocol v3 also
+ * sizes search responses from that geometry and carries per-tile matching-batch
+ * hints. Parsing rejects malformed framing and CRCs before fields reach backend
+ * recovery policy.
  */
 #include "fpga_protocol.hpp"
 
+#include <algorithm>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace keysearcher::fpga_protocol {
 namespace {
@@ -21,6 +25,7 @@ constexpr std::uint8_t kTelemetryType = 2U;
 constexpr std::size_t kSearchRequestPrefixSize = 16U;
 constexpr std::size_t kDescriptorSize = 12U;
 constexpr std::size_t kCrcSize = 2U;
+constexpr std::size_t kVersion3SearchFixedSize = 23U;
 
 void append_u16(std::vector<std::uint8_t>& output, std::uint16_t value)
 {
@@ -54,6 +59,14 @@ std::uint32_t read_u32(const std::vector<std::uint8_t>& input,
     return result;
 }
 
+std::uint32_t read_u24(const std::vector<std::uint8_t>& input,
+                       std::size_t offset)
+{
+    return static_cast<std::uint32_t>(input.at(offset)) |
+           (static_cast<std::uint32_t>(input.at(offset + 1U)) << 8U) |
+           (static_cast<std::uint32_t>(input.at(offset + 2U)) << 16U);
+}
+
 std::uint64_t read_u64(const std::vector<std::uint8_t>& input,
                        std::size_t offset)
 {
@@ -77,7 +90,7 @@ void validate_response(const std::vector<std::uint8_t>& frame,
         throw std::invalid_argument("FPGA response has an invalid length");
     }
     if (frame[0] != kRequestMagic || frame[1] != kResponseMagic ||
-        frame[2] != kProtocolVersion || frame[3] != expected_type) {
+        !is_supported_version(frame[2]) || frame[3] != expected_type) {
         throw std::invalid_argument("FPGA response has an invalid header");
     }
     const std::uint16_t expected_crc = read_u16(frame, frame.size() - 2U);
@@ -88,6 +101,38 @@ void validate_response(const std::vector<std::uint8_t>& frame,
 }
 
 }  // namespace
+
+bool is_supported_version(std::uint8_t protocol_version) noexcept
+{
+    return protocol_version == kProtocolVersion2 ||
+           protocol_version == kProtocolVersion3;
+}
+
+std::size_t response_size(std::uint8_t protocol_version,
+                          std::uint8_t response_type,
+                          std::size_t tile_count)
+{
+    if (!is_supported_version(protocol_version)) {
+        throw std::invalid_argument("unsupported FPGA protocol version");
+    }
+    if (response_type == kInformationType) {
+        return kInformationResponseSize;
+    }
+    if (response_type == kTelemetryType) {
+        return kTelemetryResponseSize;
+    }
+    if (response_type != kSearchType) {
+        throw std::invalid_argument("unknown FPGA response type");
+    }
+    if (protocol_version == kProtocolVersion2) {
+        return kVersion2SearchResponseSize;
+    }
+    if (tile_count == 0U || tile_count > kMaximumTileCount) {
+        throw std::invalid_argument(
+            "protocol-v3 search response requires a valid tile count");
+    }
+    return kVersion3SearchFixedSize + tile_count * 3U;
+}
 
 std::uint16_t crc16(const std::uint8_t* data, std::size_t size)
 {
@@ -106,17 +151,25 @@ std::uint16_t crc16(const std::uint8_t* data, std::size_t size)
     return crc;
 }
 
-std::vector<std::uint8_t> make_information_request()
+std::vector<std::uint8_t> make_information_request(
+    std::uint8_t protocol_version)
 {
-    std::vector<std::uint8_t> frame{kRequestMagic, kProtocolVersion,
+    if (!is_supported_version(protocol_version)) {
+        throw std::invalid_argument("unsupported FPGA protocol version");
+    }
+    std::vector<std::uint8_t> frame{kRequestMagic, protocol_version,
                                     kInformationType};
     append_crc(frame);
     return frame;
 }
 
-std::vector<std::uint8_t> make_telemetry_request()
+std::vector<std::uint8_t> make_telemetry_request(
+    std::uint8_t protocol_version)
 {
-    std::vector<std::uint8_t> frame{kRequestMagic, kProtocolVersion,
+    if (!is_supported_version(protocol_version)) {
+        throw std::invalid_argument("unsupported FPGA protocol version");
+    }
+    std::vector<std::uint8_t> frame{kRequestMagic, protocol_version,
                                     kTelemetryType};
     append_crc(frame);
     return frame;
@@ -124,9 +177,12 @@ std::vector<std::uint8_t> make_telemetry_request()
 
 std::vector<std::uint8_t> make_search_request(
     const std::vector<std::uint64_t>& groups, std::size_t tile_count,
-    std::uint32_t sequence,
+    std::uint32_t sequence, std::uint8_t protocol_version,
     const cmd05::Output& target)
 {
+    if (!is_supported_version(protocol_version)) {
+        throw std::invalid_argument("unsupported FPGA protocol version");
+    }
     if (tile_count == 0U || tile_count > kMaximumTileCount) {
         throw std::invalid_argument("FPGA tile count must be between one and eight");
     }
@@ -137,7 +193,8 @@ std::vector<std::uint8_t> make_search_request(
 
     const std::size_t request_size =
         kSearchRequestPrefixSize + tile_count * kDescriptorSize + kCrcSize;
-    std::vector<std::uint8_t> frame{kRequestMagic, kProtocolVersion, kSearchType};
+    std::vector<std::uint8_t> frame{kRequestMagic, protocol_version,
+                                    kSearchType};
     frame.reserve(request_size);
     append_u32(frame, sequence);
     frame.insert(frame.end(), target.begin(), target.end());
@@ -171,15 +228,33 @@ DeviceInformation parse_information_response(
 {
     validate_response(frame, kInformationResponseSize, kInformationType);
     return DeviceInformation{
-        read_u32(frame, 4U), frame[8], read_u16(frame, 9U),
+        frame[2], read_u32(frame, 4U), frame[8], read_u16(frame, 9U),
         read_u32(frame, 11U), read_u32(frame, 15U), read_u32(frame, 19U)};
 }
 
-SearchResponse parse_search_response(const std::vector<std::uint8_t>& frame)
+SearchResponse parse_search_response(const std::vector<std::uint8_t>& frame,
+                                     std::size_t tile_count)
 {
-    validate_response(frame, kSearchResponseSize, kSearchType);
-    return SearchResponse{read_u32(frame, 4U), frame[8], frame[9],
-                          read_u64(frame, 10U), read_u16(frame, 18U)};
+    if (frame.size() < 4U) {
+        throw std::invalid_argument("FPGA response has an invalid length");
+    }
+    validate_response(
+        frame, response_size(frame[2], kSearchType, tile_count), kSearchType);
+    if (frame[2] == kProtocolVersion2) {
+        return SearchResponse{read_u32(frame, 4U), frame[8], frame[9], 0U, {},
+                              read_u64(frame, 10U), read_u16(frame, 18U)};
+    }
+
+    std::vector<std::uint32_t> batch_bases;
+    batch_bases.reserve(tile_count);
+    for (std::size_t tile = 0U; tile < tile_count; ++tile) {
+        batch_bases.push_back(read_u24(frame, 11U + tile * 3U));
+    }
+    const std::size_t cycles_offset = 11U + tile_count * 3U;
+    return SearchResponse{
+        read_u32(frame, 4U), frame[8], frame[9], frame[10],
+        std::move(batch_bases), read_u64(frame, cycles_offset),
+        read_u16(frame, cycles_offset + 8U)};
 }
 
 TelemetrySnapshot parse_telemetry_response(
@@ -193,6 +268,106 @@ TelemetrySnapshot parse_telemetry_response(
     return TelemetrySnapshot{
         frame[4], read_u16(frame, 6U), read_u16(frame, 8U),
         read_u16(frame, 10U), read_u32(frame, 12U)};
+}
+
+std::vector<VerificationInterval> verification_intervals(
+    const std::vector<std::uint64_t>& groups,
+    const DeviceInformation& information,
+    const SearchResponse& response)
+{
+    if (information.tile_count == 0U ||
+        information.tile_count > kMaximumTileCount ||
+        information.lane_count == 0U ||
+        information.lane_count % information.tile_count != 0U ||
+        groups.empty() || groups.size() > information.tile_count) {
+        throw std::invalid_argument("invalid FPGA search-result geometry");
+    }
+    const std::uint8_t geometry_mask = static_cast<std::uint8_t>(
+        (1U << information.tile_count) - 1U);
+    const std::uint8_t expected_active_mask = static_cast<std::uint8_t>(
+        (1U << groups.size()) - 1U);
+    if (response.active_mask != expected_active_mask ||
+        (response.active_mask & ~geometry_mask) != 0U) {
+        throw std::invalid_argument(
+            "FPGA response active mask does not match supplied fibres");
+    }
+    if ((response.match_bitmap & ~response.active_mask) != 0U) {
+        throw std::invalid_argument(
+            "FPGA response reports a match on an inactive tile");
+    }
+    if ((response.overflow_bitmap & ~response.match_bitmap) != 0U) {
+        throw std::invalid_argument(
+            "FPGA response overflow mask is not a subset of matches");
+    }
+
+    if (information.protocol_version == kProtocolVersion2) {
+        if (response.overflow_bitmap != 0U ||
+            !response.match_batch_bases.empty()) {
+            throw std::invalid_argument(
+                "protocol-v2 response contains matching-batch metadata");
+        }
+        std::vector<VerificationInterval> intervals;
+        for (std::size_t tile = 0U; tile < groups.size(); ++tile) {
+            if ((response.match_bitmap & (1U << tile)) != 0U) {
+                intervals.push_back(VerificationInterval{
+                    tile, groups[tile], 0U, cmd05::fibre_size(groups[tile]),
+                    true});
+            }
+        }
+        return intervals;
+    }
+
+    if (information.protocol_version != kProtocolVersion3 ||
+        response.match_batch_bases.size() != information.tile_count) {
+        throw std::invalid_argument(
+            "protocol-v3 response does not match image geometry");
+    }
+    const std::uint32_t lanes_per_tile =
+        information.lane_count / information.tile_count;
+    std::vector<VerificationInterval> intervals;
+    for (std::size_t tile = 0U; tile < information.tile_count; ++tile) {
+        const std::uint8_t tile_bit = static_cast<std::uint8_t>(1U << tile);
+        const bool active = (response.active_mask & tile_bit) != 0U;
+        const bool matched = (response.match_bitmap & tile_bit) != 0U;
+        const bool overflow = (response.overflow_bitmap & tile_bit) != 0U;
+        const std::uint32_t batch_base = response.match_batch_bases[tile];
+        if (!active && (matched || overflow || batch_base != 0U)) {
+            throw std::invalid_argument(
+                "FPGA response contains data for inactive tile " +
+                std::to_string(tile));
+        }
+        if (active && !matched) {
+            if (overflow || batch_base != 0U) {
+                throw std::invalid_argument(
+                    "FPGA non-matching tile " + std::to_string(tile) +
+                    " contains matching-batch data");
+            }
+            continue;
+        }
+        if (!matched) {
+            continue;
+        }
+
+        const std::uint64_t group = groups.at(tile);
+        const std::uint32_t fibre_size = cmd05::fibre_size(group);
+        if (batch_base % lanes_per_tile != 0U) {
+            throw std::invalid_argument(
+                "FPGA matching-batch base for tile " +
+                std::to_string(tile) + " is not lane-aligned");
+        }
+        if (batch_base >= fibre_size) {
+            throw std::invalid_argument(
+                "FPGA matching-batch base for tile " +
+                std::to_string(tile) + " is outside the canonical fibre");
+        }
+        const std::uint32_t candidate_count = overflow
+            ? fibre_size
+            : std::min(lanes_per_tile, fibre_size - batch_base);
+        intervals.push_back(VerificationInterval{
+            tile, group, overflow ? 0U : batch_base, candidate_count,
+            overflow});
+    }
+    return intervals;
 }
 
 double telemetry_temperature_celsius(std::uint16_t raw_value) noexcept
