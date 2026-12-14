@@ -999,6 +999,11 @@ if(BUILD_TESTING)
                 --cpu-priority idle
                 --no-gpus
                 --list-devices)
+        add_test(NAME keysearcher_worker_cli_errors
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_cli_tests.py
+                $<TARGET_FILE:keysearcher_worker>
+        )
     endif()
 
     if(TARGET keysearcher_fpga)
