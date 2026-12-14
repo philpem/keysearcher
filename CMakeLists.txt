@@ -539,9 +539,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    if(UNIX)
-        find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(keysearcher_gpu_bitslice_tests tests/gpu_bitslice_tests.cpp)
     target_compile_features(keysearcher_gpu_bitslice_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_gpu_bitslice_tests PRIVATE
