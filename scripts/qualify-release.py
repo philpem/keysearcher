@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -280,22 +281,22 @@ def make_base_report(arguments: Arguments, digest: str | None) -> dict[str, Any]
 
 
 def qualify(arguments: Arguments) -> int:
-    try:
-        digest = sha256_file(arguments.archive)
-    except OSError as error:
-        report = make_base_report(arguments, None)
-        report["failure"] = {
-            "category": type(error).__name__,
-            "message": "qualification did not complete; see local diagnostics",
-        }
-        print(f"qualification failed: cannot hash release archive: {error}", file=sys.stderr)
-        write_report(arguments.report, report)
-        return 1
-    report = make_base_report(arguments, digest)
+    report = make_base_report(arguments, None)
     iterations = 0
     try:
         with tempfile.TemporaryDirectory(prefix="keysearcher-qualification-") as temporary:
-            release_root = extract_release_archive(arguments.archive, pathlib.Path(temporary))
+            temporary_path = pathlib.Path(temporary)
+            # Copy once into a private directory, then hash and execute from that
+            # immutable working copy. This prevents a concurrent replacement of
+            # the caller's archive from separating tested bytes from the digest.
+            private_archive = temporary_path / "release.tar.gz"
+            shutil.copyfile(arguments.archive, private_archive)
+            report["artifact"]["sha256"] = sha256_file(private_archive)
+            extraction_directory = temporary_path / "extracted"
+            extraction_directory.mkdir()
+            release_root = extract_release_archive(
+                private_archive, extraction_directory
+            )
             report["artifact"]["source_revision"] = read_source_revision(release_root)
             report["artifact"]["profile"] = read_release_profile(release_root)
             executable = release_root / "keysearcher-linux-x86_64"

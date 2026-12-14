@@ -883,6 +883,11 @@ void configure_qualification_selection(Options& options)
         throw std::invalid_argument(
             "GPU selection options require CUDA, HIP or SYCL qualification");
     }
+    if (options.executor_selection.enable_gpus &&
+        options.gpu_option_mode == GpuOptionMode::disabled) {
+        throw std::invalid_argument(
+            "--no-gpus cannot be used for GPU qualification");
+    }
 }
 
 void select_offline_test(Options& options, OfflineTestMode mode,
