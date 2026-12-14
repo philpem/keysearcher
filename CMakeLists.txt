@@ -502,7 +502,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    if(UNIX)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    endif()
     add_executable(keysearcher_gpu_bitslice_tests tests/gpu_bitslice_tests.cpp)
     target_compile_features(keysearcher_gpu_bitslice_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_gpu_bitslice_tests PRIVATE
@@ -798,9 +800,13 @@ if(BUILD_TESTING)
         COMMAND keysearcher_backend_self_test_tests)
     add_test(NAME keysearcher_self_test_report
         COMMAND keysearcher_self_test_report_tests)
-    add_test(NAME keysearcher_release_qualification
-        COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/qualification_runner_tests.py)
+    if(UNIX)
+        # This runner qualifies the Linux release archive. Its subprocess
+        # fixtures are therefore executable POSIX files, not Windows binaries.
+        add_test(NAME keysearcher_release_qualification
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/qualification_runner_tests.py)
+    endif()
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)
     if(TARGET keysearcher_gpu_provider_loader_tests)
