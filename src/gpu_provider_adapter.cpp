@@ -104,10 +104,11 @@ keysearcher_gpu_status forward_progress(
         if (context.exception) {
             return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
         }
-        if (groups_completed < context.last_progress ||
+        if (groups_completed <= context.last_progress ||
             groups_completed > context.maximum_groups) {
             throw std::runtime_error(
-                "GPU provider reported progress outside the search interval");
+                "GPU provider progress is not strictly increasing or exceeds "
+                "the search interval");
         }
         (*context.progress)(groups_completed);
         context.last_progress = groups_completed;

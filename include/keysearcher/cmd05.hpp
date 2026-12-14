@@ -23,6 +23,8 @@ constexpr std::uint64_t kPairSumCount = 511;
 constexpr std::uint64_t kMiddleByteCount = 256;
 constexpr std::uint64_t kCanonicalGroupCount =
     kPairSumCount * kPairSumCount * kPairSumCount * kMiddleByteCount;
+// Three mirrored byte-pair sums of 255 each provide 256 choices per pair.
+constexpr std::uint32_t kMaximumFibreSize = 1U << 24U;
 
 struct FibreCoordinates {
     std::uint16_t outer_sum;

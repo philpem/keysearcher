@@ -66,14 +66,20 @@ defined once in common client code:
 - Negative: the same target, canonical interval `[1, 2)`, expected no candidate,
   expected candidate count 1.
 
-Each GPU initialisation then creates a uniformly random 56-bit key. The provider
-must exhaust the key's complete canonical fibre and return the exact key for its
-portable reference output. It must also exhaust a separately constructed
-one-candidate fibre which the reference proves cannot match. The key and target
-remain local and are not logged or persisted. This broader check detects common
-kernel, runtime and hardware failures without making one public known-answer
-case the only exercised path. It is evidence of a working local device, never
-evidence that a remote worker is trustworthy.
+The common smoke stage also searches a three-fibre interval. Providers may
+publish one or several progress updates, but every update must increase and the
+last must equal the exact number of completed fibres.
+
+Each GPU initialisation then creates four cryptographically random bytes and
+derives a key whose three mirrored byte pairs sum to 255. This retains an
+unpredictable runtime target while selecting a maximum-size fibre containing
+16,777,216 candidates. The provider must exhaust the fibre and return the exact
+key for its portable reference output. It must also exhaust a separately
+constructed one-candidate fibre which the reference proves cannot match. The
+key and target remain local and are not logged or persisted. This broader check
+crosses bounded accelerator launch boundaries without making one public
+known-answer case the only exercised path. It is evidence of a working local
+device, never evidence that a remote worker is trustworthy.
 Server-issued diagnostics, the first three duplicated canonical work units,
 ongoing audits, and trusted verification remain authoritative.
 
