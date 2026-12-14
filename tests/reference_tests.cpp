@@ -116,7 +116,8 @@ bool test_fibre_boundaries()
     const Key central_key = {0x00, 0x00, 0x00, 0x00,
                              0xFF, 0xFF, 0xFF};
     if (keysearcher::cmd05::fibre_size(
-            keysearcher::cmd05::encode_fibre_group(central_key)) != 16777216U) {
+            keysearcher::cmd05::encode_fibre_group(central_key)) !=
+        keysearcher::cmd05::kMaximumFibreSize) {
         std::cerr << "central canonical fibre should contain 256^3 keys\n";
         return false;
     }

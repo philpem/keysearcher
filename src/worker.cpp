@@ -99,9 +99,13 @@ std::string base64url_credential()
 
 keysearcher::cmd05::Key random_self_test_key()
 {
-    keysearcher::cmd05::Key key{};
-    keysearcher::platform::secure_random(key.data(), key.size());
-    return key;
+    /* Pair sums of 255 select the unique maximum-size fibre shape. Four random
+     * bytes retain an unpredictable target while guaranteeing that accelerator
+     * backends cross their bounded-launch paths during every startup test. */
+    std::array<std::uint8_t, 4> random_bytes{};
+    keysearcher::platform::secure_random(random_bytes.data(),
+                                         random_bytes.size());
+    return keysearcher::make_maximum_fibre_challenge(random_bytes);
 }
 
 bool looks_like_uuid(std::string_view value)

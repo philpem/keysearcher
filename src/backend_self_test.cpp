@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Generic backend self-test implementation. Immutable one-candidate vectors
- * provide a cheap smoke test for every backend. GPU startup also searches the
- * complete fibre containing an ephemeral random key, which exercises ordinary
- * fibre enumeration and runtime target handling before real work is accepted.
+ * provide a cheap smoke test for every backend. A small multi-fibre interval
+ * checks progress semantics. GPU startup also searches a maximum-size fibre
+ * containing an ephemeral random key, which forces bounded accelerators to
+ * cross launch boundaries before real work is accepted.
  */
 #include <keysearcher/backend_self_test.hpp>
 
@@ -34,9 +35,13 @@ constexpr cmd05::Output kDiagnosticTarget = {
     0xEEU, 0xF6U, 0xB0U, 0x57U, 0xF9U, 0x2CU, 0x76U, 0x92U,
 };
 constexpr cmd05::Key kZeroKey{};
-constexpr std::array<SelfTestVector, 2> kSelfTestVectors = {{
+constexpr std::array<SelfTestVector, 3> kSelfTestVectors = {{
     {"smoke-positive", 0U, 1U, kDiagnosticTarget, kZeroKey, false},
     {"smoke-negative", 1U, 2U, kDiagnosticTarget, std::nullopt, false},
+    /* This known-negative interval is separate from the protocol diagnostics.
+     * Its three one-candidate fibres let the validator exercise incremental
+     * progress without making every startup test computationally expensive. */
+    {"progress-contract", 1U, 4U, kDiagnosticTarget, std::nullopt, false},
 }};
 
 std::uint64_t find_negative_group(const cmd05::Output& target)
@@ -104,7 +109,9 @@ public:
             fail(vector_.name,
                  "reported invalid completed-fibre progress " +
                      std::to_string(completed) + " after " +
-                     std::to_string(last_progress_));
+                     std::to_string(last_progress_) + "; expected a value in (" +
+                     std::to_string(last_progress_) + ", " +
+                     std::to_string(expected_groups_) + "]");
         }
         last_progress_ = completed;
     }
@@ -218,20 +225,41 @@ BackendSelfTestVectorReport run_vector(const SearchBackend& backend,
 
 }  // namespace
 
+cmd05::Key make_maximum_fibre_challenge(
+    const std::array<std::uint8_t, 4>& random_bytes)
+{
+    cmd05::Key key{};
+    key[0] = random_bytes[0];
+    key[1] = random_bytes[1];
+    key[2] = random_bytes[2];
+    key[3] = random_bytes[3];
+    key[4] = static_cast<std::uint8_t>(0xFFU - random_bytes[2]);
+    key[5] = static_cast<std::uint8_t>(0xFFU - random_bytes[1]);
+    key[6] = static_cast<std::uint8_t>(0xFFU - random_bytes[0]);
+    return key;
+}
+
 BackendSelfTestReport run_backend_self_test(const SearchBackend& backend)
 {
-    return BackendSelfTestReport{
+    const BackendSelfTestReport report{
         run_vector(backend, kSelfTestVectors[0]),
         run_vector(backend, kSelfTestVectors[1]),
     };
+    static_cast<void>(run_vector(backend, kSelfTestVectors[2]));
+    return report;
 }
 
 BackendSelfTestReport run_backend_randomized_self_test(
     const SearchBackend& backend, const cmd05::Key& challenge_key)
 {
-    const cmd05::Output target = cmd05::transform(challenge_key);
     const std::uint64_t positive_group =
         cmd05::encode_fibre_group(challenge_key);
+    if (cmd05::fibre_size(positive_group) != cmd05::kMaximumFibreSize) {
+        throw std::invalid_argument(
+            "backend randomized self-test challenge does not select a "
+            "maximum-size fibre");
+    }
+    const cmd05::Output target = cmd05::transform(challenge_key);
     const std::uint64_t negative_group = find_negative_group(target);
     const SelfTestVector positive{"random-positive", positive_group,
                                   positive_group + 1U, target, challenge_key,
@@ -241,6 +269,15 @@ BackendSelfTestReport run_backend_randomized_self_test(
                                   false};
     return BackendSelfTestReport{
         run_vector(backend, positive), run_vector(backend, negative)};
+}
+
+BackendConformanceTestReport run_backend_conformance_test(
+    const SearchBackend& backend, const cmd05::Key& challenge_key)
+{
+    return BackendConformanceTestReport{
+        run_backend_self_test(backend),
+        run_backend_randomized_self_test(backend, challenge_key),
+    };
 }
 
 }  // namespace keysearcher

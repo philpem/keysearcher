@@ -304,6 +304,7 @@ public:
                                     end_group - first_group);
         std::uint64_t candidates_tested = 0U;
         std::uint64_t candidates_found = 0U;
+        std::uint64_t reported_groups = 0U;
         std::uint64_t prepared_group =
             std::numeric_limits<std::uint64_t>::max();
         std::uint8_t prepared_first_round = 0U;
@@ -364,11 +365,14 @@ public:
                     work, matches.data(), match_count, callbacks);
             }
             candidates_tested += launch_candidates;
+            const std::uint64_t completed_groups = source.completed_groups();
             if (callbacks.progress != nullptr &&
-                callbacks.progress(callbacks.context,
-                                   source.completed_groups()) !=
+                completed_groups > reported_groups) {
+                if (callbacks.progress(callbacks.context, completed_groups) !=
                     KEYSEARCHER_GPU_STATUS_OK) {
-                throw CallbackFailure("progress");
+                    throw CallbackFailure("progress");
+                }
+                reported_groups = completed_groups;
             }
         }
 
