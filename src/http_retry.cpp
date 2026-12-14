@@ -55,15 +55,16 @@ bool is_transient_status(long status) noexcept
     }
 }
 
-Action action(unsigned attempt, CURLcode result, long status) noexcept
+Action action(unsigned attempt, unsigned maximum_attempts, CURLcode result,
+              long status) noexcept
 {
     if (result == CURLE_OK) {
-        if (attempt < kMaximumAttempts && is_transient_status(status)) {
+        if (attempt < maximum_attempts && is_transient_status(status)) {
             return Action::retry;
         }
         return Action::return_response;
     }
-    if (attempt < kMaximumAttempts &&
+    if (attempt < maximum_attempts &&
         is_transient_transport_failure(result)) {
         return Action::retry;
     }

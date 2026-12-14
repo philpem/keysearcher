@@ -398,13 +398,23 @@ std::string serialize_candidate(const cmd05::Key& candidate)
     return "{\"candidate\":" + quote_json(hexadecimal_key(candidate)) + "}";
 }
 
-std::string serialize_completion(bool candidate_reported,
+std::string serialize_completion(CompletionOutcome outcome,
                                  std::uint64_t candidates_tested,
                                  std::uint64_t elapsed_ms)
 {
-    const std::string_view outcome =
-        candidate_reported ? "candidate_reported" : "not_found";
-    return "{\"outcome\":" + quote_json(outcome) +
+    std::string_view wire_outcome;
+    switch (outcome) {
+    case CompletionOutcome::not_found:
+        wire_outcome = "not_found";
+        break;
+    case CompletionOutcome::candidate_reported:
+        wire_outcome = "candidate_reported";
+        break;
+    case CompletionOutcome::execution_error:
+        wire_outcome = "execution_error";
+        break;
+    }
+    return "{\"outcome\":" + quote_json(wire_outcome) +
            ",\"candidates_tested\":" + std::to_string(candidates_tested) +
            ",\"elapsed_ms\":" + std::to_string(elapsed_ms) + "}";
 }

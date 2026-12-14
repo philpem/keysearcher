@@ -33,6 +33,12 @@ struct Diagnostic {
     std::uint64_t candidate_count;
 };
 
+enum class CompletionOutcome {
+    not_found,
+    candidate_reported,
+    execution_error,
+};
+
 using Work = std::variant<StoredAssignment, Diagnostic>;
 
 Work parse_work(std::string_view response);
@@ -49,7 +55,7 @@ std::string serialize_diagnostic_result(
     std::uint64_t configuration_generation,
     const std::optional<cmd05::Key>& candidate);
 std::string serialize_candidate(const cmd05::Key& candidate);
-std::string serialize_completion(bool candidate_reported,
+std::string serialize_completion(CompletionOutcome outcome,
                                  std::uint64_t candidates_tested,
                                  std::uint64_t elapsed_ms);
 std::string serialize_heartbeat(std::uint64_t groups_completed);

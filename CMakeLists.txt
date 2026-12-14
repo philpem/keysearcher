@@ -1056,3 +1056,22 @@ if(BUILD_TESTING)
         set_tests_properties(keysearcher_cuda PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   TARGET keysearcher_worker_state)
+    add_executable(keysearcher_platform_shutdown_tests
+        tests/platform_shutdown_tests.cpp
+    )
+    target_include_directories(keysearcher_platform_shutdown_tests PRIVATE src)
+    target_link_libraries(keysearcher_platform_shutdown_tests PRIVATE
+        keysearcher_platform
+    )
+    keysearcher_enable_warnings(keysearcher_platform_shutdown_tests)
+    add_test(NAME platform_shutdown COMMAND keysearcher_platform_shutdown_tests)
+    add_test(NAME worker_shutdown_integration
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_integration.py
+                $<TARGET_FILE:keysearcher_worker>
+    )
+    set_tests_properties(worker_shutdown_integration PROPERTIES TIMEOUT 45)
+endif()

@@ -16,6 +16,18 @@
 
 namespace keysearcher::platform {
 
+/* Process-wide shutdown state. The first interactive or service-manager
+ * request asks workers to finish their current assignments. A later request
+ * asks them to abandon at the next durable progress boundary. */
+enum class ShutdownRequest {
+    none,
+    drain,
+    abandon,
+};
+
+void install_shutdown_handlers();
+ShutdownRequest shutdown_request() noexcept;
+
 void secure_random(void* destination, std::size_t size);
 void apply_cpu_priority(bool idle_priority);
 void prepare_private_state_directory(const std::filesystem::path& path);

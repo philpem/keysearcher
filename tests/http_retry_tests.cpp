@@ -62,14 +62,21 @@ bool test_attempt_boundary()
     using keysearcher::http_retry::Action;
     using keysearcher::http_retry::action;
     using keysearcher::http_retry::kMaximumAttempts;
-    if (action(1U, CURLE_OK, 503) != Action::retry ||
-        action(kMaximumAttempts, CURLE_OK, 503) != Action::return_response ||
-        action(1U, CURLE_OK, 400) != Action::return_response ||
-        action(1U, CURLE_OPERATION_TIMEDOUT, 0) != Action::retry ||
-        action(kMaximumAttempts, CURLE_OPERATION_TIMEDOUT, 0) !=
+    if (action(1U, kMaximumAttempts, CURLE_OK, 503) != Action::retry ||
+        action(kMaximumAttempts, kMaximumAttempts, CURLE_OK, 503) !=
+            Action::return_response ||
+        action(1U, kMaximumAttempts, CURLE_OK, 400) !=
+            Action::return_response ||
+        action(1U, kMaximumAttempts, CURLE_OPERATION_TIMEDOUT, 0) !=
+            Action::retry ||
+        action(kMaximumAttempts, kMaximumAttempts,
+               CURLE_OPERATION_TIMEDOUT, 0) !=
             Action::fail_transport ||
-        action(1U, CURLE_PEER_FAILED_VERIFICATION, 0) !=
-            Action::fail_transport) {
+        action(1U, kMaximumAttempts, CURLE_PEER_FAILED_VERIFICATION, 0) !=
+            Action::fail_transport ||
+        action(1U, 1U, CURLE_OPERATION_TIMEDOUT, 0) !=
+            Action::fail_transport ||
+        action(1U, 1U, CURLE_OK, 503) != Action::return_response) {
         std::cerr << "HTTP retry attempt boundary is incorrect\n";
         return false;
     }

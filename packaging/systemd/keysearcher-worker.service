@@ -15,7 +15,11 @@ StateDirectoryMode=0700
 ExecStart=/opt/keysearcher/keysearcher-linux-x86_64 --server ${KEYSEARCHER_SERVER} --state-dir /var/lib/keysearcher $KEYSEARCHER_WORKER_OPTIONS
 Restart=on-failure
 RestartSec=30s
-TimeoutStopSec=90s
+KillSignal=SIGTERM
+# The first SIGTERM drains current work units. This is twice the normal
+# 15-minute assignment target; systemd uses SIGKILL only after the deadline.
+TimeoutStopSec=30min
+SendSIGKILL=yes
 
 # The worker needs only its executable, state directory, GPU device nodes and
 # explicitly configured FPGA UARTs. Device access remains enabled because GPU

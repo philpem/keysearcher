@@ -422,7 +422,17 @@ completed dependency work. No removed or experimental GitHub Actions vcpkg
 backend is used.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
-executor as trusted before it begins work. Each invocation performs one benchmark
-and at most one assignment. If interrupted, the next invocation checks the server
-and resumes the stored assignment at the next complete fibre boundary. Expired
-assignments are still completed as useful late evidence.
+executor as trusted before it begins work. A normal invocation benchmarks once,
+then requests assignments until it is stopped. `--once` retains the one-assignment
+mode for scripts and controlled tests. If the process fails unexpectedly, the next
+invocation checks the server and resumes its stored assignment at the next complete
+fibre boundary. Expired assignments are still completed as useful late evidence.
+
+The first Ctrl-C or `SIGTERM` requests a draining shutdown: the worker acknowledges
+the request, finishes each active assignment and reports its result before exiting.
+A second Ctrl-C or `SIGTERM` abandons active assignments at the next complete fibre
+boundary. The client sends the server an `execution_error` completion containing
+the durable partial candidate count, allowing the work unit to be reassigned
+immediately. This second report is deliberately best-effort and bounded; if the
+server cannot be reached, the local checkpoint remains available for recovery and
+the server can reissue the work after its lease expires.

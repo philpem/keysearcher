@@ -266,6 +266,16 @@ private:
     curl_slist* headers_ = nullptr;
 };
 
+struct HttpRequestPolicy {
+    unsigned maximum_attempts;
+    long timeout_seconds;
+    long connect_timeout_seconds;
+};
+
+constexpr HttpRequestPolicy kNormalHttpRequest{
+    keysearcher::http_retry::kMaximumAttempts, 30L, 10L};
+constexpr HttpRequestPolicy kShutdownHttpRequest{1U, 5L, 3L};
+
 class HttpClient {
 public:
     HttpClient(std::string server, keysearcher::WorkerIdentity identity,
@@ -289,6 +299,17 @@ public:
                       bool authenticate = true) const
     {
         return request(operation, path, body, "POST", authenticate);
+    }
+
+    /* Shutdown abandonment is best-effort and must not hold process shutdown
+     * behind the normal retry budget. The durable assignment remains locally
+     * recoverable if this bounded request cannot reach the server. */
+    HttpResponse post_before_shutdown(std::string_view operation,
+                                      std::string_view path,
+                                      std::string_view body) const
+    {
+        return request(operation, path, body, "POST", true,
+                       kShutdownHttpRequest);
     }
 
     HttpResponse put(std::string_view operation, std::string_view path,
@@ -315,14 +336,16 @@ private:
         return separator == ':' || separator == '/';
     }
 
-    static void configure_common(CURL* handle, std::string& response_body)
+    static void configure_common(CURL* handle, std::string& response_body,
+                                 const HttpRequestPolicy& policy)
     {
         curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, append_response);
         curl_easy_setopt(handle, CURLOPT_WRITEDATA, &response_body);
         curl_easy_setopt(handle, CURLOPT_USERAGENT,
                          "keysearcher/" KEYSEARCHER_VERSION);
-        curl_easy_setopt(handle, CURLOPT_TIMEOUT, 30L);
-        curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(handle, CURLOPT_TIMEOUT, policy.timeout_seconds);
+        curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT,
+                         policy.connect_timeout_seconds);
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
         /* Keep libcurl's certificate and hostname checks explicit. Windows
          * release builds use Schannel and therefore the native certificate
@@ -333,12 +356,14 @@ private:
 
     HttpResponse request(std::string_view operation, std::string_view path,
                          std::string_view body, const char* method,
-                         bool authenticate) const
+                         bool authenticate,
+                         const HttpRequestPolicy& policy =
+                             kNormalHttpRequest) const
     {
         const std::string key = state_.idempotency_key(
             operation, method, path, body, uuid_v4());
         const HttpResponse response =
-            perform(path, body, method, authenticate, key);
+            perform(path, body, method, authenticate, key, policy);
         if (!keysearcher::http_retry::is_transient_status(response.status)) {
             state_.complete_operation(operation);
         }
@@ -347,11 +372,13 @@ private:
 
     HttpResponse perform(std::string_view path, std::string_view body,
                          const char* method, bool authenticate,
-                         std::string_view idempotency_key) const
+                         std::string_view idempotency_key,
+                         const HttpRequestPolicy& policy =
+                             kNormalHttpRequest) const
     {
         const std::string url = server_ + std::string(path);
         for (unsigned attempt = 1U;
-             attempt <= keysearcher::http_retry::kMaximumAttempts; ++attempt) {
+             attempt <= policy.maximum_attempts; ++attempt) {
             // A fresh handle and response buffer prevent partial state from a
             // failed transfer leaking into the next attempt.
             CurlHandle handle;
@@ -375,7 +402,7 @@ private:
                 curl_easy_setopt(native_handle, CURLOPT_POSTFIELDSIZE_LARGE,
                                  static_cast<curl_off_t>(body.size()));
             }
-            configure_common(native_handle, response_body);
+            configure_common(native_handle, response_body, policy);
 
             const CURLcode result = curl_easy_perform(native_handle);
             long status = 0;
@@ -392,7 +419,8 @@ private:
             }
 
             const keysearcher::http_retry::Action action =
-                keysearcher::http_retry::action(attempt, result, status);
+                keysearcher::http_retry::action(
+                    attempt, policy.maximum_attempts, result, status);
             if (action == keysearcher::http_retry::Action::return_response) {
                 return {status, std::move(response_body)};
             }
@@ -413,7 +441,7 @@ private:
                 std::cerr << "transport failure " << static_cast<int>(result);
             }
             std::cerr << " on attempt " << attempt << "/"
-                      << keysearcher::http_retry::kMaximumAttempts
+                      << policy.maximum_attempts
                       << "; retrying in " << retry_delay.count() << "s.\n";
             std::this_thread::sleep_for(retry_delay);
         }
@@ -446,6 +474,12 @@ void require_status(const HttpResponse& response, long first, long second = -1)
 
 class Worker {
 public:
+    enum class AssignmentResult {
+        no_work,
+        completed,
+        abandoned,
+    };
+
     Worker(std::string server, keysearcher::WorkerIdentity identity,
            keysearcher::WorkerState& state, const keysearcher::SearchBackend& backend)
         : identity_(std::move(identity)), http_(std::move(server), identity_, state),
@@ -471,7 +505,7 @@ public:
                        200, 201);
     }
 
-    bool run_once(std::optional<std::uint64_t> measured_rate = std::nullopt)
+    void report_benchmark(std::optional<std::uint64_t> measured_rate = std::nullopt)
     {
         const std::uint64_t rate = measured_rate ? *measured_rate
                                                  : backend_.benchmark();
@@ -484,29 +518,58 @@ public:
                                   keysearcher::worker_protocol::serialize_benchmark(
                                       rate)),
                        200);
+    }
 
+    AssignmentResult run_assignment()
+    {
+        const std::string executor_path = "/api/worker/v1/nodes/" +
+                                          identity_.node_id + "/executors/" +
+                                          identity_.executor_id;
         std::optional<keysearcher::StoredAssignment> assignment =
             recover_assignment();
         if (!assignment) {
-            assignment = request_assignment(executor_path);
+            try {
+                assignment = request_assignment(executor_path);
+            } catch (const AssignmentAbandoned&) {
+                return AssignmentResult::abandoned;
+            }
         }
         if (!assignment) {
             std::cout << "No work is currently available.\n";
-            return false;
+            return AssignmentResult::no_work;
         }
         validate_assignment(*assignment);
 
-        current_assignment_ = &*assignment;
         resume_groups_ = assignment->groups_completed;
         resume_candidates_ = assignment->candidates_tested;
         active_candidates_found_ = assignment->candidates_found;
+        active_candidates_tested_ = resume_candidates_;
+        if (keysearcher::platform::shutdown_request() !=
+            keysearcher::platform::ShutdownRequest::none) {
+            report_abandonment(*assignment, std::chrono::milliseconds(1));
+            return AssignmentResult::abandoned;
+        }
+
+        current_assignment_ = &*assignment;
         next_heartbeat_ = std::chrono::steady_clock::now();
         const auto start = std::chrono::steady_clock::now();
-        const keysearcher::SearchResult result = backend_.search(
-            assignment->first_group + resume_groups_, assignment->end_group,
-            assignment->target,
-            std::bind(&Worker::report_candidate, this, std::placeholders::_1),
-            std::bind(&Worker::report_progress, this, std::placeholders::_1));
+        keysearcher::SearchResult result{};
+        try {
+            abandon_if_requested();
+            result = backend_.search(
+                assignment->first_group + resume_groups_, assignment->end_group,
+                assignment->target,
+                std::bind(&Worker::report_candidate, this, std::placeholders::_1),
+                std::bind(&Worker::report_progress, this, std::placeholders::_1));
+        } catch (const AssignmentAbandoned&) {
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            current_assignment_ = nullptr;
+            report_abandonment(*assignment, elapsed);
+            return AssignmentResult::abandoned;
+        } catch (...) {
+            current_assignment_ = nullptr;
+            throw;
+        }
         const auto elapsed = std::chrono::steady_clock::now() - start;
         current_assignment_ = nullptr;
 
@@ -523,7 +586,10 @@ public:
             elapsed_ms == 0 ? 1U : static_cast<std::uint64_t>(elapsed_ms);
         const std::string completion =
             keysearcher::worker_protocol::serialize_completion(
-                active_candidates_found_ != 0U, total_candidates,
+                active_candidates_found_ != 0U
+                    ? keysearcher::worker_protocol::CompletionOutcome::candidate_reported
+                    : keysearcher::worker_protocol::CompletionOutcome::not_found,
+                total_candidates,
                 reported_elapsed);
         require_status(http_.post(
                            "completion:" + assignment->assignment_id + ":" +
@@ -533,10 +599,55 @@ public:
         state_.clear_assignment();
         std::cout << "Completed " << total_candidates << " candidates and found "
                   << active_candidates_found_ << ".\n";
-        return true;
+        return AssignmentResult::completed;
     }
 
 private:
+    class AssignmentAbandoned {};
+
+    static std::uint64_t elapsed_milliseconds(
+        std::chrono::steady_clock::duration elapsed)
+    {
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        return milliseconds <= 0 ? 1U : static_cast<std::uint64_t>(milliseconds);
+    }
+
+    static void abandon_if_requested()
+    {
+        if (keysearcher::platform::shutdown_request() ==
+            keysearcher::platform::ShutdownRequest::abandon) {
+            throw AssignmentAbandoned{};
+        }
+    }
+
+    void report_abandonment(
+        const keysearcher::StoredAssignment& assignment,
+        std::chrono::steady_clock::duration elapsed)
+    {
+        const std::uint64_t reported_elapsed = elapsed_milliseconds(elapsed);
+        const std::string completion =
+            keysearcher::worker_protocol::serialize_completion(
+                keysearcher::worker_protocol::CompletionOutcome::execution_error,
+                active_candidates_tested_, reported_elapsed);
+        try {
+            require_status(
+                http_.post_before_shutdown(
+                    "completion:" + assignment.assignment_id + ":" +
+                        std::to_string(reported_elapsed),
+                    assignment_path(assignment) + "/completion", completion),
+                200, 201);
+            state_.clear_assignment();
+            std::cerr << "Released assignment " << assignment.assignment_id
+                      << " after " << active_candidates_tested_
+                      << " completed candidates.\n";
+        } catch (const std::exception& error) {
+            std::cerr << "Could not release assignment "
+                      << assignment.assignment_id << ": " << error.what()
+                      << ". Its local checkpoint was retained for recovery.\n";
+        }
+    }
+
     std::string assignment_path(
         const keysearcher::StoredAssignment& assignment) const
     {
@@ -555,7 +666,11 @@ private:
         const std::string remote_state =
             keysearcher::worker_protocol::parse_assignment_state(
                 response.body, assignment->assignment_id);
-        if (remote_state == "completed" || remote_state == "cancelled") {
+        /* A forced-shutdown completion moves the remote assignment to failed.
+         * If its response was lost, the retained local copy must not block the
+         * next process from requesting the now-reassignable work. */
+        if (remote_state == "completed" || remote_state == "cancelled" ||
+            remote_state == "failed") {
             state_.clear_assignment();
             return std::nullopt;
         }
@@ -572,6 +687,10 @@ private:
         const std::string& executor_path)
     {
         for (;;) {
+            if (keysearcher::platform::shutdown_request() !=
+                keysearcher::platform::ShutdownRequest::none) {
+                return std::nullopt;
+            }
             const HttpResponse work = http_.post(
                 "request-work", executor_path + "/work", "{}");
             require_status(work, 200, 201);
@@ -606,7 +725,8 @@ private:
                 if (!candidate) {
                     candidate = found;
                 }
-            });
+            },
+            [](std::uint64_t) { abandon_if_requested(); });
         if (result.candidates_tested != diagnostic.candidate_count) {
             throw std::runtime_error(std::string(backend_.kind()) +
                                      " backend did not complete its diagnostic");
@@ -683,6 +803,8 @@ private:
             current_assignment_->first_group + total_groups);
         state_.checkpoint(total_groups, resume_candidates_ + newly_tested,
                           active_candidates_found_);
+        active_candidates_tested_ = resume_candidates_ + newly_tested;
+        abandon_if_requested();
 
         const auto now = std::chrono::steady_clock::now();
         if (now < next_heartbeat_) {
@@ -707,6 +829,7 @@ private:
     std::uint64_t resume_groups_ = 0;
     std::uint64_t resume_candidates_ = 0;
     std::uint64_t active_candidates_found_ = 0;
+    std::uint64_t active_candidates_tested_ = 0;
     std::chrono::steady_clock::time_point next_heartbeat_{};
 };
 
@@ -741,6 +864,7 @@ struct Options {
     std::optional<keysearcher::CpuImplementation>
         qualification_cpu_implementation;
     bool register_only = false;
+    bool once = false;
     std::filesystem::path diagnostic_bundle_path;
     std::string artifact_sha256;
 };
@@ -920,6 +1044,8 @@ Options parse_options(int argc, char** argv)
             }
         } else if (argument == "--register-only") {
             options.register_only = true;
+        } else if (argument == "--once") {
+            options.once = true;
         } else if (argument == "--no-gpus") {
             if (options.gpu_option_mode == GpuOptionMode::enabled) {
                 throw std::invalid_argument(
@@ -966,7 +1092,7 @@ Options parse_options(int argc, char** argv)
             "[--qualification-cpu-implementation sse2|avx2] "
             "[--diagnostic-bundle FILE --artifact-sha256 HEX "
             "[--state-dir DIRECTORY]] "
-            "[--register-only]");
+            "[--register-only] [--once]");
     }
     if (diagnostic_mode) {
         if (options.artifact_sha256.empty()) {
@@ -974,6 +1100,7 @@ Options parse_options(int argc, char** argv)
                 "--diagnostic-bundle requires --artifact-sha256");
         }
         if (!options.server.empty() || has_state_file || options.register_only ||
+            options.once ||
             options.list_devices || options.offline_test != OfflineTestMode::none ||
             options.backend_option_set || options.cpu_options_set ||
             !options.executor_selection.fpgas.empty() ||
@@ -997,10 +1124,19 @@ Options parse_options(int argc, char** argv)
     }
     if (options.offline_test != OfflineTestMode::none &&
         (!options.server.empty() || has_state_file || has_state_directory ||
-         options.register_only || options.list_devices)) {
+         options.register_only || options.once || options.list_devices)) {
         throw std::invalid_argument(
             "--self-test is an offline mode and cannot be combined with "
-            "--server, --state, --state-dir, --register-only or --list-devices");
+            "--server, --state, --state-dir, --register-only, --once or "
+            "--list-devices");
+    }
+    if (options.register_only && options.once) {
+        throw std::invalid_argument(
+            "--once cannot be combined with --register-only");
+    }
+    if (options.list_devices && options.once) {
+        throw std::invalid_argument(
+            "--once cannot be combined with --list-devices");
     }
     if (options.offline_test == OfflineTestMode::conformance_json &&
         options.qualification_backend.empty()) {
@@ -1627,7 +1763,30 @@ struct ExecutorRun {
     const keysearcher::GpuProviderRegistry* gpu_providers;
     std::optional<keysearcher::NodeIdentity> shared_node;
     bool register_only;
+    bool once;
 };
+
+bool wait_for_work_or_shutdown()
+{
+    constexpr unsigned kWaitIntervals = 150U;
+    constexpr auto kWaitInterval = std::chrono::milliseconds(200);
+    for (unsigned interval = 0U; interval < kWaitIntervals; ++interval) {
+        if (keysearcher::platform::shutdown_request() !=
+            keysearcher::platform::ShutdownRequest::none) {
+            return false;
+        }
+        std::this_thread::sleep_for(kWaitInterval);
+    }
+    return true;
+}
+
+void report_shutdown_complete()
+{
+    if (keysearcher::platform::shutdown_request() !=
+        keysearcher::platform::ShutdownRequest::none) {
+        std::cout << "Shutdown complete.\n";
+    }
+}
 
 bool run_executor(const ExecutorRun& run)
 {
@@ -1679,7 +1838,23 @@ bool run_executor(const ExecutorRun& run)
               << run.executor.instance_name << " executor "
               << identity.executor_id << " registered.\n";
     if (!run.register_only) {
-        worker.run_once(measured_rate);
+        worker.report_benchmark(measured_rate);
+        for (;;) {
+            if (keysearcher::platform::shutdown_request() !=
+                keysearcher::platform::ShutdownRequest::none) {
+                break;
+            }
+            const Worker::AssignmentResult result = worker.run_assignment();
+            if (result == Worker::AssignmentResult::abandoned || run.once ||
+                keysearcher::platform::shutdown_request() !=
+                    keysearcher::platform::ShutdownRequest::none) {
+                break;
+            }
+            if (result == Worker::AssignmentResult::no_work &&
+                !wait_for_work_or_shutdown()) {
+                break;
+            }
+        }
     }
     return true;
 }
@@ -1734,6 +1909,7 @@ int main(int argc, char** argv)
                 "multiple executors require --state-dir instead of --state");
         }
         const CurlRuntime curl_runtime;
+        keysearcher::platform::install_shutdown_handlers();
 
         if (!options.state_path.empty()) {
             const bool admitted = run_executor(ExecutorRun{
@@ -1744,7 +1920,9 @@ int main(int argc, char** argv)
                 &gpu_providers,
                 std::nullopt,
                 options.register_only,
+                options.once,
             });
+            report_shutdown_complete();
             return admitted ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
@@ -1764,6 +1942,7 @@ int main(int argc, char** argv)
                 &gpu_providers,
                 node,
                 options.register_only,
+                options.once,
             };
             executors.push_back(
                 std::async(std::launch::async, run_executor, run));
@@ -1788,6 +1967,7 @@ int main(int argc, char** argv)
                          "requirements\n";
             failed = true;
         }
+        report_shutdown_complete();
         return failed ? EXIT_FAILURE : EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "keysearcher_worker: " << error.what() << '\n';
