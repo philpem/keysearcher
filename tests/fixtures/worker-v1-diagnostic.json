@@ -1,0 +1,11 @@
+{
+  "diagnostic": {
+    "diagnostic_id": "diagnostic-v2-positive",
+    "configuration_generation": 3,
+    "target": "eef6b057f92c7692",
+    "first_group": 0,
+    "end_group": 1,
+    "candidate_count": 1,
+    "active_campaign_id": null
+  }
+}

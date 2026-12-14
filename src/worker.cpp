@@ -23,6 +23,7 @@
 #include "node_state.hpp"
 #include "platform.hpp"
 #include "self_test_report.hpp"
+#include "worker_protocol.hpp"
 #include "worker_state.hpp"
 
 #include <curl/curl.h>
@@ -316,7 +317,8 @@ private:
     {
         curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, append_response);
         curl_easy_setopt(handle, CURLOPT_WRITEDATA, &response_body);
-        curl_easy_setopt(handle, CURLOPT_USERAGENT, "keysearcher/0.2");
+        curl_easy_setopt(handle, CURLOPT_USERAGENT,
+                         "keysearcher/" KEYSEARCHER_VERSION);
         curl_easy_setopt(handle, CURLOPT_TIMEOUT, 30L);
         curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
@@ -421,101 +423,6 @@ private:
     keysearcher::WorkerState& state_;
 };
 
-std::size_t json_value_position(const std::string& json, std::string_view field)
-{
-    const std::string marker = "\"" + std::string(field) + "\"";
-    const std::size_t name = json.find(marker);
-    if (name == std::string::npos) {
-        throw std::runtime_error("server response omits field: " + std::string(field));
-    }
-    const std::size_t colon = json.find(':', name + marker.size());
-    if (colon == std::string::npos) {
-        throw std::runtime_error("server response has malformed field: " +
-                                 std::string(field));
-    }
-    const std::size_t value = json.find_first_not_of(" \t\r\n", colon + 1U);
-    if (value == std::string::npos) {
-        throw std::runtime_error("server response has empty field: " +
-                                 std::string(field));
-    }
-    return value;
-}
-
-bool json_has_field(const std::string& json, std::string_view field)
-{
-    return json.find("\"" + std::string(field) + "\"") != std::string::npos;
-}
-
-std::string json_string(const std::string& json, std::string_view field)
-{
-    const std::size_t value = json_value_position(json, field);
-    if (json[value] != '"') {
-        throw std::runtime_error("server response field is not a string: " +
-                                 std::string(field));
-    }
-    const std::size_t end = json.find('"', value + 1U);
-    if (end == std::string::npos || json.find('\\', value + 1U) < end) {
-        throw std::runtime_error("server response string requires unsupported escaping");
-    }
-    return json.substr(value + 1U, end - value - 1U);
-}
-
-std::uint64_t json_unsigned(const std::string& json, std::string_view field)
-{
-    std::size_t position = json_value_position(json, field);
-    if (json[position] < '0' || json[position] > '9') {
-        throw std::runtime_error("server response field is not unsigned: " +
-                                 std::string(field));
-    }
-    std::uint64_t result = 0;
-    while (position < json.size() && json[position] >= '0' && json[position] <= '9') {
-        const unsigned digit = static_cast<unsigned>(json[position] - '0');
-        if (result > (std::numeric_limits<std::uint64_t>::max() - digit) / 10U) {
-            throw std::runtime_error("server response integer overflow");
-        }
-        result = result * 10U + digit;
-        ++position;
-    }
-    return result;
-}
-
-bool json_boolean(const std::string& json, std::string_view field)
-{
-    const std::size_t value = json_value_position(json, field);
-    if (json.compare(value, 4U, "true") == 0) {
-        return true;
-    }
-    if (json.compare(value, 5U, "false") == 0) {
-        return false;
-    }
-    throw std::runtime_error("server response field is not Boolean: " +
-                             std::string(field));
-}
-
-unsigned hex_digit(char value)
-{
-    if (value >= '0' && value <= '9') {
-        return static_cast<unsigned>(value - '0');
-    }
-    if (value >= 'a' && value <= 'f') {
-        return static_cast<unsigned>(value - 'a' + 10);
-    }
-    throw std::runtime_error("server target contains non-lowercase hexadecimal");
-}
-
-keysearcher::cmd05::Output parse_target(const std::string& text)
-{
-    if (text.size() != 16U) {
-        throw std::runtime_error("server target is not eight bytes");
-    }
-    keysearcher::cmd05::Output output{};
-    for (std::size_t index = 0; index < output.size(); ++index) {
-        output[index] = static_cast<std::uint8_t>(
-            (hex_digit(text[index * 2U]) << 4U) | hex_digit(text[index * 2U + 1U]));
-    }
-    return output;
-}
-
 std::string hex_key(const keysearcher::cmd05::Key& key)
 {
     std::ostringstream output;
@@ -546,24 +453,19 @@ public:
 
     void register_worker()
     {
-        const std::string registration = "{\"node_id\":\"" + identity_.node_id +
-                                         "\",\"credential\":\"" +
-                                         identity_.credential + "\"}";
+        const std::string registration =
+            keysearcher::worker_protocol::serialize_node_registration(identity_);
         require_status(http_.post("register-node", "/api/worker/v1/nodes",
                                   registration, false),
                        200, 201);
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
+        const std::string executor_registration =
+            keysearcher::worker_protocol::serialize_executor_registration(
+                backend_.kind(), kWorkerVersion, backend_.backend_version(),
+                backend_.configuration_fingerprint());
         require_status(http_.put("register-executor", executor_path,
-                                 "{\"backend_kind\":\"" +
-                                     std::string(backend_.kind()) + "\","
-                                 "\"worker_version\":\"" +
-                                     std::string(kWorkerVersion) + "\","
-                                 "\"backend_version\":\"" +
-                                     std::string(backend_.backend_version()) + "\","
-                                 "\"configuration_fingerprint\":\"" +
-                                     std::string(backend_.configuration_fingerprint()) +
-                                     "\"}"),
+                                 executor_registration),
                        200, 201);
     }
 
@@ -577,8 +479,8 @@ public:
                                           "/executors/" + identity_.executor_id;
         require_status(http_.post("benchmark:" + std::to_string(rate),
                                   executor_path + "/benchmark",
-                                  "{\"candidates_per_second\":" +
-                                      std::to_string(rate) + "}"),
+                                  keysearcher::worker_protocol::serialize_benchmark(
+                                      rate)),
                        200);
 
         std::optional<keysearcher::StoredAssignment> assignment =
@@ -615,15 +517,12 @@ public:
             throw std::runtime_error(std::string(backend_.kind()) +
                                      " backend did not search the complete work unit");
         }
-        const std::string outcome = active_candidates_found_ == 0U
-                                        ? "not_found"
-                                        : "candidate_reported";
         const std::uint64_t reported_elapsed =
             elapsed_ms == 0 ? 1U : static_cast<std::uint64_t>(elapsed_ms);
         const std::string completion =
-            "{\"outcome\":\"" + outcome + "\",\"candidates_tested\":" +
-            std::to_string(total_candidates) + ",\"elapsed_ms\":" +
-            std::to_string(reported_elapsed) + "}";
+            keysearcher::worker_protocol::serialize_completion(
+                active_candidates_found_ != 0U, total_candidates,
+                reported_elapsed);
         require_status(http_.post(
                            "completion:" + assignment->assignment_id + ":" +
                                std::to_string(reported_elapsed),
@@ -651,7 +550,9 @@ private:
         }
         const HttpResponse response = http_.get(assignment_path(*assignment));
         require_status(response, 200);
-        const std::string remote_state = json_string(response.body, "state");
+        const std::string remote_state =
+            keysearcher::worker_protocol::parse_assignment_state(
+                response.body, assignment->assignment_id);
         if (remote_state == "completed" || remote_state == "cancelled") {
             state_.clear_assignment();
             return std::nullopt;
@@ -675,73 +576,56 @@ private:
             if (work.status == 200) {
                 return std::nullopt;
             }
-            if (json_has_field(work.body, "diagnostic_id")) {
-                run_diagnostic(executor_path, work.body);
+            keysearcher::worker_protocol::Work decoded =
+                keysearcher::worker_protocol::parse_work(work.body);
+            if (std::holds_alternative<keysearcher::worker_protocol::Diagnostic>(
+                    decoded)) {
+                run_diagnostic(
+                    executor_path,
+                    std::get<keysearcher::worker_protocol::Diagnostic>(decoded));
                 continue;
             }
-            keysearcher::StoredAssignment assignment{
-                json_string(work.body, "assignment_id"),
-                json_string(work.body, "work_unit_id"),
-                json_unsigned(work.body, "first_group"),
-                json_unsigned(work.body, "end_group"),
-                json_unsigned(work.body, "candidate_count"),
-                json_unsigned(work.body, "heartbeat_interval_seconds"),
-                parse_target(json_string(work.body, "target")),
-            };
+            keysearcher::StoredAssignment assignment =
+                std::get<keysearcher::StoredAssignment>(std::move(decoded));
             validate_assignment(assignment);
             state_.store_assignment(assignment);
             return assignment;
         }
     }
 
-    void run_diagnostic(const std::string& executor_path,
-                        const std::string& response)
+    void run_diagnostic(
+        const std::string& executor_path,
+        const keysearcher::worker_protocol::Diagnostic& diagnostic)
     {
-        const std::string diagnostic_id = json_string(response, "diagnostic_id");
-        const std::uint64_t generation =
-            json_unsigned(response, "configuration_generation");
-        const std::uint64_t first_group = json_unsigned(response, "first_group");
-        const std::uint64_t end_group = json_unsigned(response, "end_group");
-        const std::uint64_t candidate_count =
-            json_unsigned(response, "candidate_count");
-        const keysearcher::cmd05::Output target =
-            parse_target(json_string(response, "target"));
-        if (first_group >= end_group ||
-            keysearcher::cmd05::candidate_count(first_group, end_group) !=
-                candidate_count) {
-            throw std::runtime_error("server diagnostic is internally inconsistent");
-        }
-
         std::optional<keysearcher::cmd05::Key> candidate;
         const keysearcher::SearchResult result = backend_.search(
-            first_group, end_group, target,
+            diagnostic.first_group, diagnostic.end_group, diagnostic.target,
             [&candidate](const keysearcher::cmd05::Key& found) {
                 if (!candidate) {
                     candidate = found;
                 }
             });
-        if (result.candidates_tested != candidate_count) {
+        if (result.candidates_tested != diagnostic.candidate_count) {
             throw std::runtime_error(std::string(backend_.kind()) +
                                      " backend did not complete its diagnostic");
         }
 
-        std::string evidence = "{\"configuration_generation\":" +
-                               std::to_string(generation);
-        if (candidate) {
-            evidence += ",\"outcome\":\"candidate_reported\",\"candidate\":\"" +
-                        hex_key(*candidate) + "\"}";
-        } else {
-            evidence += ",\"outcome\":\"not_found\"}";
-        }
+        const std::string evidence =
+            keysearcher::worker_protocol::serialize_diagnostic_result(
+                diagnostic.configuration_generation, candidate);
         const HttpResponse completion = http_.post(
-            "diagnostic:" + diagnostic_id + ":" + std::to_string(generation),
-            executor_path + "/diagnostics/" + diagnostic_id, evidence);
+            "diagnostic:" + diagnostic.diagnostic_id + ":" +
+                std::to_string(diagnostic.configuration_generation),
+            executor_path + "/diagnostics/" + diagnostic.diagnostic_id, evidence);
         require_status(completion, 200, 201);
-        if (!json_boolean(completion.body, "passed")) {
+        if (!keysearcher::worker_protocol::parse_diagnostic_passed(
+                completion.body)) {
             throw std::runtime_error(std::string(backend_.kind()) +
-                                     " backend failed diagnostic " + diagnostic_id);
+                                     " backend failed diagnostic " +
+                                     diagnostic.diagnostic_id);
         }
-        std::cout << "Passed backend diagnostic " << diagnostic_id << ".\n";
+        std::cout << "Passed backend diagnostic " << diagnostic.diagnostic_id
+                  << ".\n";
     }
 
     static void validate_assignment(
@@ -749,6 +633,16 @@ private:
     {
         if (assignment.first_group >= assignment.end_group) {
             throw std::runtime_error("stored assignment has an empty group range");
+        }
+        if (!looks_like_uuid(assignment.assignment_id) ||
+            !looks_like_uuid(assignment.work_unit_id) ||
+            (!assignment.campaign_id.empty() &&
+             !looks_like_uuid(assignment.campaign_id)) ||
+            assignment.campaign_version == 0U ||
+            assignment.generator_version !=
+                keysearcher::worker_protocol::kSupportedGeneratorVersion) {
+            throw std::runtime_error(
+                "stored assignment has unsupported campaign metadata");
         }
         const std::uint64_t group_count = assignment.end_group -
                                           assignment.first_group;
@@ -770,7 +664,7 @@ private:
         const HttpResponse response = http_.post(
             "candidate:" + current_assignment_->assignment_id + ":" + candidate,
             assignment_path(*current_assignment_) + "/candidates",
-            "{\"candidate\":\"" + candidate + "\"}");
+            keysearcher::worker_protocol::serialize_candidate(key));
         // A crash after the server response but before the fibre checkpoint can
         // rediscover the same key. The server returns 200 for that deduplicated
         // evidence and 201 for the first report; both are successful.
@@ -792,8 +686,8 @@ private:
         if (now < next_heartbeat_) {
             return;
         }
-        const std::string body = "{\"groups_completed\":" +
-                                 std::to_string(total_groups) + "}";
+        const std::string body =
+            keysearcher::worker_protocol::serialize_heartbeat(total_groups);
         require_status(http_.post(
                            "heartbeat:" + current_assignment_->assignment_id + ":" +
                                std::to_string(total_groups),

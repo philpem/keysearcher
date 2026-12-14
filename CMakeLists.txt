@@ -360,6 +360,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     add_library(keysearcher_http_retry STATIC src/http_retry.cpp)
     add_library(keysearcher_http_tls STATIC src/http_tls.cpp)
+    add_library(keysearcher_worker_protocol STATIC src/worker_protocol.cpp)
     target_compile_features(keysearcher_http_retry PUBLIC cxx_std_17)
     target_include_directories(keysearcher_http_retry PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -387,6 +388,15 @@ if(KEYSEARCHER_BUILD_WORKER)
         ${KEYSEARCHER_SQLITE_TARGET}
     )
     keysearcher_enable_warnings(keysearcher_worker_state)
+    target_compile_features(keysearcher_worker_protocol PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_worker_protocol PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_worker_protocol PUBLIC
+        keysearcher::reference
+        keysearcher_worker_state
+    )
+    keysearcher_enable_warnings(keysearcher_worker_protocol)
 
     add_executable(keysearcher_worker src/worker.cpp)
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
@@ -401,6 +411,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_http_tls
         keysearcher_gpu_provider_registry
         keysearcher_worker_config
+        keysearcher_worker_protocol
         keysearcher_worker_state
         CURL::libcurl
     )
@@ -779,6 +790,12 @@ if(BUILD_TESTING)
             target_link_options(keysearcher_worker_state PRIVATE
                 -fsanitize=address,undefined
             )
+            target_compile_options(keysearcher_worker_protocol PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_worker_protocol PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_worker PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
@@ -846,6 +863,23 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_worker_state)
+        add_executable(keysearcher_worker_protocol_tests
+            tests/worker_protocol_tests.cpp)
+        target_link_libraries(keysearcher_worker_protocol_tests PRIVATE
+            keysearcher_worker_protocol)
+        keysearcher_enable_warnings(keysearcher_worker_protocol_tests)
+        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+            target_compile_options(keysearcher_worker_protocol_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(keysearcher_worker_protocol_tests PRIVATE
+                -fsanitize=address,undefined)
+        endif()
+        add_test(NAME keysearcher_worker_protocol
+            COMMAND keysearcher_worker_protocol_tests
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker-v1-assignment.json
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker-v1-diagnostic.json
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker-v1-assignment-state.json
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
         add_executable(keysearcher_executor_config_tests
             tests/executor_config_tests.cpp
         )

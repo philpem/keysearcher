@@ -33,6 +33,10 @@ struct WorkerIdentity {
 struct StoredAssignment {
     std::string assignment_id;
     std::string work_unit_id;
+    std::string campaign_id;
+    std::uint64_t campaign_version;
+    std::uint64_t generator_version;
+    std::string lease_expires_at;
     std::uint64_t first_group;
     std::uint64_t end_group;
     std::uint64_t candidate_count;
