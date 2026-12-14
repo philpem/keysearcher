@@ -10,9 +10,8 @@ the following terms precisely:
 - **hardware-conformance-tested**: the packaged worker also passed canonical
   boundary, progress and maximum-fibre tests on the selected hardware, followed
   by the requested bounded soak.
-- **release-qualified**: release policy accepted all required backend reports
-  for the same artifact digest and release profile. A client or single-backend
-  report must never grant this aggregate state itself.
+- **hardware-qualified release**: the trusted release engineer completed the
+  required CPU, CUDA and FPGA checks on one downloaded release candidate.
 
 HIP and SYCL builds remain **compile-tested; hardware qualification pending**
 until a tester returns a passing report from physical hardware. An ordinary CI
@@ -95,16 +94,16 @@ CPU report contains exactly `sse2-threads-1`, `sse2-threads-4`,
 The `backend-conformance` test contains a same-named evidence record for every
 tested configuration. `bounded-soak` records `requested_seconds`, actual elapsed
 seconds and complete matrix iterations. A single-backend report ends at
-`hardware-conformance-tested`; it never contains `release-qualified`.
+`hardware-conformance-tested`; release approval remains an operator decision.
 
 ## Promotion boundary
 
 The report schema records one backend at a time and stops at
-`hardware-conformance-tested`. Release promotion separately checks that every
-backend required by the release profile passed against the same archive
-SHA-256, source revision, profile and worker version. Server cross-validation
-of a new node's first work units is additional containment; it does not replace
-this artifact qualification.
+`hardware-conformance-tested`. Before promotion, the trusted release engineer
+checks that every required backend passed against the same archive SHA-256,
+source revision, profile and worker version. Server cross-validation of a new
+node's first work units is additional containment; it does not replace testing
+the packaged client on the controlled hardware.
 
 ## Release engineer procedure
 
@@ -140,10 +139,10 @@ sha256sum --check SHA256SUMS
 ```
 
 The AppImage's AMD and Intel providers are beta test components, not additions
-to the core release-qualified profile. Their local fixed and randomized startup
-self-tests remain mandatory, and testers should return an explicit diagnostic
-bundle or hardware-qualification report. Until representative AMD and Intel
-hardware gates pass, release notes must say “compile-tested; hardware
+to the core hardware-qualification profile. Their local fixed and randomized
+startup self-tests remain mandatory, and testers should return an explicit
+diagnostic bundle or hardware-qualification report. Until representative AMD
+and Intel hardware gates pass, release notes must say “compile-tested; hardware
 qualification pending.”
 
 Use the qualification script from the same tagged source. Run all three core
@@ -168,51 +167,35 @@ python3 scripts/qualify-release.py "$package.tar.gz" \
   --report "$package.fpga.qualification.json"
 ```
 
-Inspect each JSON file before upload. It must name the same artifact digest,
-source revision and `core-linux-x86_64` profile, finish at
-`hardware-conformance-tested`, and contain no physical-device UUID, serial,
-PCI address, host name, user name or local path. Upload the reviewed evidence:
+Inspect each local report. All three runs must finish with `status: pass` and
+`qualification_state: hardware-conformance-tested`, name the same archive
+digest, source revision, `core-linux-x86_64` profile and worker version, and
+complete the default 600-second soak. The FPGA run must identify production
+build `0002000B` with its five-tile, 400-lane protocol-v3 capability. Treat any
+unexpected skip, warning or configuration difference as a failed release check.
 
-```sh
-gh release upload "$tag" \
-  "$package.cpu.qualification.json" \
-  "$package.cuda.qualification.json" \
-  "$package.fpga.qualification.json"
-```
-
-Promotion accepts only the tag. Required backends and the 600-second minimum
-come from `packaging/release-qualification-policy.json`; they are not workflow
-inputs. That policy requires FPGA build `0002000B` with its five-tile, 400-lane,
-protocol-v3 capability fingerprint and checks both packaged bitfiles' SHA-256
-digests. Build `00020008` remains the qualified protocol-v2 fallback, but its
-evidence cannot satisfy the production promotion gate.
-The workflow downloads release assets again, checks the archive checksum and
-tag revision, rejects missing, duplicate or mismatched reports, attaches an
-aggregate `release-qualified` attestation, re-downloads the candidate in the
-write-capable job to prevent asset-replacement races, and only then marks the
-prerelease as the latest full release:
+The reports are local diagnostics for the release engineer. Do not upload them
+to the GitHub release. Once the checks pass, promote the prerelease from the
+default branch:
 
 ```sh
 gh workflow run promote-release.yml --ref master -f tag="$tag"
 ```
 
-Rebuilding a candidate deletes its existing per-backend reports and aggregate
-attestation because they describe the previous archive. Requalify all required
-backends after every rebuild. If evidence is wrong before promotion, delete or
-replace the affected report asset and rerun promotion. If a promoted release
-must be withdrawn, immediately mark it as a prerelease and clear its latest
-status:
+Running the promotion workflow records the trusted administrator's decision; it
+does not repeat or independently prove the physical hardware tests. Requalify
+all required backends after every candidate rebuild. Local reports may be
+deleted after promotion unless they are useful for investigating a test anomaly.
+If a promoted release must be withdrawn, immediately mark it as a prerelease
+and clear its latest status:
 
 ```sh
 gh release edit "$tag" --prerelease --latest=false
 ```
 
 That correction cannot revoke copies which have already been downloaded; add
-an explicit release note and publish a corrected version. Repository
-administrators can bypass GitHub workflows manually, so branch/release access
-remains part of the trust boundary. The workflow validates submitted evidence;
-the physical hardware runs necessarily happen outside GitHub-hosted CI.
+an explicit release note and publish a corrected version. The physical hardware
+runs necessarily happen outside GitHub-hosted CI.
 
 The existing `v0.8.0-beta.1` remains a prerelease. It predates the packaged
-profile and aggregate promotion evidence and is not retrospectively called
-`release-qualified`.
+profile and is not retrospectively called hardware-qualified.
