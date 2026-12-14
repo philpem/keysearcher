@@ -52,6 +52,7 @@ if(NOT KEYSEARCHER_HIP_BUILD_ID STREQUAL "source" AND
 endif()
 
 add_library(keysearcher_gpu_hip SHARED
+    build_identity.cpp
     provider.cpp
     kernel.hip
     "${KEYSEARCHER_SOURCE_DIR}/src/gpu/fibre_schedule.cpp"
@@ -75,6 +76,8 @@ target_include_directories(keysearcher_gpu_hip PRIVATE
 )
 target_compile_definitions(keysearcher_gpu_hip PRIVATE
     __HIP_PLATFORM_AMD__=1
+)
+set_property(SOURCE build_identity.cpp PROPERTY COMPILE_DEFINITIONS
     KEYSEARCHER_HIP_PROVIDER_BUILD="${KEYSEARCHER_HIP_BUILD_ID}"
 )
 target_compile_options(keysearcher_gpu_hip PRIVATE
@@ -89,6 +92,18 @@ target_link_libraries(keysearcher_gpu_hip PRIVATE
 )
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(keysearcher_hip_build_identity_tests
+        tests/build_identity_tests.cpp
+        build_identity.cpp
+    )
+    target_compile_features(keysearcher_hip_build_identity_tests PRIVATE
+        cxx_std_17)
+    target_include_directories(keysearcher_hip_build_identity_tests PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}")
+    target_compile_options(keysearcher_hip_build_identity_tests PRIVATE
+        -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror
+    )
+
     add_executable(keysearcher_hip_provider_tests
         provider_tests.cpp
         "${KEYSEARCHER_SOURCE_DIR}/src/gpu/fibre_schedule.cpp"
@@ -102,6 +117,9 @@ if(BUILD_TESTING)
         -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror
     )
     target_link_libraries(keysearcher_hip_provider_tests PRIVATE ${CMAKE_DL_LIBS})
+    add_test(NAME keysearcher_hip_build_identity
+        COMMAND keysearcher_hip_build_identity_tests
+                "${KEYSEARCHER_HIP_BUILD_ID}")
     add_test(NAME keysearcher_hip_provider
         COMMAND keysearcher_hip_provider_tests
                 $<TARGET_FILE:keysearcher_gpu_hip>)
