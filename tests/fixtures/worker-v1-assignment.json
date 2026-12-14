@@ -1,0 +1,15 @@
+{
+  "assignment": {
+    "assignment_id": "00000000-0000-4000-8000-000000000001",
+    "work_unit_id": "00000000-0000-4000-8000-000000000002",
+    "campaign_id": "00000000-0000-4000-8000-000000000003",
+    "campaign_version": 7,
+    "target": "eef6b057f92c7692",
+    "first_group": 0,
+    "end_group": 1,
+    "candidate_count": 1,
+    "generator_version": 1,
+    "lease_expires_at": "2026-12-14T12:34:56+00:00",
+    "heartbeat_interval_seconds": 60
+  }
+}

@@ -163,12 +163,48 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             "CREATE TABLE IF NOT EXISTS assignment ("
             "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
             "assignment_id TEXT NOT NULL, work_unit_id TEXT NOT NULL,"
+            "campaign_id TEXT NOT NULL, campaign_version INTEGER NOT NULL,"
+            "generator_version INTEGER NOT NULL, lease_expires_at TEXT NOT NULL,"
             "first_group INTEGER NOT NULL, end_group INTEGER NOT NULL,"
             "candidate_count INTEGER NOT NULL, heartbeat_seconds INTEGER NOT NULL,"
             "target BLOB NOT NULL, groups_completed INTEGER NOT NULL DEFAULT 0,"
             "candidates_tested INTEGER NOT NULL DEFAULT 0,"
             "candidates_found INTEGER NOT NULL DEFAULT 0)"
         );
+        if (!table_has_column(database_, "assignment", "campaign_id") ||
+            !table_has_column(database_, "assignment", "campaign_version") ||
+            !table_has_column(database_, "assignment", "generator_version") ||
+            !table_has_column(database_, "assignment", "lease_expires_at")) {
+            /* Pre-contract beta databases contain only generator-v1 work. Keep
+             * an interrupted assignment resumable, while marking campaign
+             * metadata unavailable rather than inventing an identifier. */
+            execute("BEGIN IMMEDIATE");
+            try {
+                if (!table_has_column(database_, "assignment", "campaign_id")) {
+                    execute("ALTER TABLE assignment ADD COLUMN campaign_id TEXT "
+                            "NOT NULL DEFAULT ''");
+                }
+                if (!table_has_column(database_, "assignment",
+                                      "campaign_version")) {
+                    execute("ALTER TABLE assignment ADD COLUMN campaign_version "
+                            "INTEGER NOT NULL DEFAULT 1");
+                }
+                if (!table_has_column(database_, "assignment",
+                                      "generator_version")) {
+                    execute("ALTER TABLE assignment ADD COLUMN generator_version "
+                            "INTEGER NOT NULL DEFAULT 1");
+                }
+                if (!table_has_column(database_, "assignment",
+                                      "lease_expires_at")) {
+                    execute("ALTER TABLE assignment ADD COLUMN lease_expires_at "
+                            "TEXT NOT NULL DEFAULT ''");
+                }
+                execute("COMMIT");
+            } catch (...) {
+                rollback_noexcept(database_);
+                throw;
+            }
+        }
         execute(
             "CREATE TABLE IF NOT EXISTS outbox ("
             "operation TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL,"
@@ -239,7 +275,8 @@ std::optional<StoredAssignment> WorkerState::assignment() const
 {
     Statement query(
         database_,
-        "SELECT assignment_id, work_unit_id, first_group, end_group, "
+        "SELECT assignment_id, work_unit_id, campaign_id, campaign_version, "
+        "generator_version, lease_expires_at, first_group, end_group, "
         "candidate_count, heartbeat_seconds, target, groups_completed, "
         "candidates_tested, candidates_found FROM assignment WHERE singleton = 1");
     const int status = sqlite3_step(query.get());
@@ -250,21 +287,25 @@ std::optional<StoredAssignment> WorkerState::assignment() const
         throw std::runtime_error(std::string("cannot read worker assignment: ") +
                                  sqlite3_errmsg(database_));
     }
-    const void* target = sqlite3_column_blob(query.get(), 6);
-    if (target == nullptr || sqlite3_column_bytes(query.get(), 6) != 8) {
+    const void* target = sqlite3_column_blob(query.get(), 10);
+    if (target == nullptr || sqlite3_column_bytes(query.get(), 10) != 8) {
         throw std::runtime_error("stored worker assignment has an invalid target");
     }
     StoredAssignment result{
         column_text(query.get(), 0),
         column_text(query.get(), 1),
-        column_u64(query.get(), 2),
+        column_text(query.get(), 2),
         column_u64(query.get(), 3),
         column_u64(query.get(), 4),
-        column_u64(query.get(), 5),
-        {},
+        column_text(query.get(), 5),
+        column_u64(query.get(), 6),
         column_u64(query.get(), 7),
         column_u64(query.get(), 8),
         column_u64(query.get(), 9),
+        {},
+        column_u64(query.get(), 11),
+        column_u64(query.get(), 12),
+        column_u64(query.get(), 13),
     };
     std::memcpy(result.target.data(), target, result.target.size());
     return result;
@@ -278,15 +319,20 @@ void WorkerState::store_assignment(const StoredAssignment& assignment)
         Statement insert(
             database_,
             "INSERT INTO assignment(singleton, assignment_id, work_unit_id, "
+            "campaign_id, campaign_version, generator_version, lease_expires_at, "
             "first_group, end_group, candidate_count, heartbeat_seconds, target) "
-            "VALUES(1, ?, ?, ?, ?, ?, ?, ?)");
+            "VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         bind_text(insert.get(), 1, assignment.assignment_id);
         bind_text(insert.get(), 2, assignment.work_unit_id);
-        bind_u64(insert.get(), 3, assignment.first_group);
-        bind_u64(insert.get(), 4, assignment.end_group);
-        bind_u64(insert.get(), 5, assignment.candidate_count);
-        bind_u64(insert.get(), 6, assignment.heartbeat_interval_seconds);
-        if (sqlite3_bind_blob(insert.get(), 7, assignment.target.data(),
+        bind_text(insert.get(), 3, assignment.campaign_id);
+        bind_u64(insert.get(), 4, assignment.campaign_version);
+        bind_u64(insert.get(), 5, assignment.generator_version);
+        bind_text(insert.get(), 6, assignment.lease_expires_at);
+        bind_u64(insert.get(), 7, assignment.first_group);
+        bind_u64(insert.get(), 8, assignment.end_group);
+        bind_u64(insert.get(), 9, assignment.candidate_count);
+        bind_u64(insert.get(), 10, assignment.heartbeat_interval_seconds);
+        if (sqlite3_bind_blob(insert.get(), 11, assignment.target.data(),
                               static_cast<int>(assignment.target.size()),
                               SQLITE_TRANSIENT) != SQLITE_OK) {
             throw std::runtime_error("cannot bind worker assignment target");
