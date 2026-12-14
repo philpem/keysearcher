@@ -15,6 +15,10 @@
 namespace keysearcher::sycl_provider {
 namespace {
 
+#ifndef KEYSEARCHER_SYCL_PROVIDER_BUILD
+#error "KEYSEARCHER_SYCL_PROVIDER_BUILD must identify the provider source"
+#endif
+
 constexpr std::array<std::uint32_t, 64> kRoundConstants = {
     0x428A2F98U, 0x71374491U, 0xB5C0FBCFU, 0xE9B5DBA5U,
     0x3956C25BU, 0x59F111F1U, 0x923F82A4U, 0xAB1C5ED5U,
@@ -186,6 +190,7 @@ std::string configuration_fingerprint(std::string_view driver_version,
 {
     std::string material;
     append_field(&material, "sycl-bitslice-v1");
+    append_field(&material, KEYSEARCHER_SYCL_PROVIDER_BUILD);
     append_field(&material, driver_version);
     append_field(&material, std::to_string(device_class.vendor_id));
     append_field(&material, std::to_string(device_class.device_id));

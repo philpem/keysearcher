@@ -1,0 +1,68 @@
+name: MultiGPU AppImage
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/multigpu-appimage.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'src/**'
+      - 'providers/**'
+      - 'packaging/**'
+      - 'scripts/build-core-release.sh'
+      - 'scripts/build-multigpu-appimage.sh'
+      - 'fpga/bitstreams/**'
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/multigpu-appimage.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'src/**'
+      - 'providers/**'
+      - 'packaging/**'
+      - 'scripts/build-core-release.sh'
+      - 'scripts/build-multigpu-appimage.sh'
+      - 'fpga/bitstreams/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multigpu-appimage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package AMD + Intel beta providers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source without write credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable cached container builds
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build and inspect AppImage
+        shell: bash
+        run: |
+          source_revision="$(git rev-parse HEAD)"
+          KEYSEARCHER_SOURCE_REVISION="$source_revision" \
+            ./scripts/build-multigpu-appimage.sh dist/multigpu
+
+      - name: Preserve candidate for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: keysearcher-multigpu-linux-x86_64
+          path: dist/multigpu/*
+          if-no-files-found: error
+          retention-days: 7

@@ -1,9 +1,16 @@
 cmake_minimum_required(VERSION 3.21)
 
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
-    # Packaging may override this list for a narrower deployment. These cover
-    # representative GCN 5, RDNA2, RDNA3 and RDNA4 generations.
-    set(CMAKE_HIP_ARCHITECTURES gfx900 gfx1030 gfx1100 gfx1200)
+    # Family-generic code objects avoid silently excluding a sibling product
+    # such as gfx1102 when only gfx1100 was present at build time. Packaging
+    # may still override this list for a deliberately narrower deployment.
+    set(CMAKE_HIP_ARCHITECTURES
+        gfx9-generic
+        gfx10-1-generic
+        gfx10-3-generic
+        gfx11-generic
+        gfx12-generic
+    )
 endif()
 
 project(keysearcher_hip_provider LANGUAGES CXX HIP)
@@ -22,15 +29,26 @@ find_library(KEYSEARCHER_HIP_RUNTIME amdhip64
     REQUIRED
 )
 
-execute_process(
-    COMMAND git rev-parse --short=12 HEAD
-    WORKING_DIRECTORY "${KEYSEARCHER_SOURCE_DIR}"
-    OUTPUT_VARIABLE KEYSEARCHER_HIP_BUILD_ID
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET
-)
+set(KEYSEARCHER_HIP_BUILD_ID "" CACHE STRING
+    "Source revision recorded in the HIP configuration fingerprint")
 if(KEYSEARCHER_HIP_BUILD_ID STREQUAL "")
-    set(KEYSEARCHER_HIP_BUILD_ID source)
+    execute_process(
+        COMMAND git rev-parse --short=12 HEAD
+        WORKING_DIRECTORY "${KEYSEARCHER_SOURCE_DIR}"
+        OUTPUT_VARIABLE KEYSEARCHER_HIP_BUILD_ID
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+    if(KEYSEARCHER_HIP_BUILD_ID STREQUAL "")
+        set(KEYSEARCHER_HIP_BUILD_ID source)
+    endif()
+endif()
+string(LENGTH "${KEYSEARCHER_HIP_BUILD_ID}" KEYSEARCHER_HIP_BUILD_ID_LENGTH)
+if(NOT KEYSEARCHER_HIP_BUILD_ID STREQUAL "source" AND
+        (NOT KEYSEARCHER_HIP_BUILD_ID MATCHES "^[0-9a-f]+$" OR
+         KEYSEARCHER_HIP_BUILD_ID_LENGTH LESS 12 OR
+         KEYSEARCHER_HIP_BUILD_ID_LENGTH GREATER 64))
+    message(FATAL_ERROR "KEYSEARCHER_HIP_BUILD_ID is malformed")
 endif()
 
 add_library(keysearcher_gpu_hip SHARED

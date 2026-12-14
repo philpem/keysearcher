@@ -127,9 +127,9 @@ ctest --test-dir build-sycl --output-on-failure
 
 This produces `libkeysearcher_gpu_sycl.so`; installing it in the adjacent
 `keysearcher-providers/` directory makes it discoverable by the ordinary
-worker. Its runtime is deliberately not bundled yet. The implementation is
-compile-tested, but Intel hardware qualification and runtime redistribution
-approval remain pending. The exact gates are documented in
+worker. Beta MultiGPU AppImages bundle its private runtime closure and licence
+notices. The implementation is compile-tested, but Intel hardware qualification
+remains pending. The exact gates are documented in
 [`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md).
 
 Use the same build's durable network worker with a state directory. It discovers
@@ -167,8 +167,39 @@ CMD05 core. It sorts every match and checks its work-record range and canonical
 key reconstruction before reporting it. The generic host adapter independently
 checks candidate verification and exact interval counts. CI currently
 establishes compilation, ABI and zero-device behavior only. AMD hardware
-qualification, performance evidence, soak testing and redistribution review
-remain required before this provider is included in a client release.
+qualification, performance evidence and soak testing remain required before
+this provider is described as supported. It is included in beta MultiGPU
+AppImages specifically to obtain that remote hardware evidence.
+
+### MultiGPU beta AppImage
+
+`keysearcher-multigpu-x86_64.AppImage` contains the core CPU, FPGA and NVIDIA
+worker plus the AMD HIP and Intel SYCL providers. The host supplies its ordinary
+vendor kernel driver. Provider libraries use private origin-relative RUNPATHs,
+so users must not set `LD_LIBRARY_PATH` or `LD_PRELOAD` and do not need to
+install ROCm or oneAPI.
+
+```sh
+chmod +x keysearcher-multigpu-x86_64.AppImage
+./keysearcher-multigpu-x86_64.AppImage --list-devices
+```
+
+AMD and Intel support in this package is beta. Both providers run the common
+fixed and random positive/negative self-tests before campaign work, but are
+currently compile-tested rather than hardware-qualified. An explicit offline
+diagnostic bundle can capture bounded failure evidence without stable GPU
+identifiers or campaign material.
+
+Developers and release engineers can build the same package without installing
+GPU SDKs locally; Docker performs the pinned ROCm and oneAPI builds:
+
+```sh
+./scripts/build-multigpu-appimage.sh dist/multigpu
+```
+
+The output includes SHA-256 checksums, an SPDX 2.3 software bill of materials
+and third-party notices. Pull requests and `master` builds exercise the same
+packaging path; prereleases attach the AppImage beside the core Linux archive.
 
 ## Run a worker
 

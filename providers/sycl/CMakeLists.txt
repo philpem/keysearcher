@@ -16,6 +16,16 @@ endif()
 
 option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 
+set(KEYSEARCHER_SYCL_BUILD_ID "source" CACHE STRING
+    "Source revision recorded in the SYCL configuration fingerprint")
+string(LENGTH "${KEYSEARCHER_SYCL_BUILD_ID}" KEYSEARCHER_SYCL_BUILD_ID_LENGTH)
+if(NOT KEYSEARCHER_SYCL_BUILD_ID STREQUAL "source" AND
+        (NOT KEYSEARCHER_SYCL_BUILD_ID MATCHES "^[0-9a-f]+$" OR
+         KEYSEARCHER_SYCL_BUILD_ID_LENGTH LESS 12 OR
+         KEYSEARCHER_SYCL_BUILD_ID_LENGTH GREATER 64))
+    message(FATAL_ERROR "KEYSEARCHER_SYCL_BUILD_ID is malformed")
+endif()
+
 find_library(LEVEL_ZERO_LOADER ze_loader REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
@@ -50,6 +60,9 @@ target_include_directories(keysearcher_sycl_support
         "${KEYSEARCHER_SOURCE_DIR}/src"
 )
 target_compile_options(keysearcher_sycl_support PRIVATE -fsycl)
+target_compile_definitions(keysearcher_sycl_support PRIVATE
+    KEYSEARCHER_SYCL_PROVIDER_BUILD="${KEYSEARCHER_SYCL_BUILD_ID}"
+)
 target_link_options(keysearcher_sycl_support PUBLIC -fsycl)
 target_link_libraries(keysearcher_sycl_support PUBLIC "${LEVEL_ZERO_LOADER}")
 keysearcher_sycl_warnings(keysearcher_sycl_support)
@@ -83,6 +96,9 @@ if(BUILD_TESTING)
     target_compile_features(keysearcher_sycl_fingerprint_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_sycl_fingerprint_tests PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}")
+    target_compile_definitions(keysearcher_sycl_fingerprint_tests PRIVATE
+        KEYSEARCHER_SYCL_PROVIDER_BUILD="${KEYSEARCHER_SYCL_BUILD_ID}"
+    )
     keysearcher_sycl_warnings(keysearcher_sycl_fingerprint_tests)
 
     add_executable(keysearcher_sycl_result_validation_tests

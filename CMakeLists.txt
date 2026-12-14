@@ -620,8 +620,23 @@ if(BUILD_TESTING)
         keysearcher_gpu_provider_adapter
     )
     if(TARGET keysearcher_gpu_provider_loader)
+        add_library(keysearcher_mock_gpu_runtime SHARED
+            tests/mock_gpu_runtime.cpp
+        )
+        set_target_properties(keysearcher_mock_gpu_runtime PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mock-runtime"
+            OUTPUT_NAME keysearcher_mock_gpu_runtime
+        )
         add_library(keysearcher_mock_dynamic_gpu_provider SHARED
             tests/mock_dynamic_gpu_provider.cpp
+        )
+        set_target_properties(keysearcher_mock_dynamic_gpu_provider PROPERTIES
+            BUILD_RPATH "$ORIGIN/mock-runtime"
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "$ORIGIN/mock-runtime"
+        )
+        target_link_libraries(keysearcher_mock_dynamic_gpu_provider PRIVATE
+            keysearcher_mock_gpu_runtime
         )
         add_library(keysearcher_not_gpu_provider SHARED
             tests/not_gpu_provider.cpp
@@ -655,6 +670,7 @@ if(BUILD_TESTING)
             keysearcher_enable_warnings(${registry_target})
         endforeach()
         foreach(provider_test_library IN ITEMS
+                keysearcher_mock_gpu_runtime
                 keysearcher_mock_dynamic_gpu_provider
                 keysearcher_not_gpu_provider)
             target_compile_features(${provider_test_library} PRIVATE cxx_std_17)
@@ -869,6 +885,7 @@ if(BUILD_TESTING)
             COMMAND keysearcher_gpu_provider_loader_tests
                 $<TARGET_FILE:keysearcher_mock_dynamic_gpu_provider>
                 $<TARGET_FILE:keysearcher_not_gpu_provider>
+                $<TARGET_FILE:keysearcher_mock_gpu_runtime>
         )
         add_test(NAME keysearcher_gpu_provider_registry
             COMMAND keysearcher_gpu_provider_registry_tests

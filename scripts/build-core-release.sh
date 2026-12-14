@@ -31,11 +31,20 @@ main() {
         return 2
     fi
 
+    local -a cache_arguments=()
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+        cache_arguments=(
+            --cache-from=type=gha,scope=keysearcher-core-linux
+            --cache-to=type=gha,mode=max,scope=keysearcher-core-linux
+        )
+    fi
+
     docker buildx build \
         --platform linux/amd64 \
         --file packaging/core/Dockerfile \
         --build-arg "KEYSEARCHER_SOURCE_REVISION=$source_revision" \
         --target artifact \
+        "${cache_arguments[@]}" \
         --output "type=local,dest=$output_directory" \
         .
     (cd "$output_directory" && sha256sum --check SHA256SUMS)

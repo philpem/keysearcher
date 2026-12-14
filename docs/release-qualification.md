@@ -116,10 +116,13 @@ gh release create "$tag" --verify-tag --prerelease \
   --title "$tag" --generate-notes
 ```
 
-The `Build Linux release candidate` workflow checks out that tag, builds the
-core package and attaches the archive, checksum, recommended FPGA image and
-image checksum. It refuses a release which is not marked as a prerelease. Wait
-for that workflow to pass, then download and verify the candidate:
+The `Build Linux release candidate` workflow checks out that tag and builds the
+core package. It then assembles the AMD and Intel beta providers in the pinned
+SDK containers. Publication is atomic across both jobs: the workflow attaches
+the core archive, recommended FPGA image, MultiGPU AppImage, SPDX inventory,
+third-party notices and checksums only after both builds pass. It refuses a
+release which is not marked as a prerelease. Wait for that workflow to pass,
+then download and verify the candidate:
 
 ```sh
 package="keysearcher-${tag}-linux-x86_64"
@@ -127,7 +130,21 @@ gh release download "$tag" \
   --pattern "$package.tar.gz" \
   --pattern "$package.tar.gz.sha256"
 sha256sum --check "$package.tar.gz.sha256"
+
+gh release download "$tag" \
+  --pattern keysearcher-multigpu-x86_64.AppImage \
+  --pattern SHA256SUMS \
+  --pattern keysearcher-multigpu.spdx.json \
+  --pattern THIRD_PARTY.md
+sha256sum --check SHA256SUMS
 ```
+
+The AppImage's AMD and Intel providers are beta test components, not additions
+to the core release-qualified profile. Their local fixed and randomized startup
+self-tests remain mandatory, and testers should return an explicit diagnostic
+bundle or hardware-qualification report. Until representative AMD and Intel
+hardware gates pass, release notes must say “compile-tested; hardware
+qualification pending.”
 
 Use the qualification script from the same tagged source. Run all three core
 profile backends against that one downloaded archive; do not rebuild it between

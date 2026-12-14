@@ -3,9 +3,10 @@
  *
  * Stable provider configuration fingerprinting. The complete correctness-
  * relevant configuration class is hashed because the provider ABI's fixed
- * string field cannot hold the raw driver version, device class and launch
- * geometry. Unique device identity is deliberately excluded: a hash of a UUID
- * remains a stable identifier and would make server records linkable.
+ * string field cannot hold the raw source revision, driver version, device
+ * class and launch geometry. Unique device identity is deliberately excluded:
+ * a hash of a UUID remains a stable identifier and would make server records
+ * linkable.
  */
 #pragma once
 

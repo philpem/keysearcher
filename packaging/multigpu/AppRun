@@ -1,0 +1,5 @@
+#!/bin/sh
+# AppImage supplies APPDIR. Vendor runtime selection remains entirely in ELF
+# RUNPATHs; the launcher does not alter the dynamic-loader environment.
+set -eu
+exec "${APPDIR}/usr/bin/keysearcher" "$@"

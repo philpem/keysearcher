@@ -11,6 +11,8 @@
 #include <cstring>
 #include <string_view>
 
+extern "C" int keysearcher_mock_runtime_marker();
+
 namespace {
 
 bool copy_string(char* destination, size_t capacity, std::string_view value)
@@ -118,7 +120,8 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
     size_t table_size, char*, size_t)
 {
     if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
-        table_size < sizeof(*provider)) {
+        table_size < sizeof(*provider) ||
+        keysearcher_mock_runtime_marker() != 0x4B53) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
     keysearcher_gpu_provider_v1 table{};

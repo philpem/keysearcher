@@ -3,10 +3,10 @@
  *
  * Load optional Linux GPU providers from a trusted installation directory.
  * The loader validates path and file permissions before dlopen(), negotiates
- * the versioned C ABI immediately, and attaches the inspected descriptor plus
- * dlclose() ownership to the returned provider instance. A missing provider is
- * an expected configuration; every other failure is retained as an
- * operator-visible diagnostic.
+ * the versioned C ABI immediately, and confirms that the pathname still names
+ * the inspected file after dlopen(). Loading by the installed pathname is
+ * required so ELF $ORIGIN can resolve package-owned runtime libraries. A
+ * missing provider is expected; every other failure remains operator-visible.
  */
 #include "gpu_provider_loader.hpp"
 
@@ -78,9 +78,9 @@ public:
 
 private:
     void* handle_;
-    /* Keep the inspected descriptor open for the complete dlopen lifetime.
-     * Otherwise its /proc/self/fd/N pathname can be reused for a second
-     * provider and the dynamic loader may return the first cached object. */
+    /* Retain the descriptor whose device/inode identity was checked against
+     * the loaded pathname. This also keeps that exact package file available
+     * for the complete provider lifetime if its installation is replaced. */
     FileDescriptor file_;
 };
 
@@ -163,6 +163,26 @@ FileDescriptor open_verified_library_file(const std::filesystem::path& path)
     return file;
 }
 
+void verify_path_still_names_file(const FileDescriptor& inspected_file,
+                                  const std::filesystem::path& path)
+{
+    struct stat inspected_metadata {};
+    if (fstat(inspected_file.get(), &inspected_metadata) != 0) {
+        throw std::system_error(
+            errno, std::generic_category(), "cannot re-inspect open file");
+    }
+    struct stat current_metadata {};
+    if (lstat(path.c_str(), &current_metadata) != 0) {
+        throw std::system_error(
+            errno, std::generic_category(), "cannot re-inspect loaded path");
+    }
+    if (!S_ISREG(current_metadata.st_mode) ||
+        current_metadata.st_dev != inspected_metadata.st_dev ||
+        current_metadata.st_ino != inspected_metadata.st_ino) {
+        throw std::runtime_error("provider path changed while loading");
+    }
+}
+
 ProviderQuery provider_query_symbol(void* library)
 {
     dlerror();
@@ -202,20 +222,18 @@ ProviderLibraryLoadResult load_gpu_provider_library(
     try {
         FileDescriptor file = open_verified_library_file(path);
 
-        /* Load the descriptor that was inspected rather than reopening path.
-         * This prevents a concurrent rename from replacing the file between
-         * the permission check and dlopen(). Linux keeps the descriptor-backed
-         * object alive while the dynamic loader maps it. */
-        const std::filesystem::path descriptor_path =
-            std::filesystem::path("/proc/self/fd") /
-            std::to_string(file.get());
+        /* dlopen must receive the installed pathname: a descriptor pathname
+         * would change ELF $ORIGIN to /proc/self/fd and make adjacent private
+         * runtimes impossible to resolve. The directory and file permission
+         * checks exclude replacement by other users. Rechecking device/inode
+         * identity catches installation races before the ABI is trusted. */
         dlerror();
-        void* raw_library =
-            dlopen(descriptor_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        void* raw_library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (raw_library == nullptr) {
             return rejected(path, dynamic_loader_error("load shared library"));
         }
         std::unique_ptr<void, ClosePendingLibrary> pending_library(raw_library);
+        verify_path_still_names_file(file, path);
         const std::shared_ptr<LoadedLibrary> owner =
             std::make_shared<LoadedLibrary>(raw_library, std::move(file));
         static_cast<void>(pending_library.release());

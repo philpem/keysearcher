@@ -2,9 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Dynamic GPU-provider loader tests. They exercise trusted path derivation,
- * normal absence, rejection of links and writable files, ABI symbol validation,
- * and the crucial guarantee that an adapted backend retains the provider
- * library after its discovery object has been destroyed.
+ * normal absence, rejection of links and writable files, private $ORIGIN
+ * dependency loading, ABI symbol validation, and the crucial guarantee that an
+ * adapted backend retains the provider library after discovery is destroyed.
  */
 #include "gpu_provider_loader.hpp"
 
@@ -95,6 +95,20 @@ std::filesystem::path stage_provider(
         throw std::runtime_error("cannot secure staged provider permissions");
     }
     return destination;
+}
+
+void stage_private_runtime(const std::filesystem::path& source,
+                           const std::filesystem::path& provider_directory)
+{
+    const std::filesystem::path runtime_directory =
+        provider_directory / "mock-runtime";
+    std::filesystem::create_directory(runtime_directory);
+    const std::filesystem::path destination =
+        runtime_directory / source.filename();
+    std::filesystem::copy_file(source, destination);
+    if (chmod(destination.c_str(), 0644) != 0) {
+        throw std::runtime_error("cannot secure staged runtime permissions");
+    }
 }
 
 bool test_path_policy(const std::filesystem::path& mock_provider)
@@ -256,8 +270,9 @@ bool test_provider_lifetime(const std::filesystem::path& mock_provider)
 
 int main(int argc, char** argv)
 {
-    if (argc != 3) {
-        std::cerr << "usage: gpu_provider_loader_tests PROVIDER NOT_PROVIDER\n";
+    if (argc != 4) {
+        std::cerr <<
+            "usage: gpu_provider_loader_tests PROVIDER NOT_PROVIDER RUNTIME\n";
         return EXIT_FAILURE;
     }
     /* Build directories commonly inherit a cooperative group-writable umask,
@@ -266,6 +281,7 @@ int main(int argc, char** argv)
     TemporaryDirectory staged;
     const std::filesystem::path mock_provider = stage_provider(
         std::filesystem::absolute(argv[1]), staged.path());
+    stage_private_runtime(std::filesystem::absolute(argv[3]), staged.path());
     const std::filesystem::path not_provider = stage_provider(
         std::filesystem::absolute(argv[2]), staged.path());
     if (!test_path_policy(mock_provider) || !test_file_policy(mock_provider) ||
