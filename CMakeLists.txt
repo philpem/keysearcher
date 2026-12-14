@@ -880,6 +880,9 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_gpu_build_cache_boundary
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_cache_boundary_tests.py)
+        add_test(NAME keysearcher_xilinx_programmer
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/program_xilinx_fpga_tests.py)
     endif()
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)

@@ -367,6 +367,10 @@ Monitor VDDA supply is absent; this is a property of that board, not the
 telemetry protocol or other users' hardware.
 Retained images, qualification states and checksums are recorded in
 [`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
+Linux release archives also include example systemd units and an optional
+containerized iMPACT helper which programs a qualified FPGA image before the
+worker starts. See [Linux system service](docs/linux-service.md) for installation,
+boot ordering, multiple-programmer selection and update instructions.
 Protocol v3 additionally reports the first matching physical-lane batch. The
 client scalar-verifies every candidate in that bounded batch and emits every
 confirmed key. An overflow flag, malformed batch metadata, or a protocol-v2
