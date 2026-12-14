@@ -288,8 +288,10 @@ build.
 Build `00020007` also advertises a read-only System Monitor endpoint. The client
 prints one advisory startup/self-test snapshot containing raw and converted die
 temperature, VCCINT and VCCAUX values. Telemetry is never sent to the server and
-cannot admit, reject, throttle or stop search work; the present board readings
-are transport-qualified but not physically calibrated.
+cannot admit, reject, throttle or stop search work. The project's current
+qualification board returns unreliable readings, possibly because its System
+Monitor VDDA supply is absent; this is a property of that board, not the
+telemetry protocol or other users' hardware.
 Qualified images and their checksums are recorded in
 [`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
 The FPGA returns a matching fibre bitmap rather than an exact key, so the client
