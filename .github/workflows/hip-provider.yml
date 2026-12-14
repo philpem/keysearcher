@@ -1,0 +1,60 @@
+name: HIP provider
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/hip-provider.yml'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+      - 'providers/hip/**'
+      - 'src/cmd05.cpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'src/gpu/**'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+  pull_request:
+    paths:
+      - '.github/workflows/hip-provider.yml'
+      - 'include/keysearcher/cmd05.hpp'
+      - 'include/keysearcher/gpu_provider.h'
+      - 'providers/hip/**'
+      - 'src/cmd05.cpp'
+      - 'src/cpu_cmd05_constants.h'
+      - 'src/gpu/**'
+      - 'src/nlf.cpp'
+      - 'src/nlf.hpp'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-test:
+    name: ROCm 7.2.1 compile and ABI tests
+    runs-on: ubuntu-24.04
+    container:
+      image: rocm/dev-ubuntu-24.04:7.2.1@sha256:fe29799baf7b8db986a707110c15579dc0fb6e39d48973fbb82dfc33a0c7e179
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install provider build tools
+        run: >-
+          apt-get update && apt-get install --yes --no-install-recommends
+          binutils cmake g++ git ninja-build python3
+      - name: Configure provider
+        run: >-
+          cmake -S providers/hip -B build-hip -G Ninja
+          -DKEYSEARCHER_SOURCE_DIR="$GITHUB_WORKSPACE"
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_HIP_ARCHITECTURES='gfx900;gfx1030;gfx1100;gfx1200'
+      - name: Build provider
+        run: cmake --build build-hip --parallel
+      - name: Test ABI and normal zero-device discovery
+        run: ctest --test-dir build-hip --output-on-failure
+      - name: Check exported ABI and runtime boundary
+        run: >-
+          python3 providers/hip/check_provider_elf.py
+          build-hip/libkeysearcher_gpu_hip.so
+      - name: Record compile-only qualification boundary
+        run: >-
+          echo 'HIP provider compile-tested; AMD hardware qualification pending.'
