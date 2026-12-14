@@ -68,7 +68,9 @@ defined once in common client code:
 
 The common smoke stage also searches a three-fibre interval. Providers may
 publish one or several progress updates, but every update must increase and the
-last must equal the exact number of completed fibres.
+last must equal the exact number of completed fibres. It then repeats the fixed
+positive vector so retained accelerator state cannot make correctness depend on
+the preceding search sequence.
 
 Each GPU initialisation then creates four cryptographically random bytes and
 derives a key whose three mirrored byte pairs sum to 255. This retains an

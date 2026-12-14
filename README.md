@@ -231,11 +231,12 @@ and does not require server or state arguments. The legacy `--backend cuda`
 option remains available and selects only the built-in CUDA provider as an
 explicit requirement.
 
-Every selected executor runs two immutable one-candidate smoke-test vectors
-before it is benchmarked, its executor state database is opened, or it is
-registered. The positive vector must recover `00000000000000`; the negative
-vector must recover no key. A three-fibre interval additionally checks that
-progress increases and ends at the exact interval boundary. GPU executors then
+Every selected executor runs immutable one-candidate smoke-test vectors before
+it is benchmarked, its executor state database is opened, or it is registered.
+The positive vector must recover `00000000000000`; the negative vector must
+recover no key. A three-fibre interval additionally checks that progress
+increases and ends at the exact interval boundary, after which the positive is
+repeated to expose state retained between searches. GPU executors then
 receive a fresh random challenge constrained to a maximum-size fibre, search
 all 16,777,216 candidates for the corresponding reference output, and search a
 separately constructed one-candidate fibre which cannot match. This guarantees

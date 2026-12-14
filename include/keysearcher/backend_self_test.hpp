@@ -42,8 +42,9 @@ cmd05::Key make_maximum_fibre_challenge(
     const std::array<std::uint8_t, 4>& random_bytes);
 
 /*
- * Run the immutable protocol-v2 positive and negative diagnostic vectors, then
- * a three-fibre progress-contract interval. Success returns exact diagnostic
+ * Run the immutable protocol-v2 positive and negative diagnostic vectors, a
+ * three-fibre progress-contract interval, then repeat the positive vector to
+ * detect state retained across searches. Success returns exact diagnostic
  * counts. A backend exception or disagreement with the reference
  * implementation throws std::runtime_error with vector and expected-result
  * context.

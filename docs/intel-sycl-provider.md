@@ -231,7 +231,8 @@ bytes. Any provider error, count mismatch, missing/extra key, or fingerprint
 failure fails the command.
 
 The common smoke stage also searches a three-fibre interval and requires
-strictly increasing progress ending at the exact interval boundary.
+strictly increasing progress ending at the exact interval boundary. It then
+repeats the fixed positive vector to detect state retained between searches.
 
 The maximum-fibre conformance stage then generates four ephemeral random bytes
 and derives a key in a maximum-size fibre by making each mirrored byte pair sum
