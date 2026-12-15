@@ -77,6 +77,12 @@ enum class ExecutorOutcome {
     failed,
 };
 
+enum class ExecutorRecoveryAction {
+    retry,
+    stop,
+    fail_process,
+};
+
 constexpr auto kExecutorRestartDelay = std::chrono::seconds(5);
 constexpr auto kExecutorRestartPollInterval = std::chrono::milliseconds(100);
 
@@ -226,9 +232,9 @@ bool wait_for_executor_restart()
     return true;
 }
 
-bool prepare_executor_restart(const ExecutorRun& run,
-                              ExecutorFailurePolicy& failure_policy,
-                              std::string_view detail)
+ExecutorRecoveryAction prepare_executor_restart(
+    const ExecutorRun& run, ExecutorFailurePolicy& failure_policy,
+    std::string_view detail)
 {
     const ExecutorFailureAction action = failure_policy.record_failure();
     const unsigned failures = failure_policy.consecutive_failures();
@@ -240,32 +246,37 @@ bool prepare_executor_restart(const ExecutorRun& run,
             run.presentation.display_name,
             "Executor failure " + failure_count + ": " +
                 std::string(detail) +
-                ". Preserving its durable checkpoint and restarting the "
-                "Keysearcher process.");
+                ". Durable assignment state, if present, remains available; "
+                "exiting for service-manager restart.");
         /* A backend call cannot be cancelled portably. The failed call has
          * already unwound here, while other executors observe abandonment at
          * their next durable progress boundary and release work if possible. */
         keysearcher::platform::request_shutdown(
             keysearcher::platform::ShutdownRequest::abandon);
-        return false;
+        return ExecutorRecoveryAction::fail_process;
     }
 
     run.log->warning(
         run.presentation.display_name,
         "Executor failure " + failure_count + ": " + std::string(detail) +
-            ". Preserving its durable checkpoint and restarting the backend "
-            "in " + std::to_string(kExecutorRestartDelay.count()) +
-            " seconds.");
-    return wait_for_executor_restart();
+            ". Durable assignment state, if present, remains available; "
+            "restarting the executor in " +
+            std::to_string(kExecutorRestartDelay.count()) + " seconds.");
+    if (wait_for_executor_restart()) {
+        return ExecutorRecoveryAction::retry;
+    }
+    return ExecutorRecoveryAction::stop;
 }
 
-ExecutorOutcome stopped_executor_outcome(
-    const ExecutorFailurePolicy& failure_policy)
+ExecutorOutcome stopped_executor_outcome(ExecutorRecoveryAction recovery)
 {
-    return failure_policy.consecutive_failures() >=
-                   ExecutorFailurePolicy::maximum_consecutive_failures
-        ? ExecutorOutcome::failed
-        : ExecutorOutcome::admitted;
+    if (recovery == ExecutorRecoveryAction::stop) {
+        return ExecutorOutcome::admitted;
+    }
+    if (recovery == ExecutorRecoveryAction::fail_process) {
+        return ExecutorOutcome::failed;
+    }
+    throw std::logic_error("retry action does not stop an executor");
 }
 
 ExecutorOutcome run_executor(const ExecutorRun& run)
@@ -281,17 +292,20 @@ ExecutorOutcome run_executor(const ExecutorRun& run)
                 keysearcher::platform::ShutdownRequest::none) {
                 return ExecutorOutcome::admitted;
             }
-            if (!prepare_executor_restart(run, failure_policy, error.what())) {
-                return stopped_executor_outcome(failure_policy);
+            const ExecutorRecoveryAction recovery = prepare_executor_restart(
+                run, failure_policy, error.what());
+            if (recovery != ExecutorRecoveryAction::retry) {
+                return stopped_executor_outcome(recovery);
             }
         } catch (...) {
             if (keysearcher::platform::shutdown_request() !=
                 keysearcher::platform::ShutdownRequest::none) {
                 return ExecutorOutcome::admitted;
             }
-            if (!prepare_executor_restart(
-                    run, failure_policy, "unknown non-standard exception")) {
-                return stopped_executor_outcome(failure_policy);
+            const ExecutorRecoveryAction recovery = prepare_executor_restart(
+                run, failure_policy, "unknown non-standard exception");
+            if (recovery != ExecutorRecoveryAction::retry) {
+                return stopped_executor_outcome(recovery);
             }
         }
     }

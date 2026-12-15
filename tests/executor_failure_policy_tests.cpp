@@ -30,6 +30,12 @@ int main()
         std::cerr << "third consecutive failure did not restart the process\n";
         return 1;
     }
+    if (policy.record_failure() != ExecutorFailureAction::restart_process ||
+        policy.consecutive_failures() !=
+            ExecutorFailurePolicy::maximum_consecutive_failures) {
+        std::cerr << "failure count did not remain safely saturated\n";
+        return 1;
+    }
 
     policy.record_completed_assignment();
     if (policy.consecutive_failures() != 0U ||

@@ -19,10 +19,10 @@ namespace keysearcher::platform {
 /* Process-wide shutdown state. The first interactive or service-manager
  * request asks workers to finish their current assignments. A later request
  * asks them to abandon at the next durable progress boundary. */
-enum class ShutdownRequest {
-    none,
-    drain,
-    abandon,
+enum class ShutdownRequest : unsigned {
+    none = 0U,
+    drain = 1U,
+    abandon = 2U,
 };
 
 void install_shutdown_handlers();

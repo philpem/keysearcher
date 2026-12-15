@@ -53,13 +53,13 @@ a bounded, jittered backoff and submit retained candidates before completion.
 `Restart=on-failure` remains defence against process or host failures rather than
 the normal response to an unavailable web service.
 
-A compute-executor exception is isolated to that executor. The worker closes
-and recreates its backend after five seconds, then resumes its durable assignment
+An executor exception is isolated to that executor. The worker closes and
+recreates its backend after five seconds, then resumes its durable assignment
 from the last complete-fibre checkpoint. Completing an assignment resets the
-failure count. Three consecutive failures preserve the affected checkpoint,
-ask the remaining executors to abandon at their next durable boundary, and make
-the process exit unsuccessfully so `Restart=on-failure` can reconstruct all
-runtime and driver state.
+failure count. Three consecutive failures retain any affected checkpoint, ask
+the remaining executors to abandon at their next durable boundary, and make the
+process exit unsuccessfully so `Restart=on-failure` can reconstruct all runtime
+and driver state.
 
 `systemctl stop` sends the first `SIGTERM`. The worker records the request in the
 journal, finishes every assignment currently active, reports the results and then
