@@ -12,6 +12,7 @@
 #include <keysearcher/cuda_backend.hpp>
 #endif
 
+#include "backend_watchdog.hpp"
 #include "delayed_progress.hpp"
 #include "platform.hpp"
 #include "self_test_report.hpp"
@@ -43,9 +44,11 @@ keysearcher::cmd05::Key random_self_test_key()
 class SelfTestProgressObserver {
 public:
     SelfTestProgressObserver(keysearcher::DelayedProgress& progress,
+                             BackendOperationWatchdog& watchdog,
                              unsigned completed_before_phase,
                              unsigned phase_steps, unsigned total_steps)
-        : progress_(progress), completed_before_phase_(completed_before_phase),
+        : progress_(progress), watchdog_(watchdog),
+          completed_before_phase_(completed_before_phase),
           phase_steps_(phase_steps), total_steps_(total_steps)
     {
     }
@@ -56,11 +59,13 @@ public:
             throw std::logic_error(
                 "backend self-test reported invalid vector progress");
         }
+        watchdog_.progress();
         progress_.update(completed_before_phase_ + completed, total_steps_);
     }
 
 private:
     keysearcher::DelayedProgress& progress_;
+    BackendOperationWatchdog& watchdog_;
     unsigned completed_before_phase_;
     unsigned phase_steps_;
     unsigned total_steps_;
@@ -74,6 +79,9 @@ std::uint64_t benchmark_backend(keysearcher::OperatorLog& log,
                                 std::string_view display_name)
 {
     keysearcher::DelayedProgress progress(
+        log, std::string(context),
+        "Benchmarking " + std::string(display_name));
+    BackendOperationWatchdog watchdog(
         log, std::string(context),
         "Benchmarking " + std::string(display_name));
     const std::uint64_t rate = backend.benchmark();
@@ -108,9 +116,11 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
         if (cpu_implementation) {
             return keysearcher::make_cpu_backend_for_qualification(
-                executor.cpu_threads, *cpu_implementation);
+                executor.cpu_threads, *cpu_implementation,
+                executor.cpu_idle_priority);
         }
-        return keysearcher::make_cpu_backend(executor.cpu_threads);
+        return keysearcher::make_cpu_backend(
+            executor.cpu_threads, executor.cpu_idle_priority);
     }
 #ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
     if (executor.backend_kind == keysearcher::BackendKind::fpga) {
@@ -349,6 +359,8 @@ bool run_offline_self_tests(
             describe_executor(executor, discovered_gpus);
         std::unique_ptr<keysearcher::SearchBackend> backend;
         try {
+            BackendOperationWatchdog watchdog(
+                log, presentation.display_name, "Offline backend diagnostics");
             std::optional<keysearcher::DelayedProgress> diagnostic_progress;
             keysearcher::BackendSelfTestProgressCallback smoke_progress;
             keysearcher::BackendSelfTestProgressCallback randomized_progress;
@@ -362,18 +374,14 @@ bool run_offline_self_tests(
                 diagnostic_progress.emplace(
                     log, presentation.display_name, "Startup diagnostics");
                 smoke_progress = SelfTestProgressObserver(
-                    *diagnostic_progress, 0U,
+                    *diagnostic_progress, watchdog, 0U,
                     keysearcher::kBackendSmokeSelfTestVectorCount,
                     total_steps);
                 randomized_progress = SelfTestProgressObserver(
-                    *diagnostic_progress,
+                    *diagnostic_progress, watchdog,
                     keysearcher::kBackendSmokeSelfTestVectorCount,
                     keysearcher::kBackendRandomizedSelfTestVectorCount,
                     total_steps);
-            }
-            if (executor.backend_kind == keysearcher::BackendKind::cpu) {
-                keysearcher::platform::apply_cpu_priority(
-                    executor.cpu_idle_priority);
             }
             backend = make_backend(
                 executor, gpu_providers, cpu_implementation);

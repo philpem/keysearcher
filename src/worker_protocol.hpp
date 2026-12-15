@@ -23,6 +23,8 @@
 namespace keysearcher::worker_protocol {
 
 constexpr std::uint64_t kSupportedGeneratorVersion = 1U;
+constexpr std::uint64_t kMinimumHeartbeatIntervalSeconds = 1U;
+constexpr std::uint64_t kMaximumHeartbeatIntervalSeconds = 24U * 60U * 60U;
 
 struct Diagnostic {
     std::string diagnostic_id;

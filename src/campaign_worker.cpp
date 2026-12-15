@@ -5,6 +5,7 @@
  */
 #include "campaign_worker.hpp"
 
+#include "backend_watchdog.hpp"
 #include "delayed_progress.hpp"
 #include "platform.hpp"
 #include "reconnect_policy.hpp"
@@ -199,12 +200,17 @@ public:
         next_operator_progress_ = start + kOperatorProgressInterval;
         keysearcher::SearchResult result{};
         try {
+            BackendOperationWatchdog watchdog(
+                log_, context_, "Assignment " + assignment->assignment_id +
+                                    " backend search");
             abandon_if_requested();
             result = backend_.search(
                 assignment->first_group + resume_groups_, assignment->end_group,
                 assignment->target,
-                std::bind(&Impl::report_candidate, this, std::placeholders::_1),
-                std::bind(&Impl::report_progress, this, std::placeholders::_1));
+                std::bind(&Impl::report_candidate, this, &watchdog,
+                          std::placeholders::_1),
+                std::bind(&Impl::report_progress, this, &watchdog,
+                          std::placeholders::_1));
         } catch (const AssignmentAbandoned&) {
             const auto elapsed = std::chrono::steady_clock::now() - start;
             current_assignment_ = nullptr;
@@ -271,19 +277,23 @@ private:
     class DiagnosticProgressReporter {
     public:
         DiagnosticProgressReporter(keysearcher::DelayedProgress& progress,
+                                   BackendOperationWatchdog& watchdog,
                                    std::uint64_t total_groups)
-            : progress_(progress), total_groups_(total_groups)
+            : progress_(progress), watchdog_(watchdog),
+              total_groups_(total_groups)
         {
         }
 
         void operator()(std::uint64_t groups_completed) const
         {
             Impl::abandon_if_requested();
+            watchdog_.progress();
             progress_.update(groups_completed, total_groups_);
         }
 
     private:
         keysearcher::DelayedProgress& progress_;
+        BackendOperationWatchdog& watchdog_;
         std::uint64_t total_groups_;
     };
 
@@ -607,14 +617,22 @@ private:
         keysearcher::DelayedProgress progress(
             log_, context_, "Backend diagnostic " + diagnostic.diagnostic_id);
         std::optional<keysearcher::cmd05::Key> candidate;
-        const keysearcher::SearchResult result = backend_.search(
-            diagnostic.first_group, diagnostic.end_group, diagnostic.target,
-            [&candidate](const keysearcher::cmd05::Key& found) {
-                if (!candidate) {
-                    candidate = found;
-                }
-            },
-            DiagnosticProgressReporter(progress, group_count));
+        keysearcher::SearchResult result{};
+        {
+            BackendOperationWatchdog watchdog(
+                log_, context_,
+                "Backend diagnostic " + diagnostic.diagnostic_id);
+            result = backend_.search(
+                diagnostic.first_group, diagnostic.end_group,
+                diagnostic.target,
+                [&candidate, &watchdog](const keysearcher::cmd05::Key& found) {
+                    watchdog.progress();
+                    if (!candidate) {
+                        candidate = found;
+                    }
+                },
+                DiagnosticProgressReporter(progress, watchdog, group_count));
+        }
         progress.complete();
         if (result.candidates_tested != diagnostic.candidate_count) {
             throw std::runtime_error(std::string(backend_.kind()) +
@@ -660,6 +678,13 @@ private:
             throw std::runtime_error(
                 "stored assignment has unsupported campaign metadata");
         }
+        if (assignment.heartbeat_interval_seconds <
+                keysearcher::worker_protocol::kMinimumHeartbeatIntervalSeconds ||
+            assignment.heartbeat_interval_seconds >
+                keysearcher::worker_protocol::kMaximumHeartbeatIntervalSeconds) {
+            throw std::runtime_error(
+                "stored assignment has an invalid heartbeat interval");
+        }
         const std::uint64_t group_count = assignment.end_group -
                                           assignment.first_group;
         if (assignment.groups_completed > group_count ||
@@ -674,13 +699,15 @@ private:
         }
     }
 
-    void report_candidate(const keysearcher::cmd05::Key& key)
+    void report_candidate(BackendOperationWatchdog* watchdog,
+                          const keysearcher::cmd05::Key& key)
     {
         const std::string candidate = hex_key(key);
         const bool inserted = state_.persist_candidate(
             current_assignment_->assignment_id, candidate,
             assignment_path(*current_assignment_) + "/candidates",
             keysearcher::worker_protocol::serialize_candidate(key), uuid_v4());
+        watchdog->progress();
         if (inserted) {
             ++active_candidates_found_;
             log_.status(context_, "Retained candidate " + candidate +
@@ -693,7 +720,8 @@ private:
         }
     }
 
-    void report_progress(std::uint64_t newly_completed_groups)
+    void report_progress(BackendOperationWatchdog* watchdog,
+                         std::uint64_t newly_completed_groups)
     {
         const std::uint64_t total_groups = resume_groups_ + newly_completed_groups;
         const std::uint64_t newly_tested = keysearcher::cmd05::candidate_count(
@@ -701,6 +729,7 @@ private:
             current_assignment_->first_group + total_groups);
         state_.checkpoint(total_groups, resume_candidates_ + newly_tested,
                           active_candidates_found_);
+        watchdog->progress();
         active_candidates_tested_ = resume_candidates_ + newly_tested;
         abandon_if_requested();
 

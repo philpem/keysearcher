@@ -55,6 +55,19 @@ option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend"
 option(KEYSEARCHER_STATIC_RUNTIME_DEPS
     "Prefer static worker dependencies for the core release ELF" OFF)
 
+# Instrument every C++ translation unit from the directory level. Maintaining
+# target-by-target sanitizer lists silently left production libraries outside
+# the sanitizer job whenever a component was added.
+if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined>"
+        "$<$<COMPILE_LANGUAGE:CXX>:-fno-omit-frame-pointer>"
+    )
+    add_link_options(
+        "$<$<LINK_LANGUAGE:CXX>:-fsanitize=address,undefined>"
+    )
+endif()
+
 if(MSVC AND KEYSEARCHER_WARNINGS_AS_ERRORS)
     add_link_options(/WX)
 endif()
@@ -175,6 +188,8 @@ target_link_libraries(keysearcher_cpu PUBLIC
 )
 if(TARGET keysearcher_platform)
     target_link_libraries(keysearcher_cpu PUBLIC keysearcher_platform)
+    target_compile_definitions(keysearcher_cpu PRIVATE
+        KEYSEARCHER_HAVE_PLATFORM=1)
 endif()
 
 add_library(keysearcher_gpu_provider_adapter STATIC
@@ -373,6 +388,8 @@ if(KEYSEARCHER_BUILD_WORKER)
     add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
     add_library(keysearcher_executor_failure_policy STATIC
         src/executor_failure_policy.cpp)
+    add_library(keysearcher_backend_watchdog STATIC
+        src/backend_watchdog.cpp)
     add_library(keysearcher_delayed_progress STATIC
         src/delayed_progress.cpp
         src/operator_log.cpp
@@ -380,6 +397,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
     target_compile_features(keysearcher_executor_failure_policy PUBLIC
         cxx_std_17)
+    target_compile_features(keysearcher_backend_watchdog PUBLIC cxx_std_17)
     target_compile_features(keysearcher_delayed_progress PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -387,12 +405,21 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_include_directories(keysearcher_executor_failure_policy PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_include_directories(keysearcher_backend_watchdog PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
     target_include_directories(keysearcher_delayed_progress PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(keysearcher_delayed_progress PUBLIC Threads::Threads)
+    target_link_libraries(keysearcher_backend_watchdog PUBLIC
+        keysearcher_delayed_progress
+        keysearcher_platform
+        Threads::Threads
+    )
     keysearcher_enable_warnings(keysearcher_worker_config)
     keysearcher_enable_warnings(keysearcher_executor_failure_policy)
+    keysearcher_enable_warnings(keysearcher_backend_watchdog)
     keysearcher_enable_warnings(keysearcher_delayed_progress)
     if(WIN32)
         set(KEYSEARCHER_STATE_PLATFORM_SOURCES
@@ -480,6 +507,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_gpu_provider_registry
         keysearcher_delayed_progress
         keysearcher_executor_failure_policy
+        keysearcher_backend_watchdog
         keysearcher_worker_config
         keysearcher_worker_protocol
         keysearcher_worker_state
@@ -775,134 +803,6 @@ if(BUILD_TESTING)
             target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE -Werror)
         endif()
     endif()
-    if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
-        target_compile_options(keysearcher_reference PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_compile_options(keysearcher_reference_shared PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_compile_options(keysearcher_cpu PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_compile_options(keysearcher_gpu_core PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        foreach(bitslice_target IN ITEMS
-                keysearcher_cpu_bitslice_avx2
-                keysearcher_cpu_bitslice_sse2)
-            if(TARGET ${bitslice_target})
-                target_compile_options(${bitslice_target} PRIVATE
-                    -fsanitize=address,undefined -fno-omit-frame-pointer
-                )
-            endif()
-        endforeach()
-        target_link_options(keysearcher_reference_shared PRIVATE
-            -fsanitize=address,undefined
-        )
-        target_link_options(keysearcher_cpu PRIVATE
-            -fsanitize=address,undefined
-        )
-        target_compile_options(keysearcher_reference_tests PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_link_options(keysearcher_reference_tests PRIVATE
-            -fsanitize=address,undefined
-        )
-        foreach(gpu_core_test IN ITEMS
-                keysearcher_gpu_bitslice_tests
-                keysearcher_gpu_fibre_schedule_tests)
-            target_compile_options(${gpu_core_test} PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(${gpu_core_test} PRIVATE
-                -fsanitize=address,undefined
-            )
-        endforeach()
-        target_compile_options(keysearcher_backend_self_test PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_link_options(keysearcher_backend_self_test PRIVATE
-            -fsanitize=address,undefined
-        )
-        target_compile_options(keysearcher_backend_self_test_tests PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_link_options(keysearcher_backend_self_test_tests PRIVATE
-            -fsanitize=address,undefined
-        )
-        target_compile_options(keysearcher_gpu_provider_abi_tests PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_link_options(keysearcher_gpu_provider_abi_tests PRIVATE
-            -fsanitize=address,undefined
-        )
-        target_compile_options(keysearcher_gpu_provider_adapter PRIVATE
-            -fsanitize=address,undefined -fno-omit-frame-pointer
-        )
-        target_link_options(keysearcher_gpu_provider_adapter PRIVATE
-            -fsanitize=address,undefined
-        )
-        if(TARGET keysearcher_gpu_provider_loader)
-            foreach(provider_loader_target IN ITEMS
-                    keysearcher_gpu_provider_loader
-                    keysearcher_gpu_provider_registry
-                    keysearcher_gpu_provider_loader_tests
-                    keysearcher_gpu_provider_registry_tests
-                    keysearcher_mock_dynamic_gpu_provider
-                    keysearcher_mock_registry_cuda_provider
-                    keysearcher_mock_registry_hip_provider
-                    keysearcher_mock_registry_sycl_provider
-                    keysearcher_not_gpu_provider)
-                target_compile_options(${provider_loader_target} PRIVATE
-                    -fsanitize=address,undefined -fno-omit-frame-pointer
-                )
-                target_link_options(${provider_loader_target} PRIVATE
-                    -fsanitize=address,undefined
-                )
-            endforeach()
-        endif()
-        if(TARGET keysearcher_worker)
-            target_compile_options(keysearcher_http_retry PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_http_retry PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_worker_config PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_worker_config PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_worker_state PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_worker_state PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_worker_protocol PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_worker_protocol PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_worker PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_worker PRIVATE
-                -fsanitize=address,undefined
-            )
-            if(TARGET keysearcher_fpga)
-                target_compile_options(keysearcher_fpga PRIVATE
-                    -fsanitize=address,undefined -fno-omit-frame-pointer
-                )
-                target_link_options(keysearcher_fpga PRIVATE
-                    -fsanitize=address,undefined
-                )
-            endif()
-        endif()
-    endif()
     add_test(NAME keysearcher_reference COMMAND keysearcher_reference_tests)
     add_test(NAME keysearcher_backend_self_test
         COMMAND keysearcher_backend_self_test_tests)
@@ -951,14 +851,6 @@ if(BUILD_TESTING)
         target_include_directories(keysearcher_cpu_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
-        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
-            target_compile_options(keysearcher_cpu_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_cpu_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-        endif()
         add_test(NAME keysearcher_cpu COMMAND keysearcher_cpu_tests)
     endif()
 
@@ -968,12 +860,6 @@ if(BUILD_TESTING)
         target_link_libraries(keysearcher_worker_protocol_tests PRIVATE
             keysearcher_worker_protocol)
         keysearcher_enable_warnings(keysearcher_worker_protocol_tests)
-        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
-            target_compile_options(keysearcher_worker_protocol_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer)
-            target_link_options(keysearcher_worker_protocol_tests PRIVATE
-                -fsanitize=address,undefined)
-        endif()
         add_test(NAME keysearcher_worker_protocol
             COMMAND keysearcher_worker_protocol_tests
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/worker-v1-assignment.json
@@ -986,6 +872,9 @@ if(BUILD_TESTING)
         add_executable(keysearcher_executor_failure_policy_tests
             tests/executor_failure_policy_tests.cpp
         )
+        add_executable(keysearcher_backend_watchdog_tests
+            tests/backend_watchdog_tests.cpp
+        )
         add_executable(keysearcher_delayed_progress_tests
             tests/delayed_progress_tests.cpp
         )
@@ -995,11 +884,15 @@ if(BUILD_TESTING)
         target_link_libraries(keysearcher_executor_failure_policy_tests PRIVATE
             keysearcher_executor_failure_policy
         )
+        target_link_libraries(keysearcher_backend_watchdog_tests PRIVATE
+            keysearcher_backend_watchdog
+        )
         target_link_libraries(keysearcher_delayed_progress_tests PRIVATE
             keysearcher_delayed_progress
         )
         keysearcher_enable_warnings(keysearcher_executor_config_tests)
         keysearcher_enable_warnings(keysearcher_executor_failure_policy_tests)
+        keysearcher_enable_warnings(keysearcher_backend_watchdog_tests)
         keysearcher_enable_warnings(keysearcher_delayed_progress_tests)
         if(WIN32)
             add_executable(keysearcher_worker_state_tests
@@ -1027,39 +920,12 @@ if(BUILD_TESTING)
             keysearcher_worker_state
         )
         keysearcher_enable_warnings(keysearcher_worker_state_tests)
-        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
-            target_compile_options(keysearcher_executor_failure_policy PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_compile_options(keysearcher_executor_failure_policy_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_executor_failure_policy_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_executor_config_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_executor_config_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_worker_state_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_worker_state_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_http_retry_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_http_retry_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-        endif()
         add_test(NAME keysearcher_executor_config
             COMMAND keysearcher_executor_config_tests)
         add_test(NAME keysearcher_executor_failure_policy
             COMMAND keysearcher_executor_failure_policy_tests)
+        add_test(NAME keysearcher_backend_watchdog
+            COMMAND keysearcher_backend_watchdog_tests)
         add_test(NAME keysearcher_delayed_progress
             COMMAND keysearcher_delayed_progress_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
@@ -1083,7 +949,11 @@ if(BUILD_TESTING)
         )
     endif()
 
-    if(TARGET keysearcher_fpga)
+    # This integration distinguishes immediate admission shutdown from the
+    # FPGA executor's own ten-second escalation. Full CPU instrumentation can
+    # spend longer than that in startup, while the underlying policies and
+    # platform shutdown mechanism remain covered by sanitizer unit tests.
+    if(TARGET keysearcher_fpga AND NOT KEYSEARCHER_ENABLE_SANITIZERS)
         add_executable(keysearcher_fpga_protocol_tests
             tests/fpga_protocol_tests.cpp
         )
@@ -1114,20 +984,6 @@ if(BUILD_TESTING)
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
             target_compile_options(keysearcher_fpga_protocol_tests PRIVATE -Werror)
             target_compile_options(keysearcher_fpga_backend_tests PRIVATE -Werror)
-        endif()
-        if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
-            target_compile_options(keysearcher_fpga_protocol_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_fpga_protocol_tests PRIVATE
-                -fsanitize=address,undefined
-            )
-            target_compile_options(keysearcher_fpga_backend_tests PRIVATE
-                -fsanitize=address,undefined -fno-omit-frame-pointer
-            )
-            target_link_options(keysearcher_fpga_backend_tests PRIVATE
-                -fsanitize=address,undefined
-            )
         endif()
         add_test(NAME keysearcher_fpga_protocol
             COMMAND keysearcher_fpga_protocol_tests)
@@ -1171,4 +1027,15 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_reconnect_integration.py
             $<TARGET_FILE:keysearcher_worker>)
     set_tests_properties(worker_reconnect_integration PROPERTIES TIMEOUT 90)
+    # This integration distinguishes immediate CPU-admission shutdown from the
+    # FPGA reconstruction policy's own ten-second escalation. Instrumented CPU
+    # startup exceeds that window, while the underlying policies and shutdown
+    # machinery are covered by sanitizer-enabled unit tests.
+    if(TARGET keysearcher_fpga AND NOT KEYSEARCHER_ENABLE_SANITIZERS)
+        add_test(NAME worker_admission_integration
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_admission_integration.py
+                $<TARGET_FILE:keysearcher_worker>)
+        set_tests_properties(worker_admission_integration PROPERTIES TIMEOUT 15)
+    endif()
 endif()

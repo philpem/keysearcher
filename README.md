@@ -247,9 +247,10 @@ remain fatal rather than being hidden by retries.
 
 `--cpu-threads` runs that many complete fibres in parallel. Candidate reports
 and durable checkpoints remain ordered and single-threaded after each batch.
-`--cpu-priority idle` applies Linux nice level 19 or the Windows idle process
-priority class before creating search threads, so the worker yields CPU time to
-normal-priority applications. Both options are
+`--cpu-priority idle` applies Linux nice level 19 or Windows idle thread
+priority only to CPU search threads, so computation yields CPU time to
+normal-priority applications without demoting GPU, network or checkpoint
+orchestration. Both options are
 valid only with the CPU backend. By default, the worker uses idle priority and
 one fewer than the process-visible physical cores. This avoids assigning both
 simultaneous-multithreading siblings while leaving a core available for the
@@ -480,6 +481,14 @@ one-assignment mode for scripts and controlled tests. If the process fails
 unexpectedly, the next invocation checks the server and resumes its stored
 assignment at the next complete fibre boundary. Expired assignments are still
 completed as useful late evidence.
+
+Every synchronous backend startup, diagnostic, benchmark and assignment search
+has a 30-minute liveness deadline. Durable progress resets the assignment
+deadline. If a backend makes no progress for that period, the worker asks all
+executors to abandon at their next durable boundary, allows 30 seconds for
+checkpointing and best-effort server reports, then exits unsuccessfully. The
+example systemd service restarts the process with fresh runtime and driver
+state; a wedged backend thread is never reused or unsafely cancelled.
 
 The first Ctrl-C or `SIGTERM` requests a draining shutdown: the worker acknowledges
 the request, finishes each active assignment and reports its result before exiting.

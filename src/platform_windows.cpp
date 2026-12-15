@@ -112,7 +112,7 @@ void secure_random(void* destination, std::size_t size)
 void apply_cpu_priority(bool idle_priority)
 {
     if (idle_priority &&
-        SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) == FALSE) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE) == FALSE) {
         throw std::runtime_error("cannot set idle CPU priority: " +
                                  windows_security::error_message(GetLastError()));
     }

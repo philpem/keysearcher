@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.server
 import json
 import pathlib
+import select
 import signal
 import socket
 import sqlite3
@@ -160,6 +161,33 @@ def wait_for_checkpoint(database: pathlib.Path, process: subprocess.Popen[str]) 
     raise RuntimeError("worker did not finish its durable checkpoint during outage")
 
 
+def wait_for_stderr_message(
+    process: subprocess.Popen[str], expected: str, timeout: float
+) -> str:
+    """Consume operator records until a state transition is observed."""
+    if process.stderr is None:
+        raise RuntimeError("worker standard error was not captured")
+    deadline = time.monotonic() + timeout
+    captured = ""
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            stdout, stderr = process.communicate()
+            raise RuntimeError(
+                f"worker exited before reporting {expected!r}\n"
+                f"stdout:\n{stdout}\nstderr:\n{captured + stderr}"
+            )
+        readable, _, _ = select.select([process.stderr], [], [], 0.1)
+        if not readable:
+            continue
+        line = process.stderr.readline()
+        captured += line
+        if expected in line:
+            return captured
+    raise RuntimeError(
+        f"worker did not report {expected!r} within {timeout}s\n{captured}"
+    )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise RuntimeError("expected the keysearcher_worker executable path")
@@ -197,17 +225,11 @@ def main() -> int:
             first_stdout, first_stderr = process.communicate(timeout=10)
             process = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            # The restarted worker must also survive registration while the
-            # origin remains absent, then recover without operator action.
-            # Startup self-tests are intentionally much slower under
-            # sanitizers. Leave enough time for registration's four quick
-            # attempts to exhaust before restoring the origin.
-            time.sleep(20)
-            if process.poll() is not None:
-                stdout, stderr = process.communicate()
-                raise RuntimeError(
-                    f"restarted worker exited while offline\n"
-                    f"stdout:\n{stdout}\nstderr:\n{stderr}")
+            # Synchronize with the outer reconnect state rather than startup
+            # timing, which differs substantially under full instrumentation.
+            offline_stderr = wait_for_stderr_message(
+                process, "Control plane unavailable; waiting to reconnect.", 45
+            )
 
             replacement = WorkerApiServer(("127.0.0.1", port), state)
             replacement_thread = threading.Thread(
@@ -228,7 +250,7 @@ def main() -> int:
             process.send_signal(signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=10)
             stdout = first_stdout + stdout
-            stderr = first_stderr + stderr
+            stderr = first_stderr + offline_stderr + stderr
             if time.monotonic() - shutdown_started > 3:
                 raise RuntimeError("idle reconnect wait did not stop promptly")
 

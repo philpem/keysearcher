@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Operating-system services used by worker orchestration. Cryptographic
- * randomness, process priority and private state-directory creation live here
+ * randomness, CPU thread priority and private state-directory creation live here
  * so networking and compute code do not accumulate platform conditionals.
  */
 #ifndef KEYSEARCHER_PLATFORM_HPP

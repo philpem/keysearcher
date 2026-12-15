@@ -44,7 +44,8 @@ std::uint64_t benchmark_cpu(unsigned thread_count = 1U);
  * conformance testing. Normal workers continue to use make_cpu_backend() and
  * automatic runtime selection. Unsupported implementations fail explicitly. */
 std::unique_ptr<SearchBackend> make_cpu_backend_for_qualification(
-    unsigned thread_count, CpuImplementation implementation);
+    unsigned thread_count, CpuImplementation implementation,
+    bool idle_priority = false);
 
 }  // namespace keysearcher
 
