@@ -18,8 +18,8 @@
 namespace keysearcher::worker {
 
 /* Run campaign mode to completion. The call owns process-wide network and
- * shutdown services and returns false if no executor was admitted or any
- * executor failed. */
+ * shutdown services, logs the durable node UUID once and returns false if no
+ * executor was admitted or any executor failed. */
 bool run_campaign(
     OperatorLog& log, const Options& options,
     const std::vector<ExecutorSpec>& executor_specs,

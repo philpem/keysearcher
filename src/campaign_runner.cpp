@@ -158,6 +158,9 @@ bool run_executor(const ExecutorRun& run)
     keysearcher::WorkerState state(run.state_path);
     const keysearcher::WorkerIdentity identity =
         load_or_create_identity(state, backend->kind(), run.shared_node);
+    if (!run.shared_node) {
+        log.status("Node UUID: " + identity.node_id + ".");
+    }
     CampaignWorker worker(run.server, identity, state, *backend, log, context);
     try {
         worker.register_worker();
@@ -246,6 +249,7 @@ bool run_campaign(
         options.state_directory);
     const keysearcher::NodeIdentity node = load_or_create_shared_node(
         options.state_directory / "node.identity");
+    log.status("Node UUID: " + node.node_id + ".");
 
     std::vector<std::future<bool>> executors;
     executors.reserve(executor_specs.size());

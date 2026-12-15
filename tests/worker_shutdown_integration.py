@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import http.server
 import json
-import pathlib
 import select
 import signal
 import subprocess
@@ -183,7 +182,7 @@ def main() -> int:
             command = [
                 sys.argv[1],
                 "--server", f"http://127.0.0.1:{server.server_port}",
-                "--state", str(pathlib.Path(temporary_directory) / "worker.db"),
+                "--state-dir", temporary_directory,
                 "--backend", "cpu",
                 "--cpu-threads", "1",
                 "--cpu-min-rate", "0",
@@ -225,6 +224,11 @@ def main() -> int:
             raise RuntimeError(f"second signal was not acknowledged:\n{stderr_text}")
         if "Shutdown complete." not in stderr_text:
             raise RuntimeError(f"clean shutdown was not confirmed:\n{stderr_text}")
+        if stderr_text.count("Node UUID: ") != 1:
+            raise RuntimeError(
+                "worker did not report exactly one node UUID:\n"
+                f"{stderr_text}"
+            )
         if "Received assignment 00000000-0000-4000-8000-000000000001" not in stderr_text:
             raise RuntimeError(f"assignment start was not reported:\n{stderr_text}")
         if "Released assignment 00000000-0000-4000-8000-000000000001" not in stderr_text:
