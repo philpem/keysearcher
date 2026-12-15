@@ -102,9 +102,18 @@ RUN find /AppDir -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
         /tmp/appimagetool --runtime-file /tmp/runtime-x86_64 \
         /AppDir /release/keysearcher-multigpu-x86_64.AppImage && \
     chmod 0755 /release/keysearcher-multigpu-x86_64.AppImage && \
-    env -u LD_LIBRARY_PATH -u LD_PRELOAD \
-        /release/keysearcher-multigpu-x86_64.AppImage \
-        --appimage-extract-and-run --list-devices && \
+    if ! env -u LD_LIBRARY_PATH -u LD_PRELOAD \
+            /release/keysearcher-multigpu-x86_64.AppImage \
+            --appimage-extract-and-run --list-devices \
+            >/tmp/device-list.stdout 2>/tmp/device-list.stderr; then \
+        cat /tmp/device-list.stdout; \
+        cat /tmp/device-list.stderr >&2; \
+        exit 1; \
+    fi && \
+    cat /tmp/device-list.stdout && \
+    cat /tmp/device-list.stderr >&2 && \
+    ! grep -Fq 'UR adapter initialization failed' \
+        /tmp/device-list.stderr && \
     cp /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
         /release/ && \
     cp packaging/multigpu/THIRD_PARTY.md /release/ && \

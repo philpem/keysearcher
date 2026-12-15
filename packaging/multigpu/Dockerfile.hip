@@ -37,11 +37,15 @@ RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
     python3 providers/hip/check_provider_elf.py \
         /build/libkeysearcher_gpu_hip.so
 
+# libamdhip opens COMGR by SONAME while creating a device, so it is invisible
+# to ELF dependency traversal. Name it as an additional closure root and keep
+# its licence beside the other packaged AMD runtime components.
 RUN install -d /release/amd /release/licenses && \
     install -m 0644 /build/libkeysearcher_gpu_hip.so \
         /release/libkeysearcher_gpu_hip.so && \
     python3 packaging/multigpu/collect-runtime.py \
-        /build/libkeysearcher_gpu_hip.so /release/amd && \
+        /build/libkeysearcher_gpu_hip.so /release/amd \
+        --include /opt/rocm/lib/libamd_comgr.so.3 && \
     curl --fail --location --show-error --silent \
         https://raw.githubusercontent.com/ROCm/hip/rocm-7.2.1/LICENSE.md \
         -o /release/licenses/AMD-HIP-MIT.txt && \
@@ -51,6 +55,10 @@ RUN install -d /release/amd /release/licenses && \
         https://raw.githubusercontent.com/ROCm/ROCR-Runtime/rocm-7.2.1/LICENSE.txt \
         -o /release/licenses/AMD-ROCr-NCSA.txt && \
     echo 'ffa5a77ce21419e276bd9068faec94333128e49e1c95426d9c1d35435e8fe835  /release/licenses/AMD-ROCr-NCSA.txt' \
+        | sha256sum --check --strict && \
+    install -m 0644 /opt/rocm/share/doc/amd_comgr/LICENSE.txt \
+        /release/licenses/AMD-COMGR-Apache-2.0-with-LLVM-exception.txt && \
+    echo '6ad4983498652cb8c73c70a705a0d9175c5e3ff5db93c799d8e09557a04af140  /release/licenses/AMD-COMGR-Apache-2.0-with-LLVM-exception.txt' \
         | sha256sum --check --strict && \
     install -m 0644 /usr/share/doc/libdrm2/copyright \
         /release/licenses/libdrm2-copyright.txt && \
@@ -62,6 +70,8 @@ RUN install -d /release/amd /release/licenses && \
         /release/licenses/libnuma1-copyright.txt && \
     install -m 0644 /usr/share/doc/zlib1g/copyright \
         /release/licenses/zlib1g-copyright.txt && \
+    install -m 0644 /usr/share/doc/libzstd1/copyright \
+        /release/licenses/libzstd1-copyright.txt && \
     install -m 0644 /usr/share/doc/libstdc++6/copyright \
         /release/licenses/libstdc++6-copyright.txt && \
     install -m 0644 /usr/share/doc/libgcc-s1/copyright \

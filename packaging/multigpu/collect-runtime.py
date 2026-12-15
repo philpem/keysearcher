@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Collect and relocate one provider's non-system ELF dependency closure.
 
-The provider itself is installed separately.  Dependencies reported by
-lddtree are copied by SONAME into one private directory, given an origin-only
-RUNPATH, and checked again after relocation.  glibc and its inseparable loader
-components remain host responsibilities; vendor GPU runtimes, libstdc++ and
-libgcc are package-owned.
+The provider itself is installed separately. Dependencies reported by lddtree
+are copied by SONAME into one private directory, given an origin-only RUNPATH,
+and checked again after relocation. Libraries opened dynamically must be named
+explicitly with --include because they are absent from the provider's ELF
+dependency table; each included library and its own dependency closure are
+packaged. Additional SDK dependency locations can be supplied with
+--search-dir without changing the assembled libraries' runtime search path.
+glibc and its inseparable loader components remain host
+responsibilities; vendor GPU runtimes, libstdc++ and libgcc are package-owned.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import pathlib
 import re
 import shutil
@@ -63,9 +68,23 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def dependency_paths(root: pathlib.Path) -> list[pathlib.Path]:
+def dependency_paths(
+    root: pathlib.Path, search_directories: list[pathlib.Path]
+) -> list[pathlib.Path]:
     """Return the resolved dependency closure, excluding the root ELF."""
-    lines = output("lddtree", "-l", str(root)).splitlines()
+    environment = os.environ.copy()
+    existing_search_path = environment.get("LD_LIBRARY_PATH")
+    search_path_parts = [str(path) for path in search_directories]
+    if existing_search_path:
+        search_path_parts.append(existing_search_path)
+    environment["LD_LIBRARY_PATH"] = os.pathsep.join(search_path_parts)
+    lines = subprocess.run(
+        ["lddtree", "-l", str(root)],
+        check=True,
+        env=environment,
+        text=True,
+        stdout=subprocess.PIPE,
+    ).stdout.splitlines()
     paths: list[pathlib.Path] = []
     for line in lines:
         candidate = pathlib.Path(line.strip())
@@ -79,7 +98,7 @@ def dependency_paths(root: pathlib.Path) -> list[pathlib.Path]:
 
 
 def copy_dependency(source: pathlib.Path, destination: pathlib.Path) -> None:
-    """Copy one non-system dependency under its declared ELF SONAME."""
+    """Stage one non-system dependency under its declared ELF SONAME."""
     name = soname(source)
     if name in SYSTEM_LIBRARIES:
         return
@@ -92,9 +111,19 @@ def copy_dependency(source: pathlib.Path, destination: pathlib.Path) -> None:
         return
     shutil.copyfile(source, target)
     target.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-    subprocess.run(
-        ["patchelf", "--set-rpath", "$ORIGIN", str(target)], check=True
-    )
+
+
+def relocate_dependencies(destination: pathlib.Path) -> None:
+    """Give each staged dependency an origin-only runtime search path."""
+    # Relocate only after the complete union has been staged. Duplicate SONAME
+    # checks compare original bytes and would otherwise compare a patched copy
+    # with an unmodified source reached through another included root.
+    for target in destination.iterdir():
+        if not target.is_file():
+            continue
+        subprocess.run(
+            ["patchelf", "--set-rpath", "$ORIGIN", str(target)], check=True
+        )
 
 
 def verify_closure(destination: pathlib.Path) -> None:
@@ -130,12 +159,40 @@ def write_manifest(destination: pathlib.Path) -> None:
 
 
 def main() -> int:
+    """Collect the linked closure plus explicitly named dynamic libraries."""
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=pathlib.Path)
     parser.add_argument("destination", type=pathlib.Path)
+    parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="ELF",
+        type=pathlib.Path,
+        help="also package a dynamically loaded ELF and its dependencies",
+    )
+    parser.add_argument(
+        "--search-dir",
+        action="append",
+        default=[],
+        metavar="DIRECTORY",
+        type=pathlib.Path,
+        help="add a directory while resolving dependency closures",
+    )
     arguments = parser.parse_args()
     if not arguments.root.is_file():
         raise CollectionError(f"root ELF is not a regular file: {arguments.root}")
+    for included in arguments.include:
+        if not included.is_file():
+            raise CollectionError(
+                f"included ELF is not a regular file: {included}"
+            )
+    for search_directory in arguments.search_dir:
+        if not search_directory.is_dir():
+            raise CollectionError(
+                "dependency search path is not a directory: "
+                f"{search_directory}"
+            )
     if arguments.destination.exists():
         if not arguments.destination.is_dir():
             raise CollectionError(
@@ -146,8 +203,14 @@ def main() -> int:
                 f"runtime destination is not empty: {arguments.destination}"
             )
     arguments.destination.mkdir(parents=True, exist_ok=True)
-    for dependency in dependency_paths(arguments.root):
-        copy_dependency(dependency, arguments.destination)
+    # Included roots are runtime dependencies in their own right. The primary
+    # root is installed separately by its provider packaging stage.
+    for included in arguments.include:
+        copy_dependency(included.resolve(), arguments.destination)
+    for root in [arguments.root, *arguments.include]:
+        for dependency in dependency_paths(root, arguments.search_dir):
+            copy_dependency(dependency, arguments.destination)
+    relocate_dependencies(arguments.destination)
     verify_closure(arguments.destination)
     write_manifest(arguments.destination)
     return 0
