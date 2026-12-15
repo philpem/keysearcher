@@ -119,10 +119,10 @@ The `Build release candidate` workflow checks out that tag and builds the core
 package. It then assembles the AMD and Intel beta providers in the pinned SDK
 containers and builds the CPU worker with the pinned Windows dependency
 manifest. Publication is atomic across all three builds: the workflow attaches
-the core archive, FPGA images, MultiGPU AppImage, Windows ZIP, SPDX inventory,
-third-party notices and checksums only after every build passes. It refuses a
-release which is not marked as a prerelease. Wait for that workflow to pass,
-then download and verify the candidate:
+the core archive, latest FPGA image, MultiGPU AppImage, Windows ZIP, SPDX
+inventory, third-party notices and checksums only after every build passes. It
+refuses a release which is not marked as a prerelease. Wait for that workflow
+to pass, then download and verify the candidate:
 
 ```sh
 package="keysearcher-${tag}-linux-x86_64"

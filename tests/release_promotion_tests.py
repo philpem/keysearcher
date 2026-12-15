@@ -16,13 +16,13 @@ import unittest
 ROOT = pathlib.Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts" / "validate-release-promotion.py"
 POLICY = ROOT / "packaging" / "release-qualification-policy.json"
-FPGA_BITFILE = (
+LEGACY_FPGA_BITFILE = (
     ROOT
     / "fpga"
     / "bitstreams"
     / "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
 )
-FPGA_V3_BITFILE = (
+FPGA_BITFILE = (
     ROOT
     / "fpga"
     / "bitstreams"
@@ -131,7 +131,8 @@ def qualification_report(kind: str, digest: str) -> dict:
 
 
 def create_archive(
-    directory: pathlib.Path, bitfile: pathlib.Path = FPGA_BITFILE
+    directory: pathlib.Path, bitfile: pathlib.Path = FPGA_BITFILE,
+    include_legacy_bitfile: bool = False,
 ) -> pathlib.Path:
     root = directory / "keysearcher-v1.2.3-linux-x86_64"
     root.mkdir()
@@ -146,16 +147,17 @@ def create_archive(
             bitfile,
             arcname=(
                 f"{root.name}/fpga/bitstreams/"
-                "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
-            ),
-        )
-        package.add(
-            FPGA_V3_BITFILE,
-            arcname=(
-                f"{root.name}/fpga/bitstreams/"
                 "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
             ),
         )
+        if include_legacy_bitfile:
+            package.add(
+                LEGACY_FPGA_BITFILE,
+                arcname=(
+                    f"{root.name}/fpga/bitstreams/"
+                    "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
+                ),
+            )
     return archive
 
 
@@ -309,6 +311,28 @@ class ReleasePromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(promotion.PromotionError, "wrong digest"):
             promotion.validate_evidence_set(
                 POLICY, bad_archive, TAG, SOURCE_REVISION, bad_reports
+            )
+
+    def test_archive_rejects_an_extra_legacy_fpga_bitfile(self) -> None:
+        legacy_directory = self.directory / "legacy-archive"
+        legacy_directory.mkdir()
+        legacy_archive = create_archive(
+            legacy_directory, include_legacy_bitfile=True
+        )
+        legacy_digest = hashlib.sha256(legacy_archive.read_bytes()).hexdigest()
+        legacy_reports = [
+            write_report(
+                self.directory,
+                f"legacy-{kind}",
+                qualification_report(kind, legacy_digest),
+            )
+            for kind in ("cpu", "cuda", "fpga")
+        ]
+        with self.assertRaisesRegex(
+            promotion.PromotionError, "FPGA bitfiles differ from policy"
+        ):
+            promotion.validate_evidence_set(
+                POLICY, legacy_archive, TAG, SOURCE_REVISION, legacy_reports
             )
 
     def test_policy_schema_requires_identity_and_archive_controls(self) -> None:
