@@ -24,20 +24,7 @@ def main() -> int:
     parser.add_argument("output", type=pathlib.Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--source-revision", required=True)
-    parser.add_argument(
-        "--provider",
-        action="append",
-        choices=("amd", "intel"),
-        dest="providers",
-        help="record only this provider (repeatable; default: both)",
-    )
-    parser.add_argument(
-        "--package-name",
-        choices=("amd-cuda", "multigpu"),
-        default="multigpu",
-    )
     arguments = parser.parse_args()
-    selected_providers = set(arguments.providers or ("amd", "intel"))
 
     files = []
     for path in sorted(arguments.appdir.rglob("*")):
@@ -77,13 +64,11 @@ def main() -> int:
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
-        "name": (
-            f"keysearcher-{arguments.version}-{arguments.package_name}-appimage"
-        ),
+        "name": f"keysearcher-{arguments.version}-multigpu-appimage",
         "documentNamespace": (
             "https://github.com/philpem/keysearcher/spdx/"
             + arguments.source_revision
-            + f"/{arguments.package_name}-appimage-"
+            + "/multigpu-appimage-"
             + verification_code
         ),
         "creationInfo": {
@@ -94,7 +79,7 @@ def main() -> int:
         },
         "packages": [
             {
-                "name": f"keysearcher-{arguments.package_name}-appimage",
+                "name": "keysearcher-multigpu-appimage",
                 "SPDXID": "SPDXRef-Package-Keysearcher",
                 "versionInfo": arguments.version,
                 "downloadLocation": "NOASSERTION",
@@ -117,32 +102,25 @@ def main() -> int:
             for entry in files
         ],
     }
-    components = []
-    if "amd" in selected_providers:
-        components.append(
-            (
-                "AMD HIP runtime closure",
-                "7.2.1",
-                "NOASSERTION",
-                "https://github.com/ROCm/hip",
-            )
-        )
-    if "intel" in selected_providers:
-        components.append(
-            (
-                "Intel DPC++ SYCL runtime",
-                "2026.2.1",
-                "NOASSERTION",
-                "https://www.intel.com/content/www/us/en/developer/tools/oneapi/dpc-compiler-download.html",
-            )
-        )
-    components.append(
+    components = (
+        (
+            "AMD HIP runtime closure",
+            "7.2.1",
+            "NOASSERTION",
+            "https://github.com/ROCm/hip",
+        ),
+        (
+            "Intel DPC++ SYCL runtime",
+            "2026.2.1",
+            "NOASSERTION",
+            "https://www.intel.com/content/www/us/en/developer/tools/oneapi/dpc-compiler-download.html",
+        ),
         (
             "AppImage type-2 runtime",
             "20251108",
             "MIT",
             "https://github.com/AppImage/type2-runtime",
-        )
+        ),
     )
     for index, (name, version, license_id, source) in enumerate(components):
         identifier = f"SPDXRef-Dependency-{index}"
