@@ -64,6 +64,7 @@ constexpr std::string_view kDefaultServer =
 struct HttpResponse {
     long status;
     std::string body;
+    std::string operation;
 };
 
 class TransientHttpFailure : public std::runtime_error {
@@ -381,13 +382,16 @@ public:
                        single_attempt ? kShutdownHttpRequest : kNormalHttpRequest);
     }
 
-    HttpResponse get(std::string_view path, bool single_attempt = false) const
+    HttpResponse get(std::string_view operation, std::string_view path,
+                     bool single_attempt = false) const
     {
         const HttpRequestPolicy& policy = single_attempt ? kShutdownHttpRequest
                                                          : kNormalHttpRequest;
-        HttpResponse response = perform(path, {}, "GET", true, {}, policy);
+        HttpResponse response = perform(operation, path, {}, "GET", true, {},
+                                        policy);
         if (keysearcher::http_retry::is_transient_status(response.status)) {
-            throw TransientHttpFailure("control plane returned transient HTTP " +
+            throw TransientHttpFailure("Request " + std::string(operation) +
+                                       " received transient HTTP " +
                                        std::to_string(response.status));
         }
         return response;
@@ -398,11 +402,12 @@ public:
     {
         const HttpRequestPolicy& policy = single_attempt ? kShutdownHttpRequest
                                                          : kNormalHttpRequest;
-        HttpResponse response = perform(request.path, request.body,
-                                        request.method.c_str(), true,
+        HttpResponse response = perform(request.operation, request.path,
+                                        request.body, request.method.c_str(), true,
                                         request.idempotency_key, policy);
         if (keysearcher::http_retry::is_transient_status(response.status)) {
-            throw TransientHttpFailure("control plane returned transient HTTP " +
+            throw TransientHttpFailure("Request " + request.operation +
+                                       " received transient HTTP " +
                                        std::to_string(response.status));
         }
         return response;
@@ -448,9 +453,10 @@ private:
         const std::string key = state_.idempotency_key(
             operation, method, path, body, uuid_v4());
         const HttpResponse response =
-            perform(path, body, method, authenticate, key, policy);
+            perform(operation, path, body, method, authenticate, key, policy);
         if (keysearcher::http_retry::is_transient_status(response.status)) {
-            throw TransientHttpFailure("control plane returned transient HTTP " +
+            throw TransientHttpFailure("Request " + std::string(operation) +
+                                       " received transient HTTP " +
                                        std::to_string(response.status));
         }
         if (!keysearcher::http_retry::is_transient_status(response.status)) {
@@ -459,7 +465,8 @@ private:
         return response;
     }
 
-    HttpResponse perform(std::string_view path, std::string_view body,
+    HttpResponse perform(std::string_view operation, std::string_view path,
+                         std::string_view body,
                          const char* method, bool authenticate,
                          std::string_view idempotency_key,
                          const HttpRequestPolicy& policy =
@@ -511,11 +518,12 @@ private:
                 keysearcher::http_retry::action(
                     attempt, policy.maximum_attempts, result, status);
             if (action == keysearcher::http_retry::Action::return_response) {
-                return {status, std::move(response_body)};
+                return {status, std::move(response_body), std::string(operation)};
             }
             if (action == keysearcher::http_retry::Action::fail_transport) {
-                const std::string message = std::string("HTTP ") + method +
-                    " failed after " + std::to_string(attempt) + " attempt" +
+                const std::string message = "Request " +
+                    std::string(operation) + " (HTTP " + method +
+                    ") failed after " + std::to_string(attempt) + " attempt" +
                     (attempt == 1U ? "" : "s") + ": " +
                     curl_easy_strerror(result);
                 if (keysearcher::http_retry::is_transient_transport_failure(
@@ -528,11 +536,12 @@ private:
             const std::chrono::seconds retry_delay =
                 keysearcher::http_retry::delay(attempt, retry_after_seconds);
             std::ostringstream message;
-            message << "HTTP " << method << " transient ";
+            message << "Request " << operation << " (HTTP " << method << ") ";
             if (result == CURLE_OK) {
-                message << "response " << status;
+                message << "received transient response " << status;
             } else {
-                message << "transport failure " << static_cast<int>(result);
+                message << "had a transient transport failure: "
+                        << curl_easy_strerror(result);
             }
             message << " on attempt " << attempt << "/"
                     << policy.maximum_attempts
@@ -560,12 +569,41 @@ std::string hex_key(const keysearcher::cmd05::Key& key)
     return output.str();
 }
 
+std::string format_count(std::uint64_t value)
+{
+    std::string formatted = std::to_string(value);
+    for (std::size_t position = formatted.size(); position > 3U;
+         position -= 3U) {
+        formatted.insert(position - 3U, 1U, ',');
+    }
+    return formatted;
+}
+
+std::string single_line_excerpt(std::string_view text)
+{
+    constexpr std::size_t kMaximumExcerptLength = 512U;
+    std::string excerpt(text.substr(0U, kMaximumExcerptLength));
+    for (char& character : excerpt) {
+        if (character == '\r' || character == '\n') {
+            character = ' ';
+        }
+    }
+    if (text.size() > kMaximumExcerptLength) {
+        excerpt += "...";
+    }
+    return excerpt;
+}
+
 void require_status(const HttpResponse& response, long first, long second = -1)
 {
     if (response.status != first && response.status != second) {
-        throw std::runtime_error("server returned HTTP " +
-                                 std::to_string(response.status) + ": " +
-                                 response.body);
+        std::string message = "Request " + response.operation +
+                              " failed: server returned HTTP " +
+                              std::to_string(response.status);
+        if (!response.body.empty()) {
+            message += ": " + single_line_excerpt(response.body);
+        }
+        throw std::runtime_error(message);
     }
 }
 
@@ -619,7 +657,7 @@ public:
                                                        log_, context_, backend_,
                                                        display_name);
         log_.status(context_, "Benchmarked " + std::string(backend_.kind()) +
-                                  " backend at " + std::to_string(rate) +
+                                  " backend at " + format_count(rate) +
                                   " candidates/s.");
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
@@ -783,13 +821,13 @@ public:
             average_rate(result.candidates_tested, reported_elapsed);
         log_.status(context_,
                     "Completed assignment " + assignment->assignment_id + ": " +
-                        std::to_string(total_candidates) + " total candidates; " +
-                        std::to_string(result.candidates_tested) +
+                        format_count(total_candidates) + " total candidates; " +
+                        format_count(result.candidates_tested) +
                         " searched in this run in " +
                         std::to_string(reported_elapsed) + " ms (" +
-                        std::to_string(measured_rate) +
+                        format_count(measured_rate) +
                         " candidates/s); found " +
-                        std::to_string(active_candidates_found_) + ".");
+                        format_count(active_candidates_found_) + ".");
         return AssignmentResult::completed;
     }
 
@@ -1025,7 +1063,7 @@ private:
             state_.clear_assignment();
             log_.status(context_, "Released assignment " +
                                       assignment.assignment_id + " after " +
-                                      std::to_string(active_candidates_tested_) +
+                                      format_count(active_candidates_tested_) +
                                       " completed candidates.");
         } catch (const std::exception& error) {
             log_.warning(context_, "Could not release assignment " +
@@ -1051,7 +1089,8 @@ private:
         }
         const HttpResponse response = wait_for_control_plane(
             [&](bool single_attempt) {
-                return http_.get(assignment_path(*assignment), single_attempt);
+                return http_.get("recover-assignment",
+                                 assignment_path(*assignment), single_attempt);
             });
         require_status(response, 200);
         const std::string remote_state =
@@ -1071,7 +1110,7 @@ private:
         }
         log_.status(context_, "Resuming assignment " + assignment->assignment_id +
                                   " after " +
-                                  std::to_string(assignment->groups_completed) +
+                                  format_count(assignment->groups_completed) +
                                   " completed fibre groups.");
         return assignment;
     }
@@ -1108,10 +1147,10 @@ private:
             log_.status(
                 context_, "Received assignment " + assignment.assignment_id +
                               ": " +
-                              std::to_string(assignment.end_group -
-                                             assignment.first_group) +
+                              format_count(assignment.end_group -
+                                           assignment.first_group) +
                               " fibre groups, " +
-                              std::to_string(assignment.candidate_count) +
+                              format_count(assignment.candidate_count) +
                               " candidates.");
             return assignment;
         }
@@ -1264,8 +1303,9 @@ private:
         message << "Assignment " << current_assignment_->assignment_id << ": "
                 << std::fixed << std::setprecision(1)
                 << static_cast<double>(completion) << "% complete ("
-                << active_candidates_tested_ << " of " << candidate_count
-                << " candidates; " << rate << " candidates/s).";
+                << format_count(active_candidates_tested_) << " of "
+                << format_count(candidate_count) << " candidates; "
+                << format_count(rate) << " candidates/s).";
         log_.status(context_, message.str());
     }
 
@@ -1769,9 +1809,11 @@ std::string self_test_summary(
         output << " for device " << stable_id;
     }
     output << ": found the known key ("
-           << positive.candidates_found << " of " << positive.candidates_tested
+           << format_count(positive.candidates_found) << " of "
+           << format_count(positive.candidates_tested)
            << " candidates) and correctly rejected the absent key ("
-           << negative.candidates_found << " of " << negative.candidates_tested
+           << format_count(negative.candidates_found) << " of "
+           << format_count(negative.candidates_tested)
            << " candidates matched). Backend implementation: "
            << backend.backend_version() << '.';
     return output.str();
@@ -1783,11 +1825,12 @@ std::string randomized_self_test_summary(
     std::ostringstream output;
     output << "Randomized maximum-workload diagnostic passed: found the known "
               "key ("
-           << report.positive.candidates_found << " of "
-           << report.positive.candidates_tested
+           << format_count(report.positive.candidates_found) << " of "
+           << format_count(report.positive.candidates_tested)
            << " candidates) and correctly rejected the absent key ("
-           << report.negative.candidates_found << " of "
-           << report.negative.candidates_tested << " candidates matched).";
+           << format_count(report.negative.candidates_found) << " of "
+           << format_count(report.negative.candidates_tested)
+           << " candidates matched).";
     return output.str();
 }
 
@@ -1864,24 +1907,24 @@ void report_fpga_telemetry(
         const std::optional<keysearcher::FpgaTelemetry> telemetry =
             fpga->telemetry();
         if (!telemetry) {
+            log.status(presentation.display_name,
+                       "FPGA telemetry has not produced a sample yet.");
             return;
         }
         std::ostringstream output;
-        output << "FPGA_TELEMETRY"
-               << "\tname=" << executor.instance_name
-               << "\tstatus=0x" << std::hex << std::setfill('0')
-               << std::setw(2) << static_cast<unsigned>(telemetry->status)
-               << "\tstatus_names=" << fpga_telemetry_status(telemetry->status)
-               << std::dec << "\tsample=" << telemetry->sample_counter
-               << "\ttemperature_raw=0x" << std::hex << std::setw(4)
-               << telemetry->temperature_raw
-               << "\tvccint_raw=0x" << std::setw(4) << telemetry->vccint_raw
-               << "\tvccaux_raw=0x" << std::setw(4) << telemetry->vccaux_raw
-               << std::dec << std::fixed << std::setprecision(2)
-               << "\ttemperature_c=" << telemetry->temperature_celsius
+        output << "FPGA telemetry sample " << telemetry->sample_counter << ": "
+               << std::fixed << std::setprecision(2)
+               << telemetry->temperature_celsius << " C, "
                << std::setprecision(3)
-               << "\tvccint_v=" << telemetry->vccint_volts
-               << "\tvccaux_v=" << telemetry->vccaux_volts;
+               << "VCCINT " << telemetry->vccint_volts << " V, VCCAUX "
+               << telemetry->vccaux_volts << " V; status "
+               << fpga_telemetry_status(telemetry->status)
+               << " (raw status 0x" << std::hex << std::setfill('0')
+               << std::setw(2) << static_cast<unsigned>(telemetry->status)
+               << ", temperature 0x" << std::setw(4)
+               << telemetry->temperature_raw << ", VCCINT 0x" << std::setw(4)
+               << telemetry->vccint_raw << ", VCCAUX 0x" << std::setw(4)
+               << telemetry->vccaux_raw << ").";
         log.status(presentation.display_name, output.str());
     } catch (const std::exception& error) {
         log.warning(presentation.display_name,
@@ -2162,6 +2205,8 @@ bool run_field_diagnostics(
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
     const keysearcher::GpuProviderRegistry& gpu_providers)
 {
+    log.status("Running offline GPU field diagnostics; no results will be "
+               "uploaded automatically.");
     keysearcher::FieldDiagnosticBundle bundle{
         diagnostic_capture_time(), "fail", std::string(kWorkerVersion),
         std::string(kSourceRevision),
@@ -2177,11 +2222,16 @@ bool run_field_diagnostics(
             continue;
         }
         ++selected_count;
+        log.status(device.display_name,
+                   "Running field-diagnostic conformance checks...");
         const keysearcher::ExecutorSpec executor{
             "diagnostic-gpu", keysearcher::BackendKind::gpu, 0U, false,
             0U, true, device.reference, std::nullopt};
+        keysearcher::DelayedProgress first_progress(
+            log, device.display_name, "Field-diagnostic conformance checks");
         const DiagnosticAttempt first =
             run_field_diagnostic_attempt(executor, gpu_providers);
+        first_progress.complete();
         keysearcher::FieldDiagnosticExecutor report;
         report.provider_kind = device.reference.provider_name;
         report.device_class = keysearcher::diagnostic_device_class(
@@ -2199,6 +2249,8 @@ bool run_field_diagnostics(
         if (first.report) {
             report.status = "pass";
             report.repeatability = "not_repeated_first_run_passed";
+            log.status(device.display_name,
+                       "Field-diagnostic conformance checks passed.");
         } else {
             passed = false;
             report.status = "fail";
@@ -2206,8 +2258,15 @@ bool run_field_diagnostics(
             report.failure_class =
                 classify_field_diagnostic_failure(first);
             report.error_chain = first.errors;
+            log.warning(device.display_name,
+                        "The first field-diagnostic run failed; repeating it "
+                        "with a fresh backend to determine repeatability.");
+            keysearcher::DelayedProgress repeated_progress(
+                log, device.display_name,
+                "Repeated field-diagnostic conformance checks");
             const DiagnosticAttempt repeated =
                 run_field_diagnostic_attempt(executor, gpu_providers);
+            repeated_progress.complete();
             report.repeated_run = repeated.report;
             report.repeated_run_duration_ms = repeated.duration_ms;
             report.error_chain.insert(report.error_chain.end(),
@@ -2216,11 +2275,18 @@ bool run_field_diagnostics(
             report.repeatability = repeated.report
                 ? "not_reproduced_on_fresh_backend"
                 : "reproduced_on_fresh_backend";
+            log.warning(device.display_name,
+                        repeated.report
+                            ? "The failure did not recur; both attempts are "
+                              "recorded in the bundle."
+                            : "The failure recurred and is recorded in the "
+                              "bundle.");
         }
         bundle.executors.push_back(std::move(report));
     }
     if (selected_count == 0U) {
         passed = false;
+        log.warning("No compatible GPU was available for field diagnostics.");
         bundle.discovery_diagnostics.push_back(
             options.executor_selection.gpu_ids.empty()
                 ? "no compatible GPU was discovered"
@@ -2355,11 +2421,11 @@ bool run_executor(const ExecutorRun& run)
                 run.executor.required);
         if (admission != keysearcher::CpuAdmissionDecision::admit) {
             const std::string reason =
-                "CPU benchmark " + std::to_string(*measured_rate) +
+                "CPU benchmark " + format_count(*measured_rate) +
                 " candidates/s across " +
                 std::to_string(run.executor.cpu_threads) +
                 " configured thread(s) is below the aggregate minimum " +
-                std::to_string(run.executor.minimum_rate) + " candidates/s";
+                format_count(run.executor.minimum_rate) + " candidates/s";
             if (admission == keysearcher::CpuAdmissionDecision::reject) {
                 throw std::runtime_error(reason);
             }
@@ -2473,6 +2539,19 @@ void report_campaign_configuration(keysearcher::OperatorLog& log,
                (executor_count == 1U ? "." : "s."));
 }
 
+std::string gpu_discovery_message(std::string_view detail)
+{
+    if (detail.find("CUDA driver version is insufficient") !=
+        std::string_view::npos) {
+        return "CUDA is installed, but the NVIDIA driver is too old for this "
+               "Keysearcher build. Update the driver or use CPU-only mode; "
+               "continuing without CUDA devices. Details: " +
+               std::string(detail);
+    }
+    return "An optional GPU provider could not be used; continuing discovery "
+           "with the remaining devices. Details: " + std::string(detail);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -2499,7 +2578,7 @@ int main(int argc, char** argv)
             ? discover_gpu_providers()
             : keysearcher::GpuProviderRegistry::from_builtin({});
         for (const std::string& warning : gpu_providers.warnings()) {
-            log.warning("GPU discovery: " + warning);
+            log.warning("GPU discovery: " + gpu_discovery_message(warning));
         }
         const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus =
             gpu_providers.devices();
