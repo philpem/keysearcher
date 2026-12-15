@@ -8,10 +8,14 @@
  */
 #include <keysearcher/cuda_backend.hpp>
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -58,6 +62,15 @@ SearchEvidence search_with_evidence(
         first_group, end_group, target, CandidateCollector(evidence),
         ProgressCollector(evidence));
     return evidence;
+}
+
+void ignore_candidate(const keysearcher::cmd05::Key&)
+{
+}
+
+void fail_progress(std::uint64_t)
+{
+    throw std::runtime_error("intentional progress callback failure");
 }
 
 bool validate_common_evidence(
@@ -181,6 +194,50 @@ bool test_maximum_multi_launch_fibre(const keysearcher::SearchBackend& backend)
     return true;
 }
 
+bool test_callback_failure_releases_device_memory(
+    const keysearcher::SearchBackend& backend)
+{
+    constexpr unsigned kFailureCount = 16U;
+    constexpr std::size_t kAllocatorTolerance = 2U * 1024U * 1024U;
+    constexpr std::string_view kExpectedFailure =
+        "intentional progress callback failure";
+    const keysearcher::cmd05::Output target =
+        keysearcher::cmd05::transform(keysearcher::cmd05::Key{});
+
+    std::size_t free_before = 0U;
+    std::size_t total_memory = 0U;
+    if (cudaMemGetInfo(&free_before, &total_memory) != cudaSuccess) {
+        std::cerr << "cannot inspect CUDA memory before failure test\n";
+        return false;
+    }
+    for (unsigned failure = 0U; failure < kFailureCount; ++failure) {
+        try {
+            backend.search(
+                255U, 257U, target, ignore_candidate, fail_progress);
+            std::cerr << "CUDA search ignored a progress callback failure\n";
+            return false;
+        } catch (const std::runtime_error& error) {
+            if (error.what() != kExpectedFailure) {
+                std::cerr << "CUDA callback failure changed diagnostic: "
+                          << error.what() << '\n';
+                return false;
+            }
+        }
+    }
+
+    std::size_t free_after = 0U;
+    if (cudaMemGetInfo(&free_after, &total_memory) != cudaSuccess) {
+        std::cerr << "cannot inspect CUDA memory after failure test\n";
+        return false;
+    }
+    if (free_before > free_after + kAllocatorTolerance) {
+        std::cerr << "CUDA callback failures leaked "
+                  << (free_before - free_after) << " bytes of device memory\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -208,7 +265,8 @@ int main()
 
     if (!test_single_candidate_boundary(*backend) ||
         !test_small_multi_fibre_interval(*backend) ||
-        !test_maximum_multi_launch_fibre(*backend)) {
+        !test_maximum_multi_launch_fibre(*backend) ||
+        !test_callback_failure_releases_device_memory(*backend)) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
