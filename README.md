@@ -472,11 +472,14 @@ completed dependency work. No removed or experimental GitHub Actions vcpkg
 backend is used.
 
 Use `--register-only` when an administrator needs to mark a project-controlled
-executor as trusted before it begins work. A normal invocation benchmarks once,
-then requests assignments until it is stopped. `--once` retains the one-assignment
-mode for scripts and controlled tests. If the process fails unexpectedly, the next
-invocation checks the server and resumes its stored assignment at the next complete
-fibre boundary. Expired assignments are still completed as useful late evidence.
+executor as trusted before it begins work. The worker prints `Node UUID:` once
+after loading or creating its durable identity; give that UUID to the
+administrator performing the trust operation. A normal invocation benchmarks
+once, then requests assignments until it is stopped. `--once` retains the
+one-assignment mode for scripts and controlled tests. If the process fails
+unexpectedly, the next invocation checks the server and resumes its stored
+assignment at the next complete fibre boundary. Expired assignments are still
+completed as useful late evidence.
 
 The first Ctrl-C or `SIGTERM` requests a draining shutdown: the worker acknowledges
 the request, finishes each active assignment and reports its result before exiting.

@@ -261,6 +261,15 @@ def main() -> int:
         if "Control plane unavailable" not in stderr or \
                 "Control plane connection restored" not in stderr:
             raise RuntimeError(f"worker did not report outage transitions:\n{stderr}")
+        node_lines = [
+            line for line in stderr.splitlines()
+            if line.startswith("Node UUID: ")
+        ]
+        if len(node_lines) != 2 or len(set(node_lines)) != 1:
+            raise RuntimeError(
+                "worker did not report one stable node UUID per process:\n"
+                f"{stderr}"
+            )
         expected_messages = (
             "Received assignment 00000000-0000-4000-8000-000000000001",
             "Server acknowledged candidate 00000000000000.",

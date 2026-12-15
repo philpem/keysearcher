@@ -1,0 +1,63 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Durable campaign protocol session for one executor. The worker persists
+ * assignments and evidence before network submission, replays exact requests
+ * after outages and observes abandonment only at durable progress boundaries.
+ */
+#ifndef KEYSEARCHER_CAMPAIGN_WORKER_HPP
+#define KEYSEARCHER_CAMPAIGN_WORKER_HPP
+
+#include <keysearcher/search_backend.hpp>
+
+#include "operator_log.hpp"
+#include "worker_state.hpp"
+
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace keysearcher::worker {
+
+class IdleShutdown : public std::exception {
+public:
+    const char* what() const noexcept override;
+};
+
+/* One executor's durable control-plane session. The referenced state, backend
+ * and log must outlive this object; assignment progress and evidence are
+ * persisted before the corresponding network requests are attempted. */
+class CampaignWorker {
+public:
+    enum class AssignmentResult {
+        no_work,
+        completed,
+        abandoned,
+    };
+
+    CampaignWorker(std::string server, WorkerIdentity identity,
+                   WorkerState& state, const SearchBackend& backend,
+                   OperatorLog& log, std::string context);
+    ~CampaignWorker();
+
+    CampaignWorker(const CampaignWorker&) = delete;
+    CampaignWorker& operator=(const CampaignWorker&) = delete;
+
+    void register_worker();
+    void report_benchmark(
+        std::string_view display_name,
+        std::optional<std::uint64_t> measured_rate = std::nullopt);
+    bool replay_deferred_reports();
+    AssignmentResult run_assignment();
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace keysearcher::worker
+
+#endif

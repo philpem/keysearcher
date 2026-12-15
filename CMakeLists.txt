@@ -446,7 +446,16 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     keysearcher_enable_warnings(keysearcher_worker_protocol)
 
-    add_executable(keysearcher_worker src/worker.cpp)
+    add_executable(keysearcher_worker
+        src/campaign_runner.cpp
+        src/campaign_worker.cpp
+        src/field_diagnostic_runner.cpp
+        src/worker.cpp
+        src/worker_cli.cpp
+        src/worker_diagnostics.cpp
+        src/worker_identity.cpp
+        src/worker_http.cpp
+    )
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
     target_compile_definitions(keysearcher_worker PRIVATE
         KEYSEARCHER_VERSION="${KEYSEARCHER_VERSION}"

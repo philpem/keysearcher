@@ -1,0 +1,292 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Campaign resource ownership and executor concurrency. Provider discovery and
+ * option parsing are completed by the application before entering this module.
+ */
+#include "campaign_runner.hpp"
+
+#include <keysearcher/backend_self_test.hpp>
+
+#include "campaign_worker.hpp"
+#include "delayed_progress.hpp"
+#include "platform.hpp"
+#include "worker_diagnostics.hpp"
+#include "worker_format.hpp"
+#include "worker_http.hpp"
+#include "worker_identity.hpp"
+#include "worker_state.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <future>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace keysearcher::worker {
+namespace {
+
+class SelfTestProgressObserver {
+public:
+    SelfTestProgressObserver(keysearcher::DelayedProgress& progress,
+                             unsigned completed_before_phase,
+                             unsigned phase_steps, unsigned total_steps)
+        : progress_(progress), completed_before_phase_(completed_before_phase),
+          phase_steps_(phase_steps), total_steps_(total_steps)
+    {
+    }
+
+    void operator()(unsigned completed, unsigned phase_steps) const
+    {
+        if (phase_steps != phase_steps_ || completed > phase_steps_) {
+            throw std::logic_error(
+                "backend self-test reported invalid vector progress");
+        }
+        progress_.update(completed_before_phase_ + completed, total_steps_);
+    }
+
+private:
+    keysearcher::DelayedProgress& progress_;
+    unsigned completed_before_phase_;
+    unsigned phase_steps_;
+    unsigned total_steps_;
+};
+
+struct ExecutorRun {
+    std::string server;
+    std::filesystem::path state_path;
+    keysearcher::ExecutorSpec executor;
+    ExecutorPresentation presentation;
+    // run_campaign() owns this immutable registry until every executor future
+    // joins, so executor tasks may retain a non-owning pointer.
+    const keysearcher::GpuProviderRegistry* gpu_providers;
+    keysearcher::OperatorLog* log;
+    std::optional<keysearcher::NodeIdentity> shared_node;
+    bool register_only;
+    bool once;
+};
+
+bool wait_for_work_or_shutdown()
+{
+    constexpr unsigned kWaitIntervals = 150U;
+    constexpr auto kWaitInterval = std::chrono::milliseconds(200);
+    for (unsigned interval = 0U; interval < kWaitIntervals; ++interval) {
+        if (keysearcher::platform::shutdown_request() !=
+            keysearcher::platform::ShutdownRequest::none) {
+            return false;
+        }
+        std::this_thread::sleep_for(kWaitInterval);
+    }
+    return true;
+}
+
+void report_shutdown_complete(keysearcher::OperatorLog& log)
+{
+    if (keysearcher::platform::shutdown_request() !=
+        keysearcher::platform::ShutdownRequest::none) {
+        log.status("Shutdown complete.");
+    }
+}
+
+bool run_executor(const ExecutorRun& run)
+{
+    keysearcher::OperatorLog& log = *run.log;
+    const std::string& context = run.presentation.display_name;
+    report_startup_diagnostic(log, run.executor, run.presentation);
+    if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
+        keysearcher::platform::apply_cpu_priority(
+            run.executor.cpu_idle_priority);
+    }
+    const std::unique_ptr<keysearcher::SearchBackend> backend =
+        make_backend(run.executor, *run.gpu_providers);
+    report_fpga_telemetry(log, run.executor, run.presentation, *backend);
+    const unsigned diagnostic_steps =
+        keysearcher::kBackendSmokeSelfTestVectorCount +
+        (run.executor.backend_kind == keysearcher::BackendKind::gpu
+             ? keysearcher::kBackendRandomizedSelfTestVectorCount
+             : 0U);
+    keysearcher::DelayedProgress diagnostic_progress(
+        log, context, "Startup diagnostics");
+    const keysearcher::BackendSelfTestReport self_test =
+        keysearcher::run_backend_self_test(
+            *backend,
+            SelfTestProgressObserver(
+                diagnostic_progress, 0U,
+                keysearcher::kBackendSmokeSelfTestVectorCount,
+                diagnostic_steps));
+    const std::optional<keysearcher::BackendSelfTestReport>
+        randomized_self_test = qualify_gpu_backend(
+            run.executor, *backend,
+            SelfTestProgressObserver(
+                diagnostic_progress,
+                keysearcher::kBackendSmokeSelfTestVectorCount,
+                keysearcher::kBackendRandomizedSelfTestVectorCount,
+                diagnostic_steps));
+    diagnostic_progress.complete();
+    log.status(context, self_test_summary(run.presentation.stable_id, *backend,
+                                          self_test));
+    if (randomized_self_test) {
+        log.status(context,
+                   randomized_self_test_summary(*randomized_self_test));
+    }
+    std::optional<std::uint64_t> measured_rate;
+    if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
+        measured_rate = benchmark_backend(
+            log, context, *backend, run.presentation.display_name);
+        const keysearcher::CpuAdmissionDecision admission =
+            keysearcher::evaluate_cpu_admission(
+                *measured_rate, run.executor.minimum_rate,
+                run.executor.required);
+        if (admission != keysearcher::CpuAdmissionDecision::admit) {
+            const std::string reason =
+                "CPU benchmark " + format_count(*measured_rate) +
+                " candidates/s across " +
+                std::to_string(run.executor.cpu_threads) +
+                " configured thread(s) is below the aggregate minimum " +
+                format_count(run.executor.minimum_rate) + " candidates/s";
+            if (admission == keysearcher::CpuAdmissionDecision::reject) {
+                throw std::runtime_error(reason);
+            }
+            log.status(context, "Skipping CPU executor: " + reason + ".");
+            return false;
+        }
+    }
+    keysearcher::WorkerState state(run.state_path);
+    const keysearcher::WorkerIdentity identity =
+        load_or_create_identity(state, backend->kind(), run.shared_node);
+    if (!run.shared_node) {
+        log.status("Node UUID: " + identity.node_id + ".");
+    }
+    CampaignWorker worker(run.server, identity, state, *backend, log, context);
+    try {
+        worker.register_worker();
+        log.status(context, "Registered node " + identity.node_id +
+                                ", executor " + identity.executor_id + ".");
+        if (!run.register_only) {
+            const bool benchmark_replayed = worker.replay_deferred_reports();
+            if (!benchmark_replayed) {
+                worker.report_benchmark(
+                    run.presentation.display_name, measured_rate);
+            }
+            for (;;) {
+                if (keysearcher::platform::shutdown_request() !=
+                    keysearcher::platform::ShutdownRequest::none) {
+                    break;
+                }
+                const CampaignWorker::AssignmentResult result =
+                    worker.run_assignment();
+                if (result == CampaignWorker::AssignmentResult::abandoned ||
+                    run.once ||
+                    keysearcher::platform::shutdown_request() !=
+                        keysearcher::platform::ShutdownRequest::none) {
+                    break;
+                }
+                if (result == CampaignWorker::AssignmentResult::no_work &&
+                    !wait_for_work_or_shutdown()) {
+                    break;
+                }
+            }
+        }
+    } catch (const IdleShutdown&) {
+        // A signal while no assignment is computing is a successful, normal
+        // drain even if the control plane happens to be unavailable.
+    }
+    return true;
+}
+
+void report_campaign_configuration(keysearcher::OperatorLog& log,
+                                   const Options& options,
+                                   std::size_t executor_count)
+{
+    log.status("Server: " + options.server);
+    const std::filesystem::path& state_location = options.state_path.empty()
+        ? options.state_directory
+        : options.state_path;
+    log.status("State: " + state_location.string());
+    log.status("Selected " + std::to_string(executor_count) + " executor" +
+               (executor_count == 1U ? "." : "s."));
+}
+
+
+}  // namespace
+
+bool run_campaign(
+    OperatorLog& log, const Options& options,
+    const std::vector<ExecutorSpec>& executor_specs,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers)
+{
+    if (!options.state_path.empty() && executor_specs.size() != 1U) {
+        throw std::invalid_argument(
+            "multiple executors require --state-dir instead of --state");
+    }
+
+    const CurlRuntime curl_runtime;
+    keysearcher::platform::install_shutdown_handlers();
+    report_campaign_configuration(log, options, executor_specs.size());
+
+    if (!options.state_path.empty()) {
+        const bool admitted = run_executor(ExecutorRun{
+            options.server,
+            options.state_path,
+            executor_specs.front(),
+            describe_executor(executor_specs.front(), discovered_gpus),
+            &gpu_providers,
+            &log,
+            std::nullopt,
+            options.register_only,
+            options.once,
+        });
+        report_shutdown_complete(log);
+        return admitted;
+    }
+
+    keysearcher::platform::prepare_private_state_directory(
+        options.state_directory);
+    const keysearcher::NodeIdentity node = load_or_create_shared_node(
+        options.state_directory / "node.identity");
+    log.status("Node UUID: " + node.node_id + ".");
+
+    std::vector<std::future<bool>> executors;
+    executors.reserve(executor_specs.size());
+    for (const keysearcher::ExecutorSpec& executor : executor_specs) {
+        const ExecutorRun run{
+            options.server,
+            options.state_directory /
+                ("executor-" + executor.instance_name + ".db"),
+            executor,
+            describe_executor(executor, discovered_gpus),
+            &gpu_providers,
+            &log,
+            node,
+            options.register_only,
+            options.once,
+        };
+        executors.push_back(std::async(std::launch::async, run_executor, run));
+    }
+
+    bool failed = false;
+    std::size_t admitted = 0U;
+    for (std::size_t index = 0; index < executors.size(); ++index) {
+        try {
+            if (executors[index].get()) {
+                ++admitted;
+            }
+        } catch (const std::exception& error) {
+            failed = true;
+            log.error(executor_specs[index].instance_name, error.what());
+        }
+    }
+    if (!failed && admitted == 0U) {
+        log.error("No executor met its admission requirements.");
+        failed = true;
+    }
+    report_shutdown_complete(log);
+    return !failed;
+}
+
+}  // namespace keysearcher::worker
