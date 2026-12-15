@@ -27,6 +27,10 @@ enum class ShutdownRequest {
 
 void install_shutdown_handlers();
 ShutdownRequest shutdown_request() noexcept;
+/* Request process-wide shutdown from worker supervision. Unlike signal
+ * handlers, this entry point is safe to call concurrently from executor
+ * threads. Requests only escalate; a drain request cannot cancel abandonment. */
+void request_shutdown(ShutdownRequest request) noexcept;
 
 void secure_random(void* destination, std::size_t size);
 void apply_cpu_priority(bool idle_priority);

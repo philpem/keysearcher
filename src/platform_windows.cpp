@@ -23,6 +23,7 @@ namespace keysearcher::platform {
 namespace {
 
 volatile LONG shutdown_signal_count = 0;
+volatile LONG internal_shutdown_request = 0;
 
 BOOL WINAPI handle_console_control(DWORD control_type)
 {
@@ -66,14 +67,32 @@ void install_shutdown_handlers()
 
 ShutdownRequest shutdown_request() noexcept
 {
-    const LONG count = InterlockedCompareExchange(&shutdown_signal_count, 0, 0);
-    if (count >= 2) {
+    const LONG signal_count =
+        InterlockedCompareExchange(&shutdown_signal_count, 0, 0);
+    const LONG internal_count =
+        InterlockedCompareExchange(&internal_shutdown_request, 0, 0);
+    if (signal_count >= 2 || internal_count >= 2) {
         return ShutdownRequest::abandon;
     }
-    if (count == 1) {
+    if (signal_count == 1 || internal_count == 1) {
         return ShutdownRequest::drain;
     }
     return ShutdownRequest::none;
+}
+
+void request_shutdown(ShutdownRequest request) noexcept
+{
+    const LONG requested = static_cast<LONG>(request);
+    LONG current = InterlockedCompareExchange(
+        &internal_shutdown_request, 0, 0);
+    while (current < requested) {
+        const LONG observed = InterlockedCompareExchange(
+            &internal_shutdown_request, requested, current);
+        if (observed == current) {
+            return;
+        }
+        current = observed;
+    }
 }
 
 void secure_random(void* destination, std::size_t size)
