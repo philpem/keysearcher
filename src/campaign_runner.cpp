@@ -83,6 +83,11 @@ enum class ExecutorRecoveryAction {
     fail_process,
 };
 
+class ExecutorAdmissionFailure : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 constexpr auto kExecutorRestartDelay = std::chrono::seconds(5);
 constexpr auto kExecutorRestartPollInterval = std::chrono::milliseconds(100);
 
@@ -166,7 +171,9 @@ bool run_executor_attempt(const ExecutorRun& run,
                 " configured thread(s) is below the aggregate minimum " +
                 format_count(run.executor.minimum_rate) + " candidates/s";
             if (admission == keysearcher::CpuAdmissionDecision::reject) {
-                throw std::runtime_error(reason);
+                /* A required minimum-rate rejection is a deterministic policy
+                 * decision, not a backend fault that rebuilding can repair. */
+                throw ExecutorAdmissionFailure(reason);
             }
             log.status(context, "Skipping CPU executor: " + reason + ".");
             return false;
@@ -287,6 +294,8 @@ ExecutorOutcome run_executor(const ExecutorRun& run)
             return run_executor_attempt(run, failure_policy)
                 ? ExecutorOutcome::admitted
                 : ExecutorOutcome::skipped;
+        } catch (const ExecutorAdmissionFailure&) {
+            throw;
         } catch (const std::exception& error) {
             if (keysearcher::platform::shutdown_request() !=
                 keysearcher::platform::ShutdownRequest::none) {
