@@ -17,6 +17,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
@@ -26,6 +27,10 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
 
 namespace {
 
@@ -85,6 +90,29 @@ std::optional<unsigned> read_topology_value(const std::filesystem::path& path)
 }  // namespace
 
 namespace keysearcher::platform {
+
+std::string cpu_model_name()
+{
+#if defined(__x86_64__)
+    unsigned maximum_leaf = __get_cpuid_max(0x80000000U, nullptr);
+    if (maximum_leaf >= 0x80000004U) {
+        std::array<unsigned, 12U> words{};
+        for (unsigned index = 0U; index < 3U; ++index) {
+            unsigned* output = words.data() + index * 4U;
+            __get_cpuid(0x80000002U + index, &output[0], &output[1],
+                        &output[2], &output[3]);
+        }
+        const char* text = reinterpret_cast<const char*>(words.data());
+        std::string model(text, words.size() * sizeof(unsigned));
+        const std::size_t terminator = model.find('\0');
+        if (terminator != std::string::npos) {
+            model.resize(terminator);
+        }
+        return model;
+    }
+#endif
+    return "Host CPU";
+}
 
 void install_shutdown_handlers()
 {

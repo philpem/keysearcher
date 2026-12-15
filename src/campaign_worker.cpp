@@ -61,7 +61,7 @@ public:
     }
 
     // Register the durable identities and drive one assignment at a time.
-    void register_worker()
+    void register_worker(std::string_view hardware_model)
     {
         const std::string registration =
             keysearcher::worker_protocol::serialize_node_registration(identity_);
@@ -75,12 +75,28 @@ public:
         const std::string executor_registration =
             keysearcher::worker_protocol::serialize_executor_registration(
                 backend_.kind(), kWorkerVersion, backend_.backend_version(),
-                backend_.configuration_fingerprint());
+                backend_.configuration_fingerprint(), hardware_model);
         require_status(wait_for_control_plane([&](bool single_attempt) {
                            return http_.put("register-executor", executor_path,
                                             executor_registration, single_attempt);
                        }),
                        200, 201);
+    }
+
+    std::optional<std::string> request_profile_path()
+    {
+        const std::string path = "/api/worker/v1/nodes/" + identity_.node_id +
+                                 "/profile-claim";
+        const HttpResponse response =
+            http_.post("profile-claim", path, "{}", true, true);
+        // Older servers do not implement owner-editable profiles. Registration
+        // remains compatible while the control plane is rolled out first.
+        if (response.status == 404 || response.status == 405) {
+            return std::nullopt;
+        }
+        require_status(response, 200);
+        return keysearcher::worker_protocol::parse_profile_path(
+            response.body, identity_.node_id);
     }
 
     void report_benchmark(
@@ -813,9 +829,14 @@ CampaignWorker::CampaignWorker(
 
 CampaignWorker::~CampaignWorker() = default;
 
-void CampaignWorker::register_worker()
+void CampaignWorker::register_worker(std::string_view hardware_model)
 {
-    impl_->register_worker();
+    impl_->register_worker(hardware_model);
+}
+
+std::optional<std::string> CampaignWorker::request_profile_path()
+{
+    return impl_->request_profile_path();
 }
 
 void CampaignWorker::report_benchmark(

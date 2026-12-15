@@ -29,6 +29,7 @@ namespace keysearcher::worker {
 struct ExecutorPresentation {
     std::string stable_id;
     std::string display_name;
+    std::string hardware_model;
 };
 
 /* Discover compiled-in and allowlisted dynamic providers. The returned

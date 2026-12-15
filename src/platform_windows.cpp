@@ -13,6 +13,7 @@
 #include <intrin.h>
 #include <windows.h>
 
+#include <array>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -55,6 +56,27 @@ BOOL WINAPI handle_console_control(DWORD control_type)
 }
 
 }  // namespace
+
+std::string cpu_model_name()
+{
+    int maximum_registers[4]{};
+    __cpuid(maximum_registers, static_cast<int>(0x80000000U));
+    if (static_cast<unsigned>(maximum_registers[0]) >= 0x80000004U) {
+        std::array<int, 12U> words{};
+        for (unsigned index = 0U; index < 3U; ++index) {
+            __cpuid(words.data() + index * 4U,
+                    static_cast<int>(0x80000002U + index));
+        }
+        const char* text = reinterpret_cast<const char*>(words.data());
+        std::string model(text, words.size() * sizeof(int));
+        const std::size_t terminator = model.find('\0');
+        if (terminator != std::string::npos) {
+            model.resize(terminator);
+        }
+        return model;
+    }
+    return "Host CPU";
+}
 
 void install_shutdown_handlers()
 {

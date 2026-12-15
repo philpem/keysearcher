@@ -46,7 +46,10 @@ public:
     CampaignWorker(const CampaignWorker&) = delete;
     CampaignWorker& operator=(const CampaignWorker&) = delete;
 
-    void register_worker();
+    void register_worker(std::string_view hardware_model);
+    /* Request optional owner-facing presentation metadata. This operation is
+     * deliberately non-durable and must never gate compute registration. */
+    std::optional<std::string> request_profile_path();
     void report_benchmark(
         std::string_view display_name,
         std::optional<std::uint64_t> measured_rate = std::nullopt);

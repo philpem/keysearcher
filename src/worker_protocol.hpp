@@ -47,11 +47,14 @@ Work parse_work(std::string_view response);
 std::string parse_assignment_state(std::string_view response,
                                    std::string_view expected_assignment_id);
 bool parse_diagnostic_passed(std::string_view response);
+std::string parse_profile_path(std::string_view response,
+                               std::string_view expected_node_id);
 
 std::string serialize_node_registration(const WorkerIdentity& identity);
 std::string serialize_executor_registration(
     std::string_view backend_kind, std::string_view worker_version,
-    std::string_view backend_version, std::string_view configuration_fingerprint);
+    std::string_view backend_version, std::string_view configuration_fingerprint,
+    std::string_view hardware_model);
 std::string serialize_benchmark(std::uint64_t candidates_per_second);
 std::string serialize_diagnostic_result(
     std::uint64_t configuration_generation,

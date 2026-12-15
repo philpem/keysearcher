@@ -37,6 +37,9 @@ void apply_cpu_priority(bool idle_priority);
 void prepare_private_state_directory(const std::filesystem::path& path);
 bool requires_private_state_directory();
 bool cpu_supports_avx2();
+/* Return the processor product name reported by CPUID. The result is local
+ * presentation metadata, not a stable device identifier. */
+std::string cpu_model_name();
 DiagnosticSystemInformation diagnostic_system_information();
 
 /* Return an owner-local directory suitable for durable node credentials and

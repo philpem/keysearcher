@@ -35,6 +35,7 @@ class ApiState:
         self.completion = threading.Event()
         self.second_work = threading.Event()
         self.requests: list[str] = []
+        self.executor_bodies: list[dict[str, object]] = []
         self.candidate_body: dict[str, object] | None = None
         self.completion_attempts: list[tuple[str | None, dict[str, object]]] = []
         self.lock = threading.Lock()
@@ -78,7 +79,8 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
         })
 
     def do_PUT(self) -> None:
-        self.read_json()
+        body = self.read_json()
+        self.server.state.executor_bodies.append(body)
         self.server.state.record(self.path)
         self.send_json(201, {})
 
@@ -88,6 +90,13 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
         state.record(self.path)
         if self.path.endswith("/nodes"):
             self.send_json(201, {})
+        elif self.path.endswith("/profile-claim"):
+            node_id = self.path.split("/nodes/", 1)[1].split("/", 1)[0]
+            self.send_json(200, {
+                "profile_path": (
+                    f"/nodes/{node_id}/profile?token=owner-secret"
+                )
+            })
         elif self.path.endswith("/benchmark"):
             self.send_json(200, {})
         elif self.path.endswith("/work") and not state.first_work.is_set():
@@ -257,6 +266,22 @@ def main() -> int:
         if process.returncode != 0:
             raise RuntimeError(
                 f"worker exited with {process.returncode}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        profile_url_prefix = (
+            f"Name this contributor node: http://127.0.0.1:{port}/nodes/"
+        )
+        if (profile_url_prefix not in stderr or
+                "/profile?token=owner-secret" not in stderr):
+            raise RuntimeError("worker did not report the node profile link")
+        if not state.executor_bodies:
+            raise RuntimeError("worker did not register an executor")
+        for registration in state.executor_bodies:
+            hardware_model = registration.get("hardware_model")
+            if not isinstance(hardware_model, str) or not hardware_model:
+                raise RuntimeError(
+                    f"worker omitted its hardware model: {registration}")
+            if len(hardware_model) > 80 or "\n" in hardware_model:
+                raise RuntimeError(
+                    f"worker reported an unsafe hardware model: {hardware_model!r}")
         with state.lock:
             candidate_index = next(
                 index for index, path in enumerate(state.requests)

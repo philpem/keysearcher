@@ -203,7 +203,8 @@ bool test_request_serialization(const std::filesystem::path& fixture_directory)
            request_matches_fixture(
                fixture_directory,
                keysearcher::worker_protocol::serialize_executor_registration(
-                   "cuda", "0.8.0", "cuda-bitslice-v1", "cuda;class=8.9"),
+                   "cuda", "0.8.0", "cuda-bitslice-v1", "cuda;class=8.9",
+                   "NVIDIA GeForce RTX 3060"),
                "worker-v1-executor-registration.json") &&
            request_matches_fixture(
                fixture_directory,
@@ -230,6 +231,27 @@ bool test_request_serialization(const std::filesystem::path& fixture_directory)
                "worker-v1-heartbeat.json");
 }
 
+bool test_profile_path()
+{
+    const std::string node_id = "00000000-0000-4000-8000-000000000001";
+    const std::string path =
+        "/nodes/00000000-0000-4000-8000-000000000001/profile?token=secret";
+    if (keysearcher::worker_protocol::parse_profile_path(
+            "{\"profile_path\":\"" + path + "\"}", node_id) != path) {
+        std::cerr << "profile path response decoded incorrectly\n";
+        return false;
+    }
+    try {
+        static_cast<void>(keysearcher::worker_protocol::parse_profile_path(
+            "{\"profile_path\":\"https://attacker.invalid/profile?token=x\"}",
+            node_id));
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    std::cerr << "worker protocol accepted a cross-origin profile URL\n";
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -246,6 +268,7 @@ int main(int argc, char** argv)
                 "00000000-0000-4000-8000-000000000001") != "leased" ||
             !keysearcher::worker_protocol::parse_diagnostic_passed(
                 "{\"passed\":true}") ||
+            !test_profile_path() ||
             !test_request_serialization(argv[4])) {
             return EXIT_FAILURE;
         }

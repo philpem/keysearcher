@@ -593,6 +593,30 @@ bool parse_diagnostic_passed(std::string_view response)
     return boolean_property(JsonObject(response), "passed");
 }
 
+std::string parse_profile_path(std::string_view response,
+                               std::string_view expected_node_id)
+{
+    const std::string path = string_property(JsonObject(response), "profile_path");
+    const std::string prefix = "/nodes/" + std::string(expected_node_id) +
+                               "/profile?token=";
+    if (path.rfind(prefix, 0U) != 0U || path.size() == prefix.size()) {
+        throw std::runtime_error("server returned an invalid node profile path");
+    }
+    for (std::size_t index = prefix.size(); index < path.size(); ++index) {
+        const char character = path[index];
+        const bool token_character =
+            (character >= 'A' && character <= 'Z') ||
+            (character >= 'a' && character <= 'z') ||
+            (character >= '0' && character <= '9') || character == '_' ||
+            character == '-';
+        if (!token_character) {
+            throw std::runtime_error(
+                "server returned an invalid node profile token");
+        }
+    }
+    return path;
+}
+
 std::string serialize_node_registration(const WorkerIdentity& identity)
 {
     return "{\"node_id\":" + quote_json(identity.node_id) +
@@ -601,13 +625,15 @@ std::string serialize_node_registration(const WorkerIdentity& identity)
 
 std::string serialize_executor_registration(
     std::string_view backend_kind, std::string_view worker_version,
-    std::string_view backend_version, std::string_view configuration_fingerprint)
+    std::string_view backend_version, std::string_view configuration_fingerprint,
+    std::string_view hardware_model)
 {
     return "{\"backend_kind\":" + quote_json(backend_kind) +
            ",\"worker_version\":" + quote_json(worker_version) +
            ",\"backend_version\":" + quote_json(backend_version) +
            ",\"configuration_fingerprint\":" +
-           quote_json(configuration_fingerprint) + "}";
+           quote_json(configuration_fingerprint) + ",\"hardware_model\":" +
+           quote_json(hardware_model) + "}";
 }
 
 std::string serialize_benchmark(std::uint64_t candidates_per_second)
