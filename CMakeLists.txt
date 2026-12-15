@@ -371,7 +371,10 @@ if(KEYSEARCHER_BUILD_WORKER)
         find_package(OpenSSL REQUIRED)
     endif()
     add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
-    add_library(keysearcher_delayed_progress STATIC src/delayed_progress.cpp)
+    add_library(keysearcher_delayed_progress STATIC
+        src/delayed_progress.cpp
+        src/operator_log.cpp
+    )
     target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
     target_compile_features(keysearcher_delayed_progress PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC

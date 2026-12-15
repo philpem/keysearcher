@@ -164,8 +164,8 @@ def main() -> int:
             raise RuntimeError(f"first signal was not acknowledged:\n{stderr}")
         if "Second shutdown request received" not in stderr:
             raise RuntimeError(f"second signal was not acknowledged:\n{stderr}")
-        if "Shutdown complete." not in stdout:
-            raise RuntimeError(f"clean shutdown was not confirmed:\n{stdout}")
+        if "Shutdown complete." not in stderr:
+            raise RuntimeError(f"clean shutdown was not confirmed:\n{stderr}")
         return 0
     finally:
         server.shutdown()

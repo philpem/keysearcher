@@ -16,13 +16,16 @@
 #include <string>
 #include <thread>
 
+#include "operator_log.hpp"
+
 namespace keysearcher {
 
 class DelayedProgress {
 public:
     using Duration = std::chrono::milliseconds;
 
-    DelayedProgress(std::ostream& output, std::string operation,
+    DelayedProgress(OperatorLog& log, std::string context,
+                    std::string operation,
                     Duration display_delay = std::chrono::seconds(3),
                     Duration heartbeat_interval = std::chrono::seconds(5));
     ~DelayedProgress();
@@ -45,7 +48,8 @@ private:
                         std::chrono::seconds elapsed);
     void stop(bool completed);
 
-    std::ostream& output_;
+    OperatorLog& log_;
+    const std::string context_;
     const std::string operation_;
     const Duration display_delay_;
     const Duration heartbeat_interval_;

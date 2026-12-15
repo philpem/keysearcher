@@ -65,19 +65,52 @@ def expect_startup_reporting(executable: str, expected_version: str) -> None:
         )
 
     expected_output = (
-        "Checking Host CPU backend with 1 thread at idle priority...",
-        "Host CPU passed startup diagnostics: found the known key",
+        "[Host CPU] Checking backend with 1 thread at idle priority...",
+        "[Host CPU] Startup diagnostics passed: found the known key",
         "correctly rejected the absent key",
     )
     for expected in expected_output:
-        if expected not in result.stdout:
+        if expected not in result.stderr:
             raise RuntimeError(
                 f"worker startup output did not contain {expected!r}\n"
-                f"stdout: {result.stdout}"
+                f"stderr: {result.stderr}"
             )
-    if "PASS\tstable_id=" in result.stdout:
+    if "PASS\tstable_id=" in result.stderr:
         raise RuntimeError(
             "worker still emitted the machine-oriented PASS record in human mode"
+        )
+
+
+def expect_information_options(executable: str, expected_version: str) -> None:
+    help_result = run_worker(executable, ["--help"])
+    if help_result.returncode != 0 or help_result.stderr:
+        raise RuntimeError(
+            "--help did not exit cleanly on standard output\n"
+            f"stdout: {help_result.stdout}\nstderr: {help_result.stderr}"
+        )
+    for expected in ("Usage: keysearcher_worker", "--cpu-priority", "--self-test"):
+        if expected not in help_result.stdout:
+            raise RuntimeError(f"--help omitted {expected!r}")
+
+    version_result = run_worker(executable, ["--version"])
+    expected_output = f"Keysearcher {expected_version}\n"
+    if (
+        version_result.returncode != 0
+        or version_result.stdout != expected_output
+        or version_result.stderr
+    ):
+        raise RuntimeError(
+            "--version output is incorrect\n"
+            f"stdout: {version_result.stdout}\nstderr: {version_result.stderr}"
+        )
+
+    devices_result = run_worker(executable, ["--no-gpus", "--list-devices"])
+    if devices_result.returncode != 0 or not devices_result.stdout.startswith(
+        "ID\tPROVIDER\tDEVICE\ncpu\tcpu\tHost CPU\n"
+    ):
+        raise RuntimeError(
+            "--list-devices did not emit a labelled table\n"
+            f"stdout: {devices_result.stdout}\nstderr: {devices_result.stderr}"
         )
 
 
@@ -88,6 +121,7 @@ def main() -> int:
         )
     executable = sys.argv[1]
     expected_version = sys.argv[2]
+    expect_information_options(executable, expected_version)
     expect_startup_reporting(executable, expected_version)
     expect_rejected(executable, ["--server"], "--server requires a value")
     expect_rejected(
