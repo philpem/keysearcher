@@ -24,6 +24,7 @@
 #include "http_retry.hpp"
 #include "http_tls.hpp"
 #include "node_state.hpp"
+#include "operator_log.hpp"
 #include "platform.hpp"
 #include "reconnect_policy.hpp"
 #include "self_test_report.hpp"
@@ -156,11 +157,14 @@ private:
     unsigned total_steps_;
 };
 
-std::uint64_t benchmark_backend(const keysearcher::SearchBackend& backend,
+std::uint64_t benchmark_backend(keysearcher::OperatorLog& log,
+                                std::string_view context,
+                                const keysearcher::SearchBackend& backend,
                                 std::string_view display_name)
 {
     keysearcher::DelayedProgress progress(
-        std::cout, "Benchmarking " + std::string(display_name));
+        log, std::string(context),
+        "Benchmarking " + std::string(display_name));
     const std::uint64_t rate = backend.benchmark();
     progress.complete();
     return rate;
@@ -333,8 +337,10 @@ constexpr HttpRequestPolicy kShutdownHttpRequest{1U, 5L, 3L};
 class HttpClient {
 public:
     HttpClient(std::string server, keysearcher::WorkerIdentity identity,
-               keysearcher::WorkerState& state)
-        : server_(std::move(server)), identity_(std::move(identity)), state_(state)
+               keysearcher::WorkerState& state,
+               keysearcher::OperatorLog& log, std::string context)
+        : server_(std::move(server)), identity_(std::move(identity)), state_(state),
+          log_(log), context_(std::move(context))
     {
         while (!server_.empty() && server_.back() == '/') {
             server_.pop_back();
@@ -521,15 +527,17 @@ private:
 
             const std::chrono::seconds retry_delay =
                 keysearcher::http_retry::delay(attempt, retry_after_seconds);
-            std::cerr << "HTTP " << method << " transient ";
+            std::ostringstream message;
+            message << "HTTP " << method << " transient ";
             if (result == CURLE_OK) {
-                std::cerr << "response " << status;
+                message << "response " << status;
             } else {
-                std::cerr << "transport failure " << static_cast<int>(result);
+                message << "transport failure " << static_cast<int>(result);
             }
-            std::cerr << " on attempt " << attempt << "/"
-                      << policy.maximum_attempts
-                      << "; retrying in " << retry_delay.count() << "s.\n";
+            message << " on attempt " << attempt << "/"
+                    << policy.maximum_attempts
+                    << "; retrying in " << retry_delay.count() << "s.";
+            log_.warning(context_, message.str());
             std::this_thread::sleep_for(retry_delay);
         }
         throw std::logic_error("HTTP retry loop exceeded its attempt limit");
@@ -538,6 +546,8 @@ private:
     std::string server_;
     keysearcher::WorkerIdentity identity_;
     keysearcher::WorkerState& state_;
+    keysearcher::OperatorLog& log_;
+    std::string context_;
 };
 
 std::string hex_key(const keysearcher::cmd05::Key& key)
@@ -568,9 +578,13 @@ public:
     };
 
     Worker(std::string server, keysearcher::WorkerIdentity identity,
-           keysearcher::WorkerState& state, const keysearcher::SearchBackend& backend)
-        : identity_(std::move(identity)), http_(std::move(server), identity_, state),
-          state_(state), backend_(backend)
+           keysearcher::WorkerState& state,
+           const keysearcher::SearchBackend& backend,
+           keysearcher::OperatorLog& log, std::string context)
+        : identity_(std::move(identity)),
+          http_(std::move(server), identity_, state, log, context),
+          state_(state), backend_(backend), log_(log),
+          context_(std::move(context))
     {
     }
 
@@ -602,9 +616,11 @@ public:
     {
         const std::uint64_t rate = measured_rate ? *measured_rate
                                                  : benchmark_backend(
-                                                       backend_, display_name);
-        std::cout << "Benchmarked " << backend_.kind() << " backend at " << rate
-                  << " candidates/s.\n";
+                                                       log_, context_, backend_,
+                                                       display_name);
+        log_.status(context_, "Benchmarked " + std::string(backend_.kind()) +
+                                  " backend at " + std::to_string(rate) +
+                                  " candidates/s.");
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
                                           "/executors/" + identity_.executor_id;
         require_status(wait_for_control_plane([&](bool single_attempt) {
@@ -642,9 +658,10 @@ public:
             }
             state_.complete_operation(request.operation);
             benchmark_replayed = benchmark_replayed || benchmark;
-            std::cout << "Submitted retained "
-                      << (benchmark ? "benchmark" : "diagnostic result")
-                      << ".\n";
+            log_.status(context_,
+                        std::string("Submitted retained ") +
+                            (benchmark ? "benchmark" : "diagnostic result") +
+                            ".");
         }
         return benchmark_replayed;
     }
@@ -664,7 +681,7 @@ public:
             }
         }
         if (!assignment) {
-            std::cout << "No work is currently available.\n";
+            log_.status(context_, "No work is currently available.");
             return AssignmentResult::no_work;
         }
         validate_assignment(*assignment);
@@ -744,15 +761,17 @@ public:
             flush_assignment_evidence(*assignment);
         } catch (const AssignmentAbandoned&) {
             current_assignment_ = nullptr;
-            std::cerr << "Retained completed assignment "
-                      << assignment->assignment_id
-                      << " for evidence replay after restart.\n";
+            log_.warning(
+                context_, "Retained completed assignment " +
+                              assignment->assignment_id +
+                              " for evidence replay after restart.");
             return AssignmentResult::abandoned;
         }
         current_assignment_ = nullptr;
         state_.clear_assignment();
-        std::cout << "Completed " << total_candidates << " candidates and found "
-                  << active_candidates_found_ << ".\n";
+        log_.status(context_, "Completed " + std::to_string(total_candidates) +
+                                  " candidates and found " +
+                                  std::to_string(active_candidates_found_) + ".");
         return AssignmentResult::completed;
     }
 
@@ -775,19 +794,21 @@ private:
         const auto delay = reconnect_.record_failure(
             keysearcher::ReconnectPolicy::Clock::now(), reconnect_jitter());
         if (!was_offline) {
-            std::cerr << "Control plane unavailable; ";
             if (active_assignment) {
-                std::cerr << "continuing the current assignment locally.\n";
+                log_.warning(context_,
+                             "Control plane unavailable; continuing the current "
+                             "assignment locally.");
             } else {
-                std::cerr << "waiting to reconnect.\n";
+                log_.warning(context_,
+                             "Control plane unavailable; waiting to reconnect.");
             }
         }
         if (delay > last_logged_reconnect_delay_) {
             const auto display_delay = std::chrono::duration_cast<
                 std::chrono::seconds>(delay + std::chrono::milliseconds(999));
-            std::cerr << "Retrying the control plane in "
-                      << display_delay.count()
-                      << " seconds.\n";
+            log_.status(context_, "Retrying the control plane in " +
+                                      std::to_string(display_delay.count()) +
+                                      " seconds.");
             last_logged_reconnect_delay_ = delay;
         }
     }
@@ -795,8 +816,9 @@ private:
     void record_control_plane_success()
     {
         if (reconnect_.offline()) {
-            std::cerr << "Control plane connection restored; submitting retained "
-                         "evidence.\n";
+            log_.status(context_,
+                        "Control plane connection restored; submitting retained "
+                        "evidence.");
         }
         reconnect_.record_success();
         last_logged_reconnect_delay_ = std::chrono::milliseconds::zero();
@@ -925,8 +947,10 @@ private:
         // be delivered in this bounded shutdown attempt, retain the assignment
         // rather than make those candidates inadmissible.
         if (!submit_pending_evidence_once(assignment, true, 1U)) {
-            std::cerr << "Could not submit retained assignment evidence before "
-                         "shutdown. Its local checkpoint was retained for recovery.\n";
+            log_.warning(
+                context_,
+                "Could not submit retained assignment evidence before shutdown. "
+                "Its local checkpoint was retained for recovery.");
             return;
         }
         const std::uint64_t reported_elapsed = elapsed_milliseconds(elapsed);
@@ -942,13 +966,16 @@ private:
                     assignment_path(assignment) + "/completion", completion),
                 200, 201);
             state_.clear_assignment();
-            std::cerr << "Released assignment " << assignment.assignment_id
-                      << " after " << active_candidates_tested_
-                      << " completed candidates.\n";
+            log_.status(context_, "Released assignment " +
+                                      assignment.assignment_id + " after " +
+                                      std::to_string(active_candidates_tested_) +
+                                      " completed candidates.");
         } catch (const std::exception& error) {
-            std::cerr << "Could not release assignment "
-                      << assignment.assignment_id << ": " << error.what()
-                      << ". Its local checkpoint was retained for recovery.\n";
+            log_.warning(context_, "Could not release assignment " +
+                                       assignment.assignment_id + ": " +
+                                       error.what() +
+                                       ". Its local checkpoint was retained for "
+                                       "recovery.");
         }
     }
 
@@ -985,8 +1012,10 @@ private:
             throw std::runtime_error("server returned unsupported assignment state: " +
                                      remote_state);
         }
-        std::cout << "Resuming assignment " << assignment->assignment_id << " after "
-                  << assignment->groups_completed << " completed fibre groups.\n";
+        log_.status(context_, "Resuming assignment " + assignment->assignment_id +
+                                  " after " +
+                                  std::to_string(assignment->groups_completed) +
+                                  " completed fibre groups.");
         return assignment;
     }
 
@@ -1058,8 +1087,8 @@ private:
                                      " backend failed diagnostic " +
                                      diagnostic.diagnostic_id);
         }
-        std::cout << "Passed backend diagnostic " << diagnostic.diagnostic_id
-                  << ".\n";
+        log_.status(context_, "Passed backend diagnostic " +
+                                  diagnostic.diagnostic_id + ".");
     }
 
     static void validate_assignment(
@@ -1101,8 +1130,8 @@ private:
             keysearcher::worker_protocol::serialize_candidate(key), uuid_v4());
         if (inserted) {
             ++active_candidates_found_;
-            std::cout << "Retained candidate " << candidate
-                      << " pending server acknowledgement.\n";
+            log_.status(context_, "Retained candidate " + candidate +
+                                      " pending server acknowledgement.");
         }
         if (reconnect_.attempt_permitted(
                 keysearcher::ReconnectPolicy::Clock::now())) {
@@ -1144,6 +1173,8 @@ private:
     HttpClient http_;
     keysearcher::WorkerState& state_;
     const keysearcher::SearchBackend& backend_;
+    keysearcher::OperatorLog& log_;
+    std::string context_;
     const keysearcher::StoredAssignment* current_assignment_ = nullptr;
     std::uint64_t resume_groups_ = 0;
     std::uint64_t resume_candidates_ = 0;
@@ -1622,18 +1653,18 @@ ExecutorPresentation describe_executor(
 }
 
 std::string self_test_summary(
-    std::string_view stable_id, std::string_view display_name,
+    std::string_view stable_id,
     const keysearcher::SearchBackend& backend,
     const keysearcher::BackendSelfTestReport& report)
 {
     const keysearcher::BackendSelfTestVectorReport& positive = report.positive;
     const keysearcher::BackendSelfTestVectorReport& negative = report.negative;
     std::ostringstream output;
-    output << display_name;
+    output << "Startup diagnostics passed";
     if (stable_id != "cpu") {
-        output << " [" << stable_id << ']';
+        output << " for device " << stable_id;
     }
-    output << " passed startup diagnostics: found the known key ("
+    output << ": found the known key ("
            << positive.candidates_found << " of " << positive.candidates_tested
            << " candidates) and correctly rejected the absent key ("
            << negative.candidates_found << " of " << negative.candidates_tested
@@ -1657,17 +1688,20 @@ std::string randomized_self_test_summary(
 }
 
 void report_startup_diagnostic(
+    keysearcher::OperatorLog& log,
     const keysearcher::ExecutorSpec& executor,
     const ExecutorPresentation& presentation)
 {
-    std::cout << "Checking " << presentation.display_name << " backend";
+    std::ostringstream message;
+    message << "Checking backend";
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
-        std::cout << " with " << executor.cpu_threads << " thread"
-                  << (executor.cpu_threads == 1U ? "" : "s") << " at "
-                  << (executor.cpu_idle_priority ? "idle" : "normal")
-                  << " priority";
+        message << " with " << executor.cpu_threads << " thread"
+                << (executor.cpu_threads == 1U ? "" : "s") << " at "
+                << (executor.cpu_idle_priority ? "idle" : "normal")
+                << " priority";
     }
-    std::cout << "..." << std::endl;
+    message << "...";
+    log.status(presentation.display_name, message.str());
 }
 
 std::string fpga_telemetry_status(std::uint8_t status)
@@ -1708,7 +1742,9 @@ std::string fpga_telemetry_status(std::uint8_t status)
 }
 
 void report_fpga_telemetry(
+    keysearcher::OperatorLog& log,
     const keysearcher::ExecutorSpec& executor,
+    const ExecutorPresentation& presentation,
     const keysearcher::SearchBackend& backend)
 {
     if (executor.backend_kind != keysearcher::BackendKind::fpga) {
@@ -1716,8 +1752,8 @@ void report_fpga_telemetry(
     }
     const auto* fpga = dynamic_cast<const keysearcher::FpgaBackend*>(&backend);
     if (fpga == nullptr) {
-        std::cerr << "keysearcher_worker (" << executor.instance_name
-                  << "): FPGA backend does not expose its telemetry interface\n";
+        log.warning(presentation.display_name,
+                    "FPGA backend does not expose its telemetry interface.");
         return;
     }
     try {
@@ -1742,10 +1778,11 @@ void report_fpga_telemetry(
                << std::setprecision(3)
                << "\tvccint_v=" << telemetry->vccint_volts
                << "\tvccaux_v=" << telemetry->vccaux_volts;
-        std::cout << output.str() << '\n';
+        log.status(presentation.display_name, output.str());
     } catch (const std::exception& error) {
-        std::cerr << "keysearcher_worker (" << executor.instance_name
-                  << "): FPGA telemetry unavailable: " << error.what() << '\n';
+        log.warning(presentation.display_name,
+                    "FPGA telemetry unavailable: " +
+                        std::string(error.what()));
     }
 }
 
@@ -1780,6 +1817,7 @@ keysearcher::OfflineSelfTestExecutorReport failed_self_test_report(
 }
 
 bool run_offline_self_tests(
+    keysearcher::OperatorLog& log,
     const std::vector<keysearcher::ExecutorSpec>& executors,
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
     const keysearcher::GpuProviderRegistry& gpu_providers,
@@ -1800,15 +1838,14 @@ bool run_offline_self_tests(
             keysearcher::BackendSelfTestProgressCallback smoke_progress;
             keysearcher::BackendSelfTestProgressCallback randomized_progress;
             if (!json_output) {
-                report_startup_diagnostic(executor, presentation);
+                report_startup_diagnostic(log, executor, presentation);
                 const unsigned total_steps =
                     keysearcher::kBackendSmokeSelfTestVectorCount +
                     (executor.backend_kind == keysearcher::BackendKind::gpu
                          ? keysearcher::kBackendRandomizedSelfTestVectorCount
                          : 0U);
                 diagnostic_progress.emplace(
-                    std::cout,
-                    presentation.display_name + " startup diagnostics");
+                    log, presentation.display_name, "Startup diagnostics");
                 smoke_progress = SelfTestProgressObserver(
                     *diagnostic_progress, 0U,
                     keysearcher::kBackendSmokeSelfTestVectorCount,
@@ -1826,7 +1863,7 @@ bool run_offline_self_tests(
             backend = make_backend(
                 executor, gpu_providers, cpu_implementation);
             if (!json_output) {
-                report_fpga_telemetry(executor, *backend);
+                report_fpga_telemetry(log, executor, presentation, *backend);
             }
             std::optional<keysearcher::BackendSelfTestReport> report;
             std::optional<keysearcher::BackendSelfTestReport>
@@ -1852,36 +1889,26 @@ bool run_offline_self_tests(
                     std::string(backend->configuration_fingerprint()), report,
                     randomized_report, conformance_report, std::nullopt});
             if (!json_output) {
-                std::cout << self_test_summary(presentation.stable_id,
-                                              presentation.display_name,
-                                              *backend, *report);
+                log.status(presentation.display_name,
+                           self_test_summary(presentation.stable_id, *backend,
+                                             *report));
                 if (randomized_report) {
-                    std::cout << '\n'
-                              << randomized_self_test_summary(*randomized_report);
+                    log.status(
+                        presentation.display_name,
+                        randomized_self_test_summary(*randomized_report));
                 }
-                std::cout << '\n';
             }
         } catch (const std::exception& error) {
             passed = false;
             structured_reports.push_back(
                 failed_self_test_report(executor, backend.get()));
-            std::ostringstream output;
-            output << "FAIL"
-                   << "\tstable_id=" << presentation.stable_id
-                   << "\tdisplay_name=" << presentation.display_name
-                   << "\tbackend_kind=";
+            std::ostringstream message;
+            message << "Startup diagnostics failed";
             if (backend) {
-                output << backend->kind()
-                       << "\tbackend_version=" << backend->backend_version()
-                       << "\tfingerprint="
-                       << backend->configuration_fingerprint();
-            } else {
-                output << keysearcher::backend_kind_name(executor.backend_kind)
-                       << "\tbackend_version=unavailable"
-                       << "\tfingerprint=unavailable";
+                message << " for backend " << backend->backend_version();
             }
-            output << "\terror=" << error.what();
-            std::cerr << output.str() << '\n';
+            message << ": " << error.what();
+            log.error(presentation.display_name, message.str());
         }
     }
     if (json_output) {
@@ -2026,6 +2053,7 @@ std::optional<std::string> diagnostic_node_id(
 }
 
 bool run_field_diagnostics(
+    keysearcher::OperatorLog& log,
     const Options& options,
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus,
     const keysearcher::GpuProviderRegistry& gpu_providers)
@@ -2105,11 +2133,12 @@ bool run_field_diagnostics(
         keysearcher::serialize_field_diagnostic_bundle(bundle) + "\n";
     keysearcher::platform::write_private_file_exclusive(
         options.diagnostic_bundle_path, document);
-    std::cout << "Wrote field diagnostic bundle to "
-              << options.diagnostic_bundle_path.string() << ".\n"
-              << "Privacy warning: review it before sharing. If present, the "
-                 "node UUID links the report to server-side activity; the "
-                 "bundle is not uploaded automatically.\n";
+    log.status("Wrote field diagnostic bundle to " +
+               options.diagnostic_bundle_path.string() + ".");
+    log.warning(
+        "Privacy warning: review it before sharing. If present, the node UUID "
+        "links the report to server-side activity; the bundle is not uploaded "
+        "automatically.");
     return passed;
 }
 
@@ -2143,6 +2172,7 @@ struct ExecutorRun {
     ExecutorPresentation presentation;
     // main() owns this immutable registry until every executor future joins.
     const keysearcher::GpuProviderRegistry* gpu_providers;
+    keysearcher::OperatorLog* log;
     std::optional<keysearcher::NodeIdentity> shared_node;
     bool register_only;
     bool once;
@@ -2162,31 +2192,33 @@ bool wait_for_work_or_shutdown()
     return true;
 }
 
-void report_shutdown_complete()
+void report_shutdown_complete(keysearcher::OperatorLog& log)
 {
     if (keysearcher::platform::shutdown_request() !=
         keysearcher::platform::ShutdownRequest::none) {
-        std::cout << "Shutdown complete.\n";
+        log.status("Shutdown complete.");
     }
 }
 
 bool run_executor(const ExecutorRun& run)
 {
-    report_startup_diagnostic(run.executor, run.presentation);
+    keysearcher::OperatorLog& log = *run.log;
+    const std::string& context = run.presentation.display_name;
+    report_startup_diagnostic(log, run.executor, run.presentation);
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         keysearcher::platform::apply_cpu_priority(
             run.executor.cpu_idle_priority);
     }
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor, *run.gpu_providers);
-    report_fpga_telemetry(run.executor, *backend);
+    report_fpga_telemetry(log, run.executor, run.presentation, *backend);
     const unsigned diagnostic_steps =
         keysearcher::kBackendSmokeSelfTestVectorCount +
         (run.executor.backend_kind == keysearcher::BackendKind::gpu
              ? keysearcher::kBackendRandomizedSelfTestVectorCount
              : 0U);
     keysearcher::DelayedProgress diagnostic_progress(
-        std::cout, run.presentation.display_name + " startup diagnostics");
+        log, context, "Startup diagnostics");
     const keysearcher::BackendSelfTestReport self_test =
         keysearcher::run_backend_self_test(
             *backend,
@@ -2203,17 +2235,16 @@ bool run_executor(const ExecutorRun& run)
                 keysearcher::kBackendRandomizedSelfTestVectorCount,
                 diagnostic_steps));
     diagnostic_progress.complete();
-    std::cout << self_test_summary(run.presentation.stable_id,
-                                  run.presentation.display_name, *backend,
-                                  self_test);
+    log.status(context, self_test_summary(run.presentation.stable_id, *backend,
+                                          self_test));
     if (randomized_self_test) {
-        std::cout << '\n' << randomized_self_test_summary(*randomized_self_test);
+        log.status(context,
+                   randomized_self_test_summary(*randomized_self_test));
     }
-    std::cout << '\n';
     std::optional<std::uint64_t> measured_rate;
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         measured_rate = benchmark_backend(
-            *backend, run.presentation.display_name);
+            log, context, *backend, run.presentation.display_name);
         const keysearcher::CpuAdmissionDecision admission =
             keysearcher::evaluate_cpu_admission(
                 *measured_rate, run.executor.minimum_rate,
@@ -2228,19 +2259,18 @@ bool run_executor(const ExecutorRun& run)
             if (admission == keysearcher::CpuAdmissionDecision::reject) {
                 throw std::runtime_error(reason);
             }
-            std::cout << "Skipping CPU executor: " << reason << ".\n";
+            log.status(context, "Skipping CPU executor: " + reason + ".");
             return false;
         }
     }
     keysearcher::WorkerState state(run.state_path);
     const keysearcher::WorkerIdentity identity =
         load_or_create_identity(state, backend->kind(), run.shared_node);
-    Worker worker(run.server, identity, state, *backend);
+    Worker worker(run.server, identity, state, *backend, log, context);
     try {
         worker.register_worker();
-        std::cout << "Node " << identity.node_id << ", "
-                  << run.executor.instance_name << " executor "
-                  << identity.executor_id << " registered.\n";
+        log.status(context, "Registered node " + identity.node_id +
+                                ", executor " + identity.executor_id + ".");
         if (!run.register_only) {
             const bool benchmark_replayed = worker.replay_deferred_reports();
             if (!benchmark_replayed) {
@@ -2271,17 +2301,88 @@ bool run_executor(const ExecutorRun& run)
     return true;
 }
 
+void print_help(std::ostream& output)
+{
+    output <<
+        "Usage: keysearcher_worker [OPTIONS]\n"
+        "\n"
+        "Join the public key-search campaign. With no options, Keysearcher uses\n"
+        "the public server, an idle-priority CPU executor and every compatible\n"
+        "GPU it discovers.\n"
+        "\n"
+        "Common options:\n"
+        "  --help                         Show this help and exit\n"
+        "  --version                      Show the version and exit\n"
+        "  --server URL                   Control-plane server\n"
+        "  --state-dir DIRECTORY          Private node and executor state\n"
+        "  --state FILE                   Legacy single-executor state file\n"
+        "  --once                         Process at most one work response\n"
+        "  --register-only                Register without requesting work\n"
+        "\n"
+        "Executor selection:\n"
+        "  --backend cpu,cuda,fpga        Explicit legacy backend selection\n"
+        "  --no-gpus                      Disable GPU discovery\n"
+        "  --gpus auto                    Use every compatible GPU\n"
+        "  --gpu STABLE-ID                Require one named GPU; repeatable\n"
+        "  --require-gpu                  Fail if no selected GPU is available\n"
+        "  --fpga NAME=uart:/DEVICE       Add a named FPGA executor\n"
+        "  --cpu-threads N                CPU search thread count (1..256)\n"
+        "  --cpu-priority idle|normal     CPU scheduling priority\n"
+        "  --cpu-min-rate N               Minimum aggregate candidates/s\n"
+        "  --list-devices                 List discovered devices and exit\n"
+        "\n"
+        "Diagnostics:\n"
+        "  --self-test                    Run human-readable offline tests\n"
+        "  --self-test-json               Emit offline test JSON\n"
+        "\n"
+        "See https://github.com/philpem/keysearcher for advanced qualification\n"
+        "and field-diagnostic options.\n";
+}
+
+bool handle_information_request(int argc, char** argv)
+{
+    if (argc != 2) {
+        return false;
+    }
+    const std::string_view argument = argv[1];
+    if (argument == "--help") {
+        print_help(std::cout);
+        return true;
+    }
+    if (argument == "--version") {
+        std::cout << "Keysearcher " << kWorkerVersion << '\n';
+        return true;
+    }
+    return false;
+}
+
+void report_campaign_configuration(keysearcher::OperatorLog& log,
+                                   const Options& options,
+                                   std::size_t executor_count)
+{
+    log.status("Server: " + options.server);
+    const std::filesystem::path& state_location = options.state_path.empty()
+        ? options.state_directory
+        : options.state_path;
+    log.status("State: " + state_location.string());
+    log.status("Selected " + std::to_string(executor_count) + " executor" +
+               (executor_count == 1U ? "." : "s."));
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
+    if (handle_information_request(argc, argv)) {
+        return EXIT_SUCCESS;
+    }
+    keysearcher::OperatorLog log(std::cerr);
     // Standard error keeps the startup identity visible without corrupting
     // JSON reports and other machine-readable standard-output modes.
-    std::cerr
-        << "Keysearcher " << kWorkerVersion
-        << " -- <https://github.com/philpem/keysearcher>"
-           " -- <https://keysearcher.philpem.me.uk>\n"
-        << "(C) 2026 Phil Pemberton <philpem@philpem.me.uk>. GPLv3.\n";
+    log.status("Keysearcher " + std::string(kWorkerVersion) +
+               " -- <https://github.com/philpem/keysearcher>"
+               " -- <https://keysearcher.philpem.me.uk>");
+    log.status("(C) 2026 Phil Pemberton <philpem@philpem.me.uk>. GPLv3.");
     try {
         const Options options = parse_options(argc, argv);
         /* Explicit CPU/FPGA-only campaign runs must not initialise unrelated
@@ -2294,12 +2395,13 @@ int main(int argc, char** argv)
             ? discover_gpu_providers()
             : keysearcher::GpuProviderRegistry::from_builtin({});
         for (const std::string& warning : gpu_providers.warnings()) {
-            std::cerr << "keysearcher_worker: " << warning << '\n';
+            log.warning("GPU discovery: " + warning);
         }
         const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus =
             gpu_providers.devices();
         if (options.list_devices) {
-            std::cout << "cpu\tcpu\tHost CPU\n";
+            std::cout << "ID\tPROVIDER\tDEVICE\n"
+                      << "cpu\tcpu\tHost CPU\n";
             for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
                 std::cout << device.stable_id << '\t'
                           << device.reference.provider_name
@@ -2314,7 +2416,7 @@ int main(int argc, char** argv)
         }
         if (!options.diagnostic_bundle_path.empty()) {
             return run_field_diagnostics(
-                       options, discovered_gpus, gpu_providers)
+                       log, options, discovered_gpus, gpu_providers)
                        ? EXIT_SUCCESS
                        : EXIT_FAILURE;
         }
@@ -2324,7 +2426,7 @@ int main(int argc, char** argv)
                 options.cpu_idle_priority);
         if (options.offline_test != OfflineTestMode::none) {
             return run_offline_self_tests(
-                       executor_specs, discovered_gpus, gpu_providers,
+                       log, executor_specs, discovered_gpus, gpu_providers,
                        options.offline_test,
                        options.qualification_cpu_implementation)
                        ? EXIT_SUCCESS
@@ -2336,6 +2438,7 @@ int main(int argc, char** argv)
         }
         const CurlRuntime curl_runtime;
         keysearcher::platform::install_shutdown_handlers();
+        report_campaign_configuration(log, options, executor_specs.size());
 
         if (!options.state_path.empty()) {
             const bool admitted = run_executor(ExecutorRun{
@@ -2344,11 +2447,12 @@ int main(int argc, char** argv)
                 executor_specs.front(),
                 describe_executor(executor_specs.front(), discovered_gpus),
                 &gpu_providers,
+                &log,
                 std::nullopt,
                 options.register_only,
                 options.once,
             });
-            report_shutdown_complete();
+            report_shutdown_complete(log);
             return admitted ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
@@ -2366,6 +2470,7 @@ int main(int argc, char** argv)
                 executor,
                 describe_executor(executor, discovered_gpus),
                 &gpu_providers,
+                &log,
                 node,
                 options.register_only,
                 options.once,
@@ -2383,20 +2488,17 @@ int main(int argc, char** argv)
                 }
             } catch (const std::exception& error) {
                 failed = true;
-                std::cerr << "keysearcher_worker ("
-                          << executor_specs[index].instance_name
-                          << "): " << error.what() << '\n';
+                log.error(executor_specs[index].instance_name, error.what());
             }
         }
         if (!failed && admitted == 0U) {
-            std::cerr << "keysearcher_worker: no executor met its admission "
-                         "requirements\n";
+            log.error("No executor met its admission requirements.");
             failed = true;
         }
-        report_shutdown_complete();
+        report_shutdown_complete(log);
         return failed ? EXIT_FAILURE : EXIT_SUCCESS;
     } catch (const std::exception& error) {
-        std::cerr << "keysearcher_worker: " << error.what() << '\n';
+        log.error(error.what());
         return EXIT_FAILURE;
     }
 }

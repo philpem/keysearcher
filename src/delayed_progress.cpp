@@ -7,7 +7,6 @@
  */
 #include "delayed_progress.hpp"
 
-#include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -23,10 +22,12 @@ unsigned percentage(unsigned completed, unsigned total)
 
 }  // namespace
 
-DelayedProgress::DelayedProgress(std::ostream& output, std::string operation,
+DelayedProgress::DelayedProgress(OperatorLog& log, std::string context,
+                                 std::string operation,
                                  Duration display_delay,
                                  Duration heartbeat_interval)
-    : output_(output), operation_(std::move(operation)),
+    : log_(log), context_(std::move(context)),
+      operation_(std::move(operation)),
       display_delay_(display_delay),
       heartbeat_interval_(heartbeat_interval),
       started_(std::chrono::steady_clock::now())
@@ -107,8 +108,8 @@ void DelayedProgress::write_progress(unsigned current_percentage,
     if (total != 0U) {
         line << completed << " of " << total << " steps; ";
     }
-    line << elapsed.count() << "s elapsed).\n";
-    output_ << line.str() << std::flush;
+    line << elapsed.count() << "s elapsed).";
+    log_.status(context_, line.str());
 }
 
 void DelayedProgress::stop(bool completed)
