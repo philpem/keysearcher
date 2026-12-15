@@ -31,6 +31,19 @@ main() {
         return 2
     fi
 
+    # Release workflows supply the tag-derived version. Local and continuous
+    # integration builds default to the base version declared by CMake.
+    local version=${KEYSEARCHER_VERSION:-}
+    if [[ -z "$version" ]]; then
+        version=$(sed -nE \
+            's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
+            CMakeLists.txt)
+    fi
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+        echo "invalid release version: $version" >&2
+        return 2
+    fi
+
     local -a cache_arguments=()
     if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
         cache_arguments=(
@@ -43,6 +56,7 @@ main() {
         --platform linux/amd64 \
         --file packaging/core/Dockerfile \
         --build-arg "KEYSEARCHER_SOURCE_REVISION=$source_revision" \
+        --build-arg "KEYSEARCHER_VERSION=$version" \
         --target artifact \
         "${cache_arguments[@]}" \
         --output "type=local,dest=$output_directory" \

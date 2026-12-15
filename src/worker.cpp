@@ -17,6 +17,7 @@
 #include <keysearcher/cuda_backend.hpp>
 #endif
 
+#include "delayed_progress.hpp"
 #include "executor_config.hpp"
 #include "field_diagnostics.hpp"
 #include "gpu_provider_registry.hpp"
@@ -127,6 +128,42 @@ keysearcher::cmd05::Key random_self_test_key()
     keysearcher::platform::secure_random(random_bytes.data(),
                                          random_bytes.size());
     return keysearcher::make_maximum_fibre_challenge(random_bytes);
+}
+
+class SelfTestProgressObserver {
+public:
+    SelfTestProgressObserver(keysearcher::DelayedProgress& progress,
+                             unsigned completed_before_phase,
+                             unsigned phase_steps, unsigned total_steps)
+        : progress_(progress), completed_before_phase_(completed_before_phase),
+          phase_steps_(phase_steps), total_steps_(total_steps)
+    {
+    }
+
+    void operator()(unsigned completed, unsigned phase_steps) const
+    {
+        if (phase_steps != phase_steps_ || completed > phase_steps_) {
+            throw std::logic_error(
+                "backend self-test reported invalid vector progress");
+        }
+        progress_.update(completed_before_phase_ + completed, total_steps_);
+    }
+
+private:
+    keysearcher::DelayedProgress& progress_;
+    unsigned completed_before_phase_;
+    unsigned phase_steps_;
+    unsigned total_steps_;
+};
+
+std::uint64_t benchmark_backend(const keysearcher::SearchBackend& backend,
+                                std::string_view display_name)
+{
+    keysearcher::DelayedProgress progress(
+        std::cout, "Benchmarking " + std::string(display_name));
+    const std::uint64_t rate = backend.benchmark();
+    progress.complete();
+    return rate;
 }
 
 bool looks_like_uuid(std::string_view value)
@@ -559,10 +596,13 @@ public:
                        200, 201);
     }
 
-    void report_benchmark(std::optional<std::uint64_t> measured_rate = std::nullopt)
+    void report_benchmark(
+        std::string_view display_name,
+        std::optional<std::uint64_t> measured_rate = std::nullopt)
     {
         const std::uint64_t rate = measured_rate ? *measured_rate
-                                                 : backend_.benchmark();
+                                                 : benchmark_backend(
+                                                       backend_, display_name);
         std::cout << "Benchmarked " << backend_.kind() << " backend at " << rate
                   << " candidates/s.\n";
         const std::string executor_path = "/api/worker/v1/nodes/" + identity_.node_id +
@@ -1589,16 +1629,16 @@ std::string self_test_summary(
     const keysearcher::BackendSelfTestVectorReport& positive = report.positive;
     const keysearcher::BackendSelfTestVectorReport& negative = report.negative;
     std::ostringstream output;
-    output << "PASS"
-           << "\tstable_id=" << stable_id
-           << "\tdisplay_name=" << display_name
-           << "\tbackend_kind=" << backend.kind()
-           << "\tbackend_version=" << backend.backend_version()
-           << "\tfingerprint=" << backend.configuration_fingerprint()
-           << "\tpositive_tested=" << positive.candidates_tested
-           << "\tpositive_found=" << positive.candidates_found
-           << "\tnegative_tested=" << negative.candidates_tested
-           << "\tnegative_found=" << negative.candidates_found;
+    output << display_name;
+    if (stable_id != "cpu") {
+        output << " [" << stable_id << ']';
+    }
+    output << " passed startup diagnostics: found the known key ("
+           << positive.candidates_found << " of " << positive.candidates_tested
+           << " candidates) and correctly rejected the absent key ("
+           << negative.candidates_found << " of " << negative.candidates_tested
+           << " candidates matched). Backend implementation: "
+           << backend.backend_version() << '.';
     return output.str();
 }
 
@@ -1606,11 +1646,28 @@ std::string randomized_self_test_summary(
     const keysearcher::BackendSelfTestReport& report)
 {
     std::ostringstream output;
-    output << "\trandom_positive_tested=" << report.positive.candidates_tested
-           << "\trandom_positive_found=" << report.positive.candidates_found
-           << "\trandom_negative_tested=" << report.negative.candidates_tested
-           << "\trandom_negative_found=" << report.negative.candidates_found;
+    output << "Randomized maximum-workload diagnostic passed: found the known "
+              "key ("
+           << report.positive.candidates_found << " of "
+           << report.positive.candidates_tested
+           << " candidates) and correctly rejected the absent key ("
+           << report.negative.candidates_found << " of "
+           << report.negative.candidates_tested << " candidates matched).";
     return output.str();
+}
+
+void report_startup_diagnostic(
+    const keysearcher::ExecutorSpec& executor,
+    const ExecutorPresentation& presentation)
+{
+    std::cout << "Checking " << presentation.display_name << " backend";
+    if (executor.backend_kind == keysearcher::BackendKind::cpu) {
+        std::cout << " with " << executor.cpu_threads << " thread"
+                  << (executor.cpu_threads == 1U ? "" : "s") << " at "
+                  << (executor.cpu_idle_priority ? "idle" : "normal")
+                  << " priority";
+    }
+    std::cout << "..." << std::endl;
 }
 
 std::string fpga_telemetry_status(std::uint8_t status)
@@ -1694,13 +1751,14 @@ void report_fpga_telemetry(
 
 std::optional<keysearcher::BackendSelfTestReport> qualify_gpu_backend(
     const keysearcher::ExecutorSpec& executor,
-    const keysearcher::SearchBackend& backend)
+    const keysearcher::SearchBackend& backend,
+    const keysearcher::BackendSelfTestProgressCallback& progress_callback = {})
 {
     if (executor.backend_kind != keysearcher::BackendKind::gpu) {
         return std::nullopt;
     }
     return keysearcher::run_backend_randomized_self_test(
-        backend, random_self_test_key());
+        backend, random_self_test_key(), progress_callback);
 }
 
 keysearcher::OfflineSelfTestExecutorReport failed_self_test_report(
@@ -1738,6 +1796,29 @@ bool run_offline_self_tests(
             describe_executor(executor, discovered_gpus);
         std::unique_ptr<keysearcher::SearchBackend> backend;
         try {
+            std::optional<keysearcher::DelayedProgress> diagnostic_progress;
+            keysearcher::BackendSelfTestProgressCallback smoke_progress;
+            keysearcher::BackendSelfTestProgressCallback randomized_progress;
+            if (!json_output) {
+                report_startup_diagnostic(executor, presentation);
+                const unsigned total_steps =
+                    keysearcher::kBackendSmokeSelfTestVectorCount +
+                    (executor.backend_kind == keysearcher::BackendKind::gpu
+                         ? keysearcher::kBackendRandomizedSelfTestVectorCount
+                         : 0U);
+                diagnostic_progress.emplace(
+                    std::cout,
+                    presentation.display_name + " startup diagnostics");
+                smoke_progress = SelfTestProgressObserver(
+                    *diagnostic_progress, 0U,
+                    keysearcher::kBackendSmokeSelfTestVectorCount,
+                    total_steps);
+                randomized_progress = SelfTestProgressObserver(
+                    *diagnostic_progress,
+                    keysearcher::kBackendSmokeSelfTestVectorCount,
+                    keysearcher::kBackendRandomizedSelfTestVectorCount,
+                    total_steps);
+            }
             if (executor.backend_kind == keysearcher::BackendKind::cpu) {
                 keysearcher::platform::apply_cpu_priority(
                     executor.cpu_idle_priority);
@@ -1756,8 +1837,13 @@ bool run_offline_self_tests(
                 conformance_report = keysearcher::run_backend_conformance_test(
                     *backend, random_self_test_key());
             } else {
-                report = keysearcher::run_backend_self_test(*backend);
-                randomized_report = qualify_gpu_backend(executor, *backend);
+                report = keysearcher::run_backend_self_test(
+                    *backend, smoke_progress);
+                randomized_report = qualify_gpu_backend(
+                    executor, *backend, randomized_progress);
+                if (diagnostic_progress) {
+                    diagnostic_progress->complete();
+                }
             }
             structured_reports.push_back(
                 keysearcher::OfflineSelfTestExecutorReport{
@@ -1770,7 +1856,8 @@ bool run_offline_self_tests(
                                               presentation.display_name,
                                               *backend, *report);
                 if (randomized_report) {
-                    std::cout << randomized_self_test_summary(*randomized_report);
+                    std::cout << '\n'
+                              << randomized_self_test_summary(*randomized_report);
                 }
                 std::cout << '\n';
             }
@@ -2085,6 +2172,7 @@ void report_shutdown_complete()
 
 bool run_executor(const ExecutorRun& run)
 {
+    report_startup_diagnostic(run.executor, run.presentation);
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
         keysearcher::platform::apply_cpu_priority(
             run.executor.cpu_idle_priority);
@@ -2092,20 +2180,40 @@ bool run_executor(const ExecutorRun& run)
     const std::unique_ptr<keysearcher::SearchBackend> backend =
         make_backend(run.executor, *run.gpu_providers);
     report_fpga_telemetry(run.executor, *backend);
+    const unsigned diagnostic_steps =
+        keysearcher::kBackendSmokeSelfTestVectorCount +
+        (run.executor.backend_kind == keysearcher::BackendKind::gpu
+             ? keysearcher::kBackendRandomizedSelfTestVectorCount
+             : 0U);
+    keysearcher::DelayedProgress diagnostic_progress(
+        std::cout, run.presentation.display_name + " startup diagnostics");
     const keysearcher::BackendSelfTestReport self_test =
-        keysearcher::run_backend_self_test(*backend);
+        keysearcher::run_backend_self_test(
+            *backend,
+            SelfTestProgressObserver(
+                diagnostic_progress, 0U,
+                keysearcher::kBackendSmokeSelfTestVectorCount,
+                diagnostic_steps));
     const std::optional<keysearcher::BackendSelfTestReport>
-        randomized_self_test = qualify_gpu_backend(run.executor, *backend);
+        randomized_self_test = qualify_gpu_backend(
+            run.executor, *backend,
+            SelfTestProgressObserver(
+                diagnostic_progress,
+                keysearcher::kBackendSmokeSelfTestVectorCount,
+                keysearcher::kBackendRandomizedSelfTestVectorCount,
+                diagnostic_steps));
+    diagnostic_progress.complete();
     std::cout << self_test_summary(run.presentation.stable_id,
                                   run.presentation.display_name, *backend,
                                   self_test);
     if (randomized_self_test) {
-        std::cout << randomized_self_test_summary(*randomized_self_test);
+        std::cout << '\n' << randomized_self_test_summary(*randomized_self_test);
     }
     std::cout << '\n';
     std::optional<std::uint64_t> measured_rate;
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
-        measured_rate = backend->benchmark();
+        measured_rate = benchmark_backend(
+            *backend, run.presentation.display_name);
         const keysearcher::CpuAdmissionDecision admission =
             keysearcher::evaluate_cpu_admission(
                 *measured_rate, run.executor.minimum_rate,
@@ -2136,7 +2244,8 @@ bool run_executor(const ExecutorRun& run)
         if (!run.register_only) {
             const bool benchmark_replayed = worker.replay_deferred_reports();
             if (!benchmark_replayed) {
-                worker.report_benchmark(measured_rate);
+                worker.report_benchmark(
+                    run.presentation.display_name, measured_rate);
             }
             for (;;) {
                 if (keysearcher::platform::shutdown_request() !=
@@ -2166,6 +2275,13 @@ bool run_executor(const ExecutorRun& run)
 
 int main(int argc, char** argv)
 {
+    // Standard error keeps the startup identity visible without corrupting
+    // JSON reports and other machine-readable standard-output modes.
+    std::cerr
+        << "Keysearcher " << kWorkerVersion
+        << " -- <https://github.com/philpem/keysearcher>"
+           " -- <https://keysearcher.philpem.me.uk>\n"
+        << "(C) 2026 Phil Pemberton <philpem@philpem.me.uk>. GPLv3.\n";
     try {
         const Options options = parse_options(argc, argv);
         /* Explicit CPU/FPGA-only campaign runs must not initialise unrelated

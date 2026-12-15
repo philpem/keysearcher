@@ -2,6 +2,14 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
+set(KEYSEARCHER_VERSION "${PROJECT_VERSION}" CACHE STRING
+    "User-visible worker version, including an optional prerelease suffix")
+if(NOT KEYSEARCHER_VERSION MATCHES
+        "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$")
+    message(FATAL_ERROR
+        "KEYSEARCHER_VERSION must be a version such as 0.8.0 or 0.8.0-beta.6")
+endif()
+
 set(KEYSEARCHER_SOURCE_REVISION "unknown" CACHE STRING
     "Git revision embedded in field diagnostic reports")
 string(LENGTH "${KEYSEARCHER_SOURCE_REVISION}" KEYSEARCHER_SOURCE_REVISION_LENGTH)
@@ -28,7 +36,8 @@ endif()
 
 # Release packaging reads this generated file so the executable and software
 # bill of materials cannot acquire independently maintained version strings.
-file(WRITE "${CMAKE_BINARY_DIR}/keysearcher-version.txt" "${PROJECT_VERSION}\n")
+file(WRITE "${CMAKE_BINARY_DIR}/keysearcher-version.txt"
+    "${KEYSEARCHER_VERSION}\n")
 
 find_package(Threads REQUIRED)
 
@@ -362,11 +371,18 @@ if(KEYSEARCHER_BUILD_WORKER)
         find_package(OpenSSL REQUIRED)
     endif()
     add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
+    add_library(keysearcher_delayed_progress STATIC src/delayed_progress.cpp)
     target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
+    target_compile_features(keysearcher_delayed_progress PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_include_directories(keysearcher_delayed_progress PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_delayed_progress PUBLIC Threads::Threads)
     keysearcher_enable_warnings(keysearcher_worker_config)
+    keysearcher_enable_warnings(keysearcher_delayed_progress)
     if(WIN32)
         set(KEYSEARCHER_STATE_PLATFORM_SOURCES
             src/node_state_windows.cpp
@@ -430,7 +446,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     add_executable(keysearcher_worker src/worker.cpp)
     target_compile_features(keysearcher_worker PRIVATE cxx_std_17)
     target_compile_definitions(keysearcher_worker PRIVATE
-        KEYSEARCHER_VERSION="${PROJECT_VERSION}"
+        KEYSEARCHER_VERSION="${KEYSEARCHER_VERSION}"
         KEYSEARCHER_SOURCE_REVISION="${KEYSEARCHER_SOURCE_REVISION}"
     )
     target_link_libraries(keysearcher_worker PRIVATE
@@ -442,6 +458,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_reconnect_policy
         keysearcher_http_tls
         keysearcher_gpu_provider_registry
+        keysearcher_delayed_progress
         keysearcher_worker_config
         keysearcher_worker_protocol
         keysearcher_worker_state
@@ -945,10 +962,17 @@ if(BUILD_TESTING)
         add_executable(keysearcher_executor_config_tests
             tests/executor_config_tests.cpp
         )
+        add_executable(keysearcher_delayed_progress_tests
+            tests/delayed_progress_tests.cpp
+        )
         target_link_libraries(keysearcher_executor_config_tests PRIVATE
             keysearcher_worker_config
         )
+        target_link_libraries(keysearcher_delayed_progress_tests PRIVATE
+            keysearcher_delayed_progress
+        )
         keysearcher_enable_warnings(keysearcher_executor_config_tests)
+        keysearcher_enable_warnings(keysearcher_delayed_progress_tests)
         if(WIN32)
             add_executable(keysearcher_worker_state_tests
                 tests/windows_worker_state_tests.cpp)
@@ -997,6 +1021,8 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME keysearcher_executor_config
             COMMAND keysearcher_executor_config_tests)
+        add_test(NAME keysearcher_delayed_progress
+            COMMAND keysearcher_delayed_progress_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
         add_test(NAME keysearcher_http_retry COMMAND keysearcher_http_retry_tests)
         add_test(NAME keysearcher_reconnect_policy
@@ -1014,6 +1040,7 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_cli_tests.py
                 $<TARGET_FILE:keysearcher_worker>
+                ${KEYSEARCHER_VERSION}
         )
     endif()
 
