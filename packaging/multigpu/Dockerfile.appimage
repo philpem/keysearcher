@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ARG KEYSEARCHER_VERSION
 ARG KEYSEARCHER_SOURCE_REVISION
+ARG KEYSEARCHER_INCLUDE_INTEL=1
 ARG APPIMAGETOOL_VERSION=1.9.1
 ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 ARG APPIMAGE_RUNTIME_VERSION=20251108
@@ -24,41 +25,48 @@ COPY --from=sycl / /input/sycl/
 
 RUN test -n "${KEYSEARCHER_VERSION}" && \
     test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
+    case "${KEYSEARCHER_INCLUDE_INTEL}" in 0|1) ;; *) exit 2;; esac && \
     test "$(cat /input/core/SOURCE_REVISION)" = \
         "${KEYSEARCHER_SOURCE_REVISION}" && \
     test "$(cat /input/hip/SOURCE_REVISION)" = \
-        "${KEYSEARCHER_SOURCE_REVISION}" && \
-    test "$(cat /input/sycl/SOURCE_REVISION)" = \
         "${KEYSEARCHER_SOURCE_REVISION}" && \
     cd /input/core && sha256sum --check SHA256SUMS && \
     cd /input/core/fpga/bitstreams && sha256sum --check SHA256SUMS && \
     cd /input/hip && sha256sum --check ARTIFACT_MANIFEST.sha256 && \
     cd /input/hip/amd && sha256sum --check RUNTIME_MANIFEST.sha256 && \
-    cd /input/sycl && sha256sum --check ARTIFACT_MANIFEST.sha256 && \
-    cd /input/sycl/intel && sha256sum --check RUNTIME_MANIFEST.sha256
+    if [ "${KEYSEARCHER_INCLUDE_INTEL}" = 1 ]; then \
+        test "$(cat /input/sycl/SOURCE_REVISION)" = \
+            "${KEYSEARCHER_SOURCE_REVISION}" && \
+        cd /input/sycl && sha256sum --check ARTIFACT_MANIFEST.sha256 && \
+        cd /input/sycl/intel && sha256sum --check RUNTIME_MANIFEST.sha256; \
+    fi
 
 RUN install -d \
         /AppDir/usr/bin/keysearcher-providers/amd \
-        /AppDir/usr/bin/keysearcher-providers/intel \
         /AppDir/usr/share/applications \
         /AppDir/usr/share/icons/hicolor/scalable/apps \
         /AppDir/usr/share/keysearcher/fpga/bitstreams \
         /AppDir/usr/share/keysearcher/licenses/core \
-        /AppDir/usr/share/keysearcher/licenses/amd \
-        /AppDir/usr/share/keysearcher/licenses/intel && \
+        /AppDir/usr/share/keysearcher/licenses/amd && \
     install -m 0755 /input/core/keysearcher-linux-x86_64 \
         /AppDir/usr/bin/keysearcher && \
     install -m 0644 /input/hip/libkeysearcher_gpu_hip.so \
         /AppDir/usr/bin/keysearcher-providers/ && \
-    install -m 0644 /input/sycl/libkeysearcher_gpu_sycl.so \
-        /AppDir/usr/bin/keysearcher-providers/ && \
     cp -a /input/hip/amd/. /AppDir/usr/bin/keysearcher-providers/amd/ && \
-    cp -a /input/sycl/intel/. /AppDir/usr/bin/keysearcher-providers/intel/ && \
     cp -a /input/core/fpga/bitstreams/. \
         /AppDir/usr/share/keysearcher/fpga/bitstreams/ && \
     cp -a /input/core/licenses/. /AppDir/usr/share/keysearcher/licenses/core/ && \
     cp -a /input/hip/licenses/. /AppDir/usr/share/keysearcher/licenses/amd/ && \
-    cp -a /input/sycl/licenses/. /AppDir/usr/share/keysearcher/licenses/intel/ && \
+    if [ "${KEYSEARCHER_INCLUDE_INTEL}" = 1 ]; then \
+        install -d /AppDir/usr/bin/keysearcher-providers/intel \
+            /AppDir/usr/share/keysearcher/licenses/intel && \
+        install -m 0644 /input/sycl/libkeysearcher_gpu_sycl.so \
+            /AppDir/usr/bin/keysearcher-providers/ && \
+        cp -a /input/sycl/intel/. \
+            /AppDir/usr/bin/keysearcher-providers/intel/ && \
+        cp -a /input/sycl/licenses/. \
+            /AppDir/usr/share/keysearcher/licenses/intel/; \
+    fi && \
     install -m 0755 packaging/multigpu/AppRun /AppDir/AppRun && \
     install -m 0644 packaging/multigpu/keysearcher.desktop \
         /AppDir/keysearcher.desktop && \
@@ -68,7 +76,12 @@ RUN install -d \
         /AppDir/keysearcher.svg && \
     install -m 0644 packaging/multigpu/keysearcher.svg \
         /AppDir/usr/share/icons/hicolor/scalable/apps/keysearcher.svg && \
-    install -m 0644 packaging/multigpu/THIRD_PARTY.md \
+    if [ "${KEYSEARCHER_INCLUDE_INTEL}" = 1 ]; then \
+        third_party=packaging/multigpu/THIRD_PARTY.md; \
+    else \
+        third_party=packaging/multigpu/THIRD_PARTY.amd-cuda.md; \
+    fi && \
+    install -m 0644 "${third_party}" \
         /AppDir/usr/share/keysearcher/THIRD_PARTY.md && \
     install -m 0644 LICENSE \
         /AppDir/usr/share/keysearcher/licenses/keysearcher-GPL-3.0-or-later.txt
@@ -78,11 +91,23 @@ RUN curl --fail --location --show-error --silent \
         -o /AppDir/usr/share/keysearcher/licenses/AppImage-runtime-MIT.txt && \
     echo 'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1  /AppDir/usr/share/keysearcher/licenses/AppImage-runtime-MIT.txt' \
         | sha256sum --check --strict && \
-    python3 packaging/multigpu/check-appdir.py /AppDir && \
-    python3 packaging/multigpu/generate-sbom.py \
-        /AppDir /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
-        --version "${KEYSEARCHER_VERSION}" \
-        --source-revision "${KEYSEARCHER_SOURCE_REVISION}"
+    python3 packaging/multigpu/check-appdir.py /AppDir --provider amd && \
+    if [ "${KEYSEARCHER_INCLUDE_INTEL}" = 1 ]; then \
+        python3 packaging/multigpu/check-appdir.py \
+            /AppDir --provider intel && \
+        python3 packaging/multigpu/generate-sbom.py \
+            /AppDir \
+            /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
+            --version "${KEYSEARCHER_VERSION}" \
+            --source-revision "${KEYSEARCHER_SOURCE_REVISION}"; \
+    else \
+        python3 packaging/multigpu/generate-sbom.py \
+            /AppDir \
+            /AppDir/usr/share/keysearcher/keysearcher-amd-cuda.spdx.json \
+            --version "${KEYSEARCHER_VERSION}" \
+            --source-revision "${KEYSEARCHER_SOURCE_REVISION}" \
+            --provider amd --package-name amd-cuda; \
+    fi
 
 ENV SOURCE_DATE_EPOCH=1797120000
 RUN find /AppDir -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
@@ -98,12 +123,21 @@ RUN find /AppDir -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
         | sha256sum --check --strict && \
     chmod 0755 /tmp/appimagetool /tmp/runtime-x86_64 && \
     install -d /release && \
+    if [ "${KEYSEARCHER_INCLUDE_INTEL}" = 1 ]; then \
+        package_name=keysearcher-multigpu; \
+        third_party_name=THIRD_PARTY.md; \
+        checksum_name=SHA256SUMS; \
+    else \
+        package_name=keysearcher-amd-cuda; \
+        third_party_name=keysearcher-amd-cuda-THIRD_PARTY.md; \
+        checksum_name=keysearcher-amd-cuda-SHA256SUMS; \
+    fi && \
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 VERSION="${KEYSEARCHER_VERSION}" \
         /tmp/appimagetool --runtime-file /tmp/runtime-x86_64 \
-        /AppDir /release/keysearcher-multigpu-x86_64.AppImage && \
-    chmod 0755 /release/keysearcher-multigpu-x86_64.AppImage && \
+        /AppDir "/release/${package_name}-x86_64.AppImage" && \
+    chmod 0755 "/release/${package_name}-x86_64.AppImage" && \
     if ! env -u LD_LIBRARY_PATH -u LD_PRELOAD \
-            /release/keysearcher-multigpu-x86_64.AppImage \
+            "/release/${package_name}-x86_64.AppImage" \
             --appimage-extract-and-run --list-devices \
             >/tmp/device-list.stdout 2>/tmp/device-list.stderr; then \
         cat /tmp/device-list.stdout; \
@@ -114,13 +148,14 @@ RUN find /AppDir -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     cat /tmp/device-list.stderr >&2 && \
     ! grep -Fq 'UR adapter initialization failed' \
         /tmp/device-list.stderr && \
-    cp /AppDir/usr/share/keysearcher/keysearcher-multigpu.spdx.json \
-        /release/ && \
-    cp packaging/multigpu/THIRD_PARTY.md /release/ && \
+    cp "/AppDir/usr/share/keysearcher/${package_name}.spdx.json" /release/ && \
+    cp /AppDir/usr/share/keysearcher/THIRD_PARTY.md \
+        "/release/${third_party_name}" && \
     cd /release && \
-    sha256sum keysearcher-multigpu-x86_64.AppImage \
-        keysearcher-multigpu.spdx.json THIRD_PARTY.md > SHA256SUMS && \
-    sha256sum --check SHA256SUMS
+    sha256sum "${package_name}-x86_64.AppImage" \
+        "${package_name}.spdx.json" "${third_party_name}" \
+        > "${checksum_name}" && \
+    sha256sum --check "${checksum_name}"
 
 FROM scratch AS artifact
 COPY --from=assemble /release/ /

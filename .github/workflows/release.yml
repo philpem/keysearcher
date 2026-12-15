@@ -199,6 +199,58 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-amd-cuda-linux:
+    name: Build AMD + CUDA AppImage
+    needs:
+      - build-core-linux
+      - build-multigpu-provider
+    # Keep the AMD candidate releasable if only the independent SYCL matrix
+    # leg fails. Downloading the HIP artifact still fails closed if HIP failed.
+    if: ${{ always() && needs.build-core-linux.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: >-
+        ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check out tagged source without write credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Enable cached container builds
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Download the exact core build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-linux-build-input
+          path: dist/core
+
+      - name: Download HIP provider input
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multigpu-hip-build-input
+          path: dist/hip
+
+      - name: Assemble CUDA and compile-tested AMD provider
+        shell: bash
+        run: |
+          source_revision="$(git rev-parse HEAD)"
+          KEYSEARCHER_SOURCE_REVISION="$source_revision" \
+          KEYSEARCHER_VERSION="${RELEASE_TAG#v}" \
+            ./scripts/build-multigpu-appimage.sh \
+              --assemble-amd dist/amd-cuda dist/core dist/hip
+
+      - name: Stage AMD + CUDA assets for publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd-cuda-linux-release-candidate
+          path: dist/amd-cuda/*
+          if-no-files-found: error
+          retention-days: 7
+
   build-windows:
     name: Build Windows CPU candidate
     runs-on: windows-2025
@@ -333,8 +385,14 @@ jobs:
     name: Attach release assets to prerelease
     needs:
       - build-core-linux
+      - build-amd-cuda-linux
       - build-multigpu-linux
       - build-windows
+    if: >-
+      ${{ always() &&
+          needs.build-core-linux.result == 'success' &&
+          needs.build-amd-cuda-linux.result == 'success' &&
+          needs.build-windows.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -361,10 +419,17 @@ jobs:
           path: dist/release/core
 
       - name: Download staged MultiGPU assets
+        if: ${{ needs.build-multigpu-linux.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: multigpu-linux-release-candidate
           path: dist/release/multigpu
+
+      - name: Download staged AMD + CUDA assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: amd-cuda-linux-release-candidate
+          path: dist/release/amd-cuda
 
       - name: Download staged Windows assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -404,10 +469,18 @@ jobs:
             "dist/release/core/$package_name.tar.gz" \
             "dist/release/core/$package_name.tar.gz.sha256" \
             "${fpga_assets[@]}" \
-            dist/release/multigpu/keysearcher-multigpu-x86_64.AppImage \
-            dist/release/multigpu/keysearcher-multigpu.spdx.json \
-            dist/release/multigpu/THIRD_PARTY.md \
-            dist/release/multigpu/SHA256SUMS \
+            dist/release/amd-cuda/keysearcher-amd-cuda-x86_64.AppImage \
+            dist/release/amd-cuda/keysearcher-amd-cuda.spdx.json \
+            dist/release/amd-cuda/keysearcher-amd-cuda-THIRD_PARTY.md \
+            dist/release/amd-cuda/keysearcher-amd-cuda-SHA256SUMS \
             dist/release/windows/*.zip \
             dist/release/windows/*.zip.sha256 \
             --clobber --repo "$GITHUB_REPOSITORY"
+          if [[ "${{ needs.build-multigpu-linux.result }}" == success ]]; then
+            gh release upload "$RELEASE_TAG" \
+              dist/release/multigpu/keysearcher-multigpu-x86_64.AppImage \
+              dist/release/multigpu/keysearcher-multigpu.spdx.json \
+              dist/release/multigpu/THIRD_PARTY.md \
+              dist/release/multigpu/SHA256SUMS \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          fi
