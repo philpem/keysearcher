@@ -227,13 +227,26 @@ public:
 
     ~DeviceMemory()
     {
-        if (pointer_ != nullptr) {
-            try {
-                sycl::free(pointer_, *queue_);
-            } catch (...) {
-                /* Destructors cannot report a secondary runtime failure. The
-                 * operation that used this allocation has already waited. */
-            }
+        if (pointer_ == nullptr) {
+            return;
+        }
+        try {
+            /* A later queue submission can throw after an earlier command was
+             * accepted. SYCL forbids freeing Unified Shared Memory while an
+             * enqueued command may still use it, so establish completion here
+             * even when the normal operation-level wait was never reached. */
+            queue_->wait();
+        } catch (...) {
+            /* Retaining the allocation is safer than violating sycl::free's
+             * lifetime precondition. Executor recovery destroys this backend,
+             * and repeated failures escalate to process teardown, without
+             * hiding the original exception. */
+            return;
+        }
+        try {
+            sycl::free(pointer_, *queue_);
+        } catch (...) {
+            /* Destructors cannot report a secondary deallocation failure. */
         }
     }
 
