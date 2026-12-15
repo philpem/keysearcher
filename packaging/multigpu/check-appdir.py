@@ -14,6 +14,18 @@ PROVIDERS = {
     "libkeysearcher_gpu_sycl.so": "intel",
 }
 
+# ELF dependency walkers cannot see libraries which a vendor runtime opens by
+# name. Keep that packaging knowledge explicit and verify it after assembly.
+REQUIRED_DYNAMIC_LIBRARIES = {
+    "amd": frozenset({"libamd_comgr.so.3"}),
+    "intel": frozenset(
+        {
+            "libur_adapter_level_zero.so.0",
+            "libur_adapter_level_zero_v2.so.0",
+        }
+    ),
+}
+
 
 def output(*command: str) -> str:
     return subprocess.run(
@@ -40,6 +52,16 @@ def main() -> int:
         runtime = providers / vendor
         if not (runtime / "RUNTIME_MANIFEST.sha256").is_file():
             raise SystemExit(f"provider runtime manifest missing: {runtime}")
+        missing = sorted(
+            name
+            for name in REQUIRED_DYNAMIC_LIBRARIES[vendor]
+            if not (runtime / name).is_file()
+        )
+        if missing:
+            raise SystemExit(
+                f"provider runtime is missing dynamically loaded libraries: "
+                f"{', '.join(missing)}"
+            )
         subprocess.run(
             ["sha256sum", "--check", "RUNTIME_MANIFEST.sha256"],
             cwd=runtime,

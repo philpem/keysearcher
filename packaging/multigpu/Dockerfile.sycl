@@ -76,12 +76,48 @@ RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
     cmake --build /build --parallel && \
     ctest --test-dir /build --output-on-failure
 
+# libsycl discovers Unified Runtime adapters by SONAME. Include both Level Zero
+# implementations explicitly; the host still supplies its hardware-matched
+# Level Zero GPU driver through the loader.
 RUN install -d /release/intel /release/licenses && \
     install -m 0644 /build/libkeysearcher_gpu_sycl.so \
         /release/libkeysearcher_gpu_sycl.so && \
     python3 packaging/multigpu/collect-runtime.py \
-        /build/libkeysearcher_gpu_sycl.so /release/intel && \
+        /build/libkeysearcher_gpu_sycl.so /release/intel \
+        --include /opt/intel/oneapi/compiler/2026.2/lib/libur_adapter_level_zero.so.0 \
+        --include /opt/intel/oneapi/compiler/2026.2/lib/libur_adapter_level_zero_v2.so.0 \
+        --search-dir /opt/intel/oneapi/umf/1.2/lib \
+        --search-dir /opt/intel/oneapi/tcm/1.6/lib && \
     cp -a /opt/intel/oneapi/licensing/. /release/licenses/ && \
+    install -m 0644 \
+        /opt/intel/oneapi/compiler/2026.2/share/doc/compiler/licensing/c/LICENSE \
+        /release/licenses/Intel-compiler-LICENSE.txt && \
+    install -m 0644 \
+        /opt/intel/oneapi/compiler/2026.2/share/doc/compiler/licensing/c/third-party-programs.txt \
+        /release/licenses/Intel-compiler-third-party-programs.txt && \
+    install -m 0644 /opt/intel/oneapi/umf/1.2/share/doc/umf/LICENSE.TXT \
+        /release/licenses/Intel-UMF-LICENSE.txt && \
+    install -m 0644 \
+        /opt/intel/oneapi/umf/1.2/share/doc/umf/licensing/third-party-programs.txt \
+        /release/licenses/Intel-UMF-third-party-programs.txt && \
+    install -m 0644 \
+        /opt/intel/oneapi/tcm/1.6/share/doc/tcm/licensing/license.txt \
+        /release/licenses/Intel-TCM-license.txt && \
+    install -m 0644 \
+        /opt/intel/oneapi/tcm/1.6/share/doc/tcm/licensing/third-party-programs.txt \
+        /release/licenses/Intel-TCM-third-party-programs.txt && \
+    echo 'febfb69a5b058f55892dc7f341108a9ca29d50e9fe85723a57eebbb826436958  /release/licenses/Intel-compiler-LICENSE.txt' \
+        | sha256sum --check --strict && \
+    echo 'a81491a0243fa1d072aa636c890a6dd082ca403aca4681672cf6f69d3d516f79  /release/licenses/Intel-compiler-third-party-programs.txt' \
+        | sha256sum --check --strict && \
+    echo '8e10a337d86f516fb49730c26995cf0215ebb39340b82c65e0246441a82da64b  /release/licenses/Intel-UMF-LICENSE.txt' \
+        | sha256sum --check --strict && \
+    echo '06666bca406e03627c81c1287678880801f717aa867ecb71cc39afd787a06e64  /release/licenses/Intel-UMF-third-party-programs.txt' \
+        | sha256sum --check --strict && \
+    echo '6c00ae54b2a610ea009e0f5c5d3aa79023eb694c7fb72857654c53c6e99d7c97  /release/licenses/Intel-TCM-license.txt' \
+        | sha256sum --check --strict && \
+    echo '0c359ebe1a1c58c3bb42eb228b6c3310361fe75d99ddb2fa29c536bf2a290955  /release/licenses/Intel-TCM-third-party-programs.txt' \
+        | sha256sum --check --strict && \
     curl --fail --location --show-error --silent \
         https://raw.githubusercontent.com/oneapi-src/level-zero/v1.36.0/LICENSE \
         -o /release/licenses/Level-Zero-MIT.txt && \
