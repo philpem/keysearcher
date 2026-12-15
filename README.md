@@ -448,7 +448,8 @@ are rejected for the directory, node identity and database.
   --no-gpus --cpu-threads 4 --cpu-priority idle
 ```
 
-CI builds and tests this executable with MSVC on `windows-2025`. Dependencies
+CI and tagged releases build and test this executable with MSVC on
+`windows-2025`. Dependencies
 come from the repository's pinned vcpkg manifest. curl and SQLite are statically
 linked, while curl uses Windows Schannel for TLS and the native Windows
 certificate store. Certificate and hostname verification remain enabled; the
@@ -456,7 +457,10 @@ worker has no private certificate bundle or insecure fallback. CI inspects the
 final executable's dynamic dependencies to prevent an accidental curl, SQLite
 or OpenSSL runtime DLL dependency. Successful pushes to `master` publish
 `keysearcher-cpu-windows-x86_64`, including a SHA-256 checksum and dependency
-report, as a GitHub Actions artifact.
+report, as a GitHub Actions artifact. Tagged prereleases additionally attach a
+versioned Windows ZIP and its SHA-256 checksum alongside the Linux assets. The
+tagged workflow repeats `--version`, help, device-list and CPU self-test smoke
+checks against the packaged executable before publication.
 
 The first CI run for a new Windows dependency graph compiles the pinned vcpkg
 packages and saves their binary archives. Later runs restore those archives by

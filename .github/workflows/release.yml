@@ -1,4 +1,4 @@
-name: Build Linux release candidate
+name: Build release candidate
 
 on:
   release:
@@ -145,11 +145,142 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  attach-linux-assets:
-    name: Attach core and MultiGPU assets to prerelease
+  build-windows:
+    name: Build Windows CPU candidate
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: >-
+        ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check out tagged source without write credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Prepare vcpkg binary cache
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'vcpkg-binary-cache'
+          New-Item -ItemType Directory -Force -Path $cache
+          "VCPKG_DEFAULT_BINARY_CACHE=$cache" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-
+
+      - name: Install pinned worker dependencies
+        run: vcpkg install --triplet x64-windows-static
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+
+      - name: Configure tagged Windows worker
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $sourceRevision = git rev-parse HEAD
+          cmake -S . -B build `
+            -DKEYSEARCHER_VERSION="$version" `
+            -DKEYSEARCHER_SOURCE_REVISION="$sourceRevision" `
+            -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON `
+            -DKEYSEARCHER_BUILD_WORKER=ON `
+            -DKEYSEARCHER_BUILD_FPGA=OFF `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static
+
+      - name: Build and test tagged Windows worker
+        run: |
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Smoke-test tagged Windows worker
+        shell: pwsh
+        run: |
+          $executable = 'build/Release/keysearcher_worker.exe'
+          $expectedVersion = "Keysearcher $($env:RELEASE_TAG.Substring(1))"
+          $actualVersion = (& $executable --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actualVersion -ne $expectedVersion) {
+            throw "worker version is '$actualVersion'; expected '$expectedVersion'"
+          }
+          & $executable --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'worker --help failed' }
+          $devices = & $executable --no-gpus --list-devices
+          if ($LASTEXITCODE -ne 0 -or $devices[0] -ne "ID`tPROVIDER`tDEVICE") {
+            throw 'worker device listing failed or omitted its table header'
+          }
+          & $executable --self-test --no-gpus --backend cpu --cpu-threads 1
+          if ($LASTEXITCODE -ne 0) { throw 'worker CPU self-test failed' }
+
+      - name: Locate MSVC dependency inspector
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} `
+            'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          $dumpbin = Get-ChildItem `
+            "$installation\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($null -eq $dumpbin) {
+            throw 'cannot locate dumpbin in the selected Visual Studio install'
+          }
+          "KEYSEARCHER_DUMPBIN=$($dumpbin.FullName)" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Windows candidate
+        shell: pwsh
+        run: |
+          $packageName = "keysearcher-$env:RELEASE_TAG-windows-x86_64"
+          $packageDirectory = "dist/release/$packageName"
+          New-Item -ItemType Directory -Force -Path $packageDirectory
+          Copy-Item build/Release/keysearcher_worker.exe `
+            "$packageDirectory/keysearcher-windows-x86_64.exe"
+          Copy-Item LICENSE "$packageDirectory/LICENSE.txt"
+          $env:RELEASE_TAG.Substring(1) | Set-Content -Encoding ascii `
+            "$packageDirectory/VERSION.txt"
+          git rev-parse HEAD | Set-Content -Encoding ascii `
+            "$packageDirectory/SOURCE_REVISION"
+          $dependencies = & $env:KEYSEARCHER_DUMPBIN /dependents `
+            "$packageDirectory/keysearcher-windows-x86_64.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin dependency inspection failed' }
+          $dependencies | Set-Content -Encoding ascii `
+            "$packageDirectory/DEPENDENCIES.txt"
+          if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+            throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
+          }
+          $archive = "dist/release/$packageName.zip"
+          Compress-Archive -Path $packageDirectory -DestinationPath $archive
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $packageName.zip" | Set-Content -Encoding ascii `
+            "$archive.sha256"
+
+      - name: Stage Windows assets for publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release-candidate
+          path: dist/release/*.zip*
+          if-no-files-found: error
+          retention-days: 7
+
+  attach-release-assets:
+    name: Attach release assets to prerelease
     needs:
       - build-core-linux
       - build-multigpu-linux
+      - build-windows
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -180,6 +311,12 @@ jobs:
         with:
           name: multigpu-linux-release-candidate
           path: dist/release/multigpu
+
+      - name: Download staged Windows assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release-candidate
+          path: dist/release/windows
 
       - name: Invalidate evidence for the previous candidate
         shell: bash
@@ -212,4 +349,6 @@ jobs:
             dist/release/multigpu/keysearcher-multigpu.spdx.json \
             dist/release/multigpu/THIRD_PARTY.md \
             dist/release/multigpu/SHA256SUMS \
+            dist/release/windows/*.zip \
+            dist/release/windows/*.zip.sha256 \
             --clobber --repo "$GITHUB_REPOSITORY"

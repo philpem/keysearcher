@@ -115,11 +115,12 @@ gh release create "$tag" --verify-tag --prerelease \
   --title "$tag" --generate-notes
 ```
 
-The `Build Linux release candidate` workflow checks out that tag and builds the
-core package. It then assembles the AMD and Intel beta providers in the pinned
-SDK containers. Publication is atomic across both jobs: the workflow attaches
-the core archive, FPGA images, MultiGPU AppImage, SPDX inventory,
-third-party notices and checksums only after both builds pass. It refuses a
+The `Build release candidate` workflow checks out that tag and builds the core
+package. It then assembles the AMD and Intel beta providers in the pinned SDK
+containers and builds the CPU worker with the pinned Windows dependency
+manifest. Publication is atomic across all three builds: the workflow attaches
+the core archive, FPGA images, MultiGPU AppImage, Windows ZIP, SPDX inventory,
+third-party notices and checksums only after every build passes. It refuses a
 release which is not marked as a prerelease. Wait for that workflow to pass,
 then download and verify the candidate:
 
@@ -136,6 +137,12 @@ gh release download "$tag" \
   --pattern keysearcher-multigpu.spdx.json \
   --pattern THIRD_PARTY.md
 sha256sum --check SHA256SUMS
+
+windows_package="keysearcher-${tag}-windows-x86_64"
+gh release download "$tag" \
+  --pattern "$windows_package.zip" \
+  --pattern "$windows_package.zip.sha256"
+sha256sum --check "$windows_package.zip.sha256"
 ```
 
 The AppImage's AMD and Intel providers are beta test components, not additions
@@ -197,5 +204,6 @@ That correction cannot revoke copies which have already been downloaded; add
 an explicit release note and publish a corrected version. The physical hardware
 runs necessarily happen outside GitHub-hosted CI.
 
-The existing `v0.8.0-beta.1` remains a prerelease. It predates the packaged
-profile and is not retrospectively called hardware-qualified.
+Releases which predate the packaged qualification profile are not
+retrospectively called hardware-qualified, regardless of their current GitHub
+release state.
