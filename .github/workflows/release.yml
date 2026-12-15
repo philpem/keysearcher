@@ -102,11 +102,55 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-multigpu-provider:
+    name: Build ${{ matrix.provider }} provider input
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        provider:
+          - hip
+          - sycl
+    env:
+      RELEASE_TAG: >-
+        ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check out tagged source without write credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Enable cached container builds
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and test provider input
+        shell: bash
+        run: |
+          source_revision="$(git rev-parse HEAD)"
+          KEYSEARCHER_SOURCE_REVISION="$source_revision" \
+            ./scripts/build-multigpu-appimage.sh \
+              --provider "${{ matrix.provider }}" \
+              "dist/${{ matrix.provider }}"
+
+      - name: Stage provider input for assembly
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: multigpu-${{ matrix.provider }}-build-input
+          path: dist/${{ matrix.provider }}/
+          # Intel's license inventory contains a required dot-directory.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   build-multigpu-linux:
     name: Build AMD + Intel beta AppImage
-    needs: build-core-linux
+    needs:
+      - build-core-linux
+      - build-multigpu-provider
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
       RELEASE_TAG: >-
         ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
@@ -126,13 +170,26 @@ jobs:
           name: core-linux-build-input
           path: dist/core
 
+      - name: Download HIP provider input
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multigpu-hip-build-input
+          path: dist/hip
+
+      - name: Download SYCL provider input
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: multigpu-sycl-build-input
+          path: dist/sycl
+
       - name: Assemble compile-tested AMD and Intel providers
         shell: bash
         run: |
           source_revision="$(git rev-parse HEAD)"
           KEYSEARCHER_SOURCE_REVISION="$source_revision" \
           KEYSEARCHER_VERSION="${RELEASE_TAG#v}" \
-            ./scripts/build-multigpu-appimage.sh dist/multigpu dist/core
+            ./scripts/build-multigpu-appimage.sh \
+              --assemble dist/multigpu dist/core dist/hip dist/sycl
 
       - name: Stage MultiGPU beta assets for publication
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
