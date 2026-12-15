@@ -15,12 +15,12 @@
 
 namespace keysearcher {
 
-keysearcher_gpu_provider_v1 builtin_cuda_provider()
+keysearcher_gpu_provider_v2 builtin_cuda_provider()
 {
-    keysearcher_gpu_provider_v1 provider{};
+    keysearcher_gpu_provider_v2 provider{};
     std::array<char, 512U> error{};
     const keysearcher_gpu_status status = keysearcher_gpu_provider_query(
-        KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider, sizeof(provider),
+        KEYSEARCHER_GPU_PROVIDER_ABI_V2, &provider, sizeof(provider),
         error.data(), error.size());
     if (status != KEYSEARCHER_GPU_STATUS_OK) {
         throw std::runtime_error(

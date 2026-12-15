@@ -142,6 +142,8 @@ bool run_executor_attempt(const ExecutorRun& run,
             log, context, "Backend startup and diagnostics");
         backend = make_backend(run.executor, *run.gpu_providers);
         report_fpga_telemetry(log, run.executor, run.presentation, *backend);
+        report_gpu_policy_and_telemetry(
+            log, run.executor, run.presentation, *backend);
         const unsigned diagnostic_steps =
             keysearcher::kBackendSmokeSelfTestVectorCount +
             (run.executor.backend_kind == keysearcher::BackendKind::gpu

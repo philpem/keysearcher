@@ -98,6 +98,20 @@ unsigned parse_cpu_thread_count(std::string_view value)
     return count;
 }
 
+unsigned parse_gpu_duty_cycle(std::string_view value)
+{
+    unsigned percent = 0U;
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), value.data() + value.size(), percent);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+        percent < keysearcher::kMinimumGpuDutyCyclePercent ||
+        percent > keysearcher::kMaximumGpuDutyCyclePercent) {
+        throw std::invalid_argument(
+            "--gpu-duty-cycle must be an integer between 5 and 100");
+    }
+    return percent;
+}
+
 std::uint64_t parse_cpu_minimum_rate(std::string_view value)
 {
     std::uint64_t rate = 0U;
@@ -115,6 +129,7 @@ bool option_requires_value(std::string_view argument)
     return argument == "--server" || argument == "--state" ||
            argument == "--state-dir" || argument == "--gpus" ||
            argument == "--gpu" || argument == "--fpga" ||
+           argument == "--gpu-duty-cycle" ||
            argument == "--backend" || argument == "--cpu-threads" ||
            argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
            argument == "--qualification-backend" ||
@@ -190,6 +205,15 @@ Options parse_options(int argc, char** argv)
                 options.executor_selection.gpu_ids.push_back(value);
                 options.executor_selection.enable_gpus = true;
                 options.executor_selection.require_gpu = true;
+                options.gpu_option_mode = GpuOptionMode::enabled;
+            } else if (argument == "--gpu-duty-cycle") {
+                if (options.gpu_option_mode == GpuOptionMode::disabled) {
+                    throw std::invalid_argument(
+                        "--gpu-duty-cycle cannot be combined with --no-gpus");
+                }
+                options.executor_selection.gpu_duty_cycle_percent =
+                    parse_gpu_duty_cycle(value);
+                options.executor_selection.enable_gpus = true;
                 options.gpu_option_mode = GpuOptionMode::enabled;
             } else if (argument == "--fpga") {
                 options.executor_selection.fpgas.push_back(
@@ -401,6 +425,7 @@ void print_help(std::ostream& output)
         "  --gpus auto                    Use every compatible GPU\n"
         "  --gpu STABLE-ID                Require one named GPU; repeatable\n"
         "  --require-gpu                  Fail if no selected GPU is available\n"
+        "  --gpu-duty-cycle PERCENT       Maximum average GPU activity (5..100)\n"
         "  --fpga NAME=uart:/DEVICE       Add a named FPGA executor\n"
         "  --cpu-threads N                CPU search thread count (1..256)\n"
         "  --cpu-priority idle|normal     CPU scheduling priority\n"

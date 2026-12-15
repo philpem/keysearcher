@@ -103,7 +103,7 @@ keysearcher_gpu_status benchmark_device(
 
 keysearcher_gpu_status search_device(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result, char*, std::size_t)
 {
     if (handle == nullptr || request == nullptr || callbacks == nullptr ||
@@ -137,22 +137,33 @@ keysearcher_gpu_status search_device(
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
+keysearcher_gpu_status telemetry_device(
+    void*, keysearcher_gpu_telemetry_v2* telemetry, char*, std::size_t)
+{
+    if (telemetry == nullptr || telemetry->struct_size < sizeof(*telemetry)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    telemetry->available_fields = 0U;
+    return KEYSEARCHER_GPU_STATUS_END;
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
-    std::uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    std::uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     std::size_t table_size, char*, std::size_t)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 || provider == nullptr ||
         table_size < sizeof(*provider)) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1,
+    *provider = keysearcher_gpu_provider_v2{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2,
         KEYSEARCHER_TEST_PROVIDER_NAME,
         KEYSEARCHER_TEST_PROVIDER_NAME "-mock-v1",
         enumerate_device, create_device, destroy_device,
         configuration_fingerprint, benchmark_device, search_device,
+        telemetry_device,
     };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

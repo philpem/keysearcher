@@ -16,7 +16,7 @@
 #include <string_view>
 
 using ProviderQuery = keysearcher_gpu_status (*)(
-    std::uint32_t, keysearcher_gpu_provider_v1*, std::size_t, char*,
+    std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t, char*,
     std::size_t);
 
 bool has_error(const std::array<char, 512>& error)
@@ -67,10 +67,10 @@ int main(int argc, char** argv)
     static_assert(sizeof(query) == sizeof(raw_query));
     std::memcpy(&query, &raw_query, sizeof(query));
 
-    keysearcher_gpu_provider_v1 provider{};
+    keysearcher_gpu_provider_v2 provider{};
     std::array<char, 512> error{};
     if (query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1 + 1U, &provider,
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2 + 1U, &provider,
             sizeof(provider), error.data(), error.size()) !=
             KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
         !has_error(error)) {
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     }
     error.fill('\0');
     if (query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1, nullptr, sizeof(provider),
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2, nullptr, sizeof(provider),
             error.data(), error.size()) !=
             KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
         !has_error(error)) {
@@ -88,7 +88,7 @@ int main(int argc, char** argv)
     }
     error.fill('\0');
     if (query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider,
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2, &provider,
             sizeof(provider) - 1U, error.data(), error.size()) !=
             KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
         !has_error(error)) {
@@ -97,7 +97,7 @@ int main(int argc, char** argv)
     }
     char one_byte_error = 'x';
     if (query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1 + 1U, &provider,
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2 + 1U, &provider,
             sizeof(provider), &one_byte_error, 1U) !=
             KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
         one_byte_error != '\0') {
@@ -106,19 +106,20 @@ int main(int argc, char** argv)
     }
     error.fill('\0');
     if (query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider, sizeof(provider),
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2, &provider, sizeof(provider),
             error.data(), error.size()) != KEYSEARCHER_GPU_STATUS_OK) {
         std::cerr << "ABI query failed: " << error.data() << '\n';
         return 1;
     }
     if (provider.struct_size < sizeof(provider) ||
-        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V2 ||
         std::string_view(provider.provider_name) != "sycl" ||
         std::string_view(provider.provider_version) != "sycl-bitslice-v1" ||
         provider.enumerate_device == nullptr || provider.create_device == nullptr ||
         provider.destroy_device == nullptr ||
         provider.configuration_fingerprint == nullptr ||
-        provider.benchmark == nullptr || provider.search == nullptr) {
+        provider.benchmark == nullptr || provider.search == nullptr ||
+        provider.telemetry == nullptr) {
         std::cerr << "SYCL provider returned an incomplete ABI table\n";
         return 1;
     }

@@ -9,12 +9,18 @@
  */
 #include "gpu_provider_adapter.hpp"
 
+#include "gpu_duty_cycle.hpp"
+#ifdef KEYSEARCHER_HAVE_PLATFORM
+#include "platform.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -60,6 +66,53 @@ struct CallbackContext {
     std::vector<cmd05::Key> validated_candidates;
     std::uint64_t last_progress = 0U;
     std::exception_ptr exception;
+    GpuDutyCycleController* duty_cycle;
+    const BatchCallback* batch_callback;
+};
+
+class InterruptibleGpuWait {
+public:
+    explicit InterruptibleGpuWait(const BatchCallback& liveness_callback)
+        : liveness_callback_(&liveness_callback)
+    {
+    }
+
+    void operator()(GpuDutyCycleController::Clock::duration duration) const
+    {
+        /* Long low-duty-cycle waits must not look like a stalled backend. The
+         * caller uses this callback to service its watchdog and assignment
+         * lease without changing durable search progress. */
+#ifdef KEYSEARCHER_HAVE_PLATFORM
+        constexpr auto kShutdownPollInterval = std::chrono::milliseconds(50);
+#else
+        constexpr auto kShutdownPollInterval = std::chrono::seconds(1);
+#endif
+        constexpr auto kLivenessInterval = std::chrono::seconds(1);
+        const auto deadline = GpuDutyCycleController::Clock::now() + duration;
+        auto next_liveness = GpuDutyCycleController::Clock::now();
+        for (;;) {
+#ifdef KEYSEARCHER_HAVE_PLATFORM
+            if (platform::shutdown_request() !=
+                platform::ShutdownRequest::none) {
+                return;
+            }
+#endif
+            const auto now = GpuDutyCycleController::Clock::now();
+            if (now >= deadline) {
+                return;
+            }
+            if (*liveness_callback_ && now >= next_liveness) {
+                (*liveness_callback_)();
+                next_liveness = now + kLivenessInterval;
+            }
+            const auto poll = std::chrono::duration_cast<
+                GpuDutyCycleController::Clock::duration>(kShutdownPollInterval);
+            std::this_thread::sleep_for(std::min(deadline - now, poll));
+        }
+    }
+
+private:
+    const BatchCallback* liveness_callback_;
 };
 
 keysearcher_gpu_status forward_candidate(
@@ -122,12 +175,33 @@ keysearcher_gpu_status forward_progress(
     }
 }
 
+keysearcher_gpu_status forward_batch_complete(void* opaque) noexcept
+{
+    auto& context = *static_cast<CallbackContext*>(opaque);
+    try {
+        if (context.exception) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+        if (context.duty_cycle != nullptr) {
+            context.duty_cycle->batch_complete();
+        }
+        if (context.batch_callback != nullptr && *context.batch_callback) {
+            (*context.batch_callback)();
+        }
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (...) {
+        context.exception = std::current_exception();
+        return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+    }
+}
+
 class ProviderBackend final : public SearchBackend {
 public:
-    ProviderBackend(const keysearcher_gpu_provider_v1& provider,
-                    unsigned device_index,
+    ProviderBackend(const keysearcher_gpu_provider_v2& provider,
+                    unsigned device_index, unsigned duty_cycle_percent,
                     std::shared_ptr<void> library_lifetime = {})
-        : library_lifetime_(std::move(library_lifetime)), provider_(provider)
+        : library_lifetime_(std::move(library_lifetime)), provider_(provider),
+          duty_cycle_percent_(duty_cycle_percent)
     {
         std::array<char, kErrorCapacity> error{};
         const keysearcher_gpu_status status = provider_.create_device(
@@ -190,17 +264,74 @@ public:
             throw std::runtime_error(
                 provider_error(error, "benchmark GPU device", status));
         }
-        return rate;
+        return GpuDutyCycleController::sustainable_rate(
+            rate, duty_cycle_percent_);
+    }
+
+    std::optional<GpuTelemetry> gpu_telemetry() const override
+    {
+        keysearcher_gpu_telemetry_v2 sample{};
+        sample.struct_size = sizeof(sample);
+        std::array<char, kErrorCapacity> error{};
+        const keysearcher_gpu_status status = provider_.telemetry(
+            handle_, &sample, error.data(), error.size());
+        if (status == KEYSEARCHER_GPU_STATUS_END) {
+            return std::nullopt;
+        }
+        if (status != KEYSEARCHER_GPU_STATUS_OK) {
+            throw std::runtime_error(
+                provider_error(error, "read GPU telemetry", status));
+        }
+        constexpr std::uint32_t kKnownTelemetryFields =
+            KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE |
+            KEYSEARCHER_GPU_TELEMETRY_POWER |
+            KEYSEARCHER_GPU_TELEMETRY_UTILIZATION;
+        if ((sample.available_fields & ~kKnownTelemetryFields) != 0U ||
+            ((sample.available_fields &
+              KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE) != 0U &&
+             (sample.temperature_millidegrees_celsius < -100000 ||
+              sample.temperature_millidegrees_celsius > 250000)) ||
+            ((sample.available_fields &
+              KEYSEARCHER_GPU_TELEMETRY_UTILIZATION) != 0U &&
+             sample.utilization_permille > 1000U)) {
+            throw std::runtime_error(
+                "GPU provider returned invalid telemetry values");
+        }
+        GpuTelemetry telemetry;
+        if ((sample.available_fields &
+             KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE) != 0U) {
+            telemetry.temperature_celsius =
+                static_cast<double>(sample.temperature_millidegrees_celsius) /
+                1000.0;
+        }
+        if ((sample.available_fields & KEYSEARCHER_GPU_TELEMETRY_POWER) != 0U) {
+            telemetry.power_watts =
+                static_cast<double>(sample.power_milliwatts) / 1000.0;
+        }
+        if ((sample.available_fields &
+             KEYSEARCHER_GPU_TELEMETRY_UTILIZATION) != 0U) {
+            telemetry.utilization_percent =
+                static_cast<double>(sample.utilization_permille) / 10.0;
+        }
+        if (!telemetry.temperature_celsius && !telemetry.power_watts &&
+            !telemetry.utilization_percent) {
+            return std::nullopt;
+        }
+        return telemetry;
     }
 
     SearchResult search(
         std::uint64_t first_group, std::uint64_t end_group,
         const cmd05::Output& target,
         const CandidateCallback& candidate_callback,
-        const ProgressCallback& progress_callback) const override
+        const ProgressCallback& progress_callback,
+        const BatchCallback& batch_callback) const override
     {
         const std::uint64_t expected_candidates =
             cmd05::candidate_count(first_group, end_group);
+        GpuDutyCycleController duty_cycle(
+            duty_cycle_percent_, GpuDutyCycleController::Clock::now,
+            InterruptibleGpuWait(batch_callback));
         keysearcher_gpu_search_request_v1 request{};
         request.struct_size = sizeof(request);
         request.first_group = first_group;
@@ -215,12 +346,17 @@ public:
             {},
             0U,
             nullptr,
+            duty_cycle_percent_ < 100U ? &duty_cycle : nullptr,
+            &batch_callback,
         };
-        keysearcher_gpu_callbacks_v1 callbacks{};
+        keysearcher_gpu_callbacks_v2 callbacks{};
         callbacks.struct_size = sizeof(callbacks);
         callbacks.context = &context;
         callbacks.candidate = forward_candidate;
         callbacks.progress = progress_callback ? forward_progress : nullptr;
+        callbacks.batch_complete = duty_cycle_percent_ < 100U || batch_callback
+            ? forward_batch_complete
+            : nullptr;
         keysearcher_gpu_search_result_v1 result{};
         result.struct_size = sizeof(result);
         std::array<char, kErrorCapacity> error{};
@@ -259,24 +395,26 @@ private:
     /* Declared first so it is destroyed last, after all provider function
      * pointers and the provider-owned device handle are no longer usable. */
     std::shared_ptr<void> library_lifetime_;
-    keysearcher_gpu_provider_v1 provider_;
+    keysearcher_gpu_provider_v2 provider_;
     void* handle_ = nullptr;
     std::string provider_name_;
     std::string provider_version_;
     std::string configuration_fingerprint_;
+    unsigned duty_cycle_percent_;
 };
 
 }  // namespace
 
-void validate_gpu_provider(const keysearcher_gpu_provider_v1& provider)
+void validate_gpu_provider(const keysearcher_gpu_provider_v2& provider)
 {
     if (provider.struct_size < sizeof(provider) ||
-        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V2 ||
         provider.enumerate_device == nullptr || provider.create_device == nullptr ||
         provider.destroy_device == nullptr ||
         provider.configuration_fingerprint == nullptr ||
-        provider.benchmark == nullptr || provider.search == nullptr) {
-        throw std::runtime_error("GPU provider returned an incomplete ABI v1 table");
+        provider.benchmark == nullptr || provider.search == nullptr ||
+        provider.telemetry == nullptr) {
+        throw std::runtime_error("GPU provider returned an incomplete ABI v2 table");
     }
     (void)bounded_string(provider.provider_name,
                          KEYSEARCHER_GPU_VERSION_CAPACITY, "provider name");
@@ -285,7 +423,7 @@ void validate_gpu_provider(const keysearcher_gpu_provider_v1& provider)
 }
 
 ProviderDiscoveryResult discover_provider_devices(
-    const keysearcher_gpu_provider_v1& provider)
+    const keysearcher_gpu_provider_v2& provider)
 {
     validate_gpu_provider(provider);
     ProviderDiscoveryResult discovery;
@@ -328,20 +466,24 @@ ProviderDiscoveryResult discover_provider_devices(
 }
 
 std::unique_ptr<SearchBackend> make_provider_backend(
-    const keysearcher_gpu_provider_v1& provider, unsigned device_index)
+    const keysearcher_gpu_provider_v2& provider, unsigned device_index,
+    unsigned duty_cycle_percent)
 {
     validate_gpu_provider(provider);
-    auto backend = std::make_unique<ProviderBackend>(provider, device_index);
+    auto backend = std::make_unique<ProviderBackend>(
+        provider, device_index, duty_cycle_percent);
     backend->set_identity();
     return backend;
 }
 
 std::unique_ptr<SearchBackend> make_provider_backend(
-    const GpuProviderInstance& provider, unsigned device_index)
+    const GpuProviderInstance& provider, unsigned device_index,
+    unsigned duty_cycle_percent)
 {
     validate_gpu_provider(provider.table);
     auto backend = std::make_unique<ProviderBackend>(
-        provider.table, device_index, provider.library_lifetime);
+        provider.table, device_index, duty_cycle_percent,
+        provider.library_lifetime);
     backend->set_identity();
     return backend;
 }

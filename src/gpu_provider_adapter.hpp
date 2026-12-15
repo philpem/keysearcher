@@ -35,21 +35,23 @@ struct ProviderDiscoveryResult {
  * safely outlive discovery and registry objects. Built-in providers leave the
  * lifetime empty. */
 struct GpuProviderInstance {
-    keysearcher_gpu_provider_v1 table;
+    keysearcher_gpu_provider_v2 table;
     std::shared_ptr<void> library_lifetime;
 };
 
-void validate_gpu_provider(const keysearcher_gpu_provider_v1& provider);
+void validate_gpu_provider(const keysearcher_gpu_provider_v2& provider);
 
 ProviderDiscoveryResult discover_provider_devices(
-    const keysearcher_gpu_provider_v1& provider);
+    const keysearcher_gpu_provider_v2& provider);
 ProviderDiscoveryResult discover_provider_devices(
     const GpuProviderInstance& provider);
 
 std::unique_ptr<SearchBackend> make_provider_backend(
-    const keysearcher_gpu_provider_v1& provider, unsigned device_index);
+    const keysearcher_gpu_provider_v2& provider, unsigned device_index,
+    unsigned duty_cycle_percent = 100U);
 std::unique_ptr<SearchBackend> make_provider_backend(
-    const GpuProviderInstance& provider, unsigned device_index);
+    const GpuProviderInstance& provider, unsigned device_index,
+    unsigned duty_cycle_percent = 100U);
 
 }  // namespace keysearcher
 

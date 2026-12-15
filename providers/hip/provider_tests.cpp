@@ -28,7 +28,7 @@
 namespace {
 
 using ProviderQuery = keysearcher_gpu_status (*)(
-    std::uint32_t, keysearcher_gpu_provider_v1*, std::size_t,
+    std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t,
     char*, std::size_t);
 
 ProviderQuery load_query(void* library)
@@ -199,8 +199,8 @@ int main(int argc, char** argv)
     try {
         const ProviderQuery query = load_query(library);
         std::array<char, 512U> error{};
-        keysearcher_gpu_provider_v1 provider{};
-        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V1 + 1U, &provider,
+        keysearcher_gpu_provider_v2 provider{};
+        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V2 + 1U, &provider,
                   sizeof(provider), error.data(), error.size()) !=
                 KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
             error.front() == '\0') {
@@ -209,18 +209,19 @@ int main(int argc, char** argv)
         }
 
         error.fill('\0');
-        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider,
+        if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V2, &provider,
                   sizeof(provider), error.data(), error.size()) !=
                 KEYSEARCHER_GPU_STATUS_OK ||
             provider.struct_size < sizeof(provider) ||
-            provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+            provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V2 ||
             std::strcmp(provider.provider_name, "hip") != 0 ||
             std::strcmp(provider.provider_version, "hip-bitslice-v1") != 0 ||
             provider.enumerate_device == nullptr ||
             provider.create_device == nullptr ||
             provider.destroy_device == nullptr ||
             provider.configuration_fingerprint == nullptr ||
-            provider.benchmark == nullptr || provider.search == nullptr) {
+            provider.benchmark == nullptr || provider.search == nullptr ||
+            provider.telemetry == nullptr) {
             throw std::runtime_error("HIP provider returned an invalid ABI table");
         }
 

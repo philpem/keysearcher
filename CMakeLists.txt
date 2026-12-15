@@ -193,6 +193,7 @@ if(TARGET keysearcher_platform)
 endif()
 
 add_library(keysearcher_gpu_provider_adapter STATIC
+    src/gpu_duty_cycle.cpp
     src/gpu_provider_adapter.cpp
 )
 target_compile_features(keysearcher_gpu_provider_adapter PUBLIC cxx_std_17)
@@ -205,6 +206,12 @@ target_include_directories(keysearcher_gpu_provider_adapter
 target_link_libraries(keysearcher_gpu_provider_adapter PUBLIC
     keysearcher::reference
 )
+if(TARGET keysearcher_platform)
+    target_link_libraries(keysearcher_gpu_provider_adapter PUBLIC
+        keysearcher_platform)
+    target_compile_definitions(keysearcher_gpu_provider_adapter PRIVATE
+        KEYSEARCHER_HAVE_PLATFORM=1)
+endif()
 if(MSVC)
     target_compile_options(keysearcher_gpu_provider_adapter PRIVATE /W4)
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
@@ -567,10 +574,12 @@ endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
     add_library(keysearcher_cuda STATIC
+        src/gpu/linux_hwmon_telemetry.cpp
         src/cuda/backend_adapter.cpp
         src/cuda/diagnostic_cli.cpp
         src/cuda/engine.cpp
         src/cuda/fibre_core.cu
+        src/cuda/nvml_telemetry.cpp
         src/cuda/provider.cpp
         src/cuda/regression.cu
         src/cuda/scalar_core.cu
@@ -591,6 +600,7 @@ if(KEYSEARCHER_BUILD_CUDA)
         keysearcher_gpu_core
         keysearcher_gpu_provider_adapter
     )
+    target_link_libraries(keysearcher_cuda PRIVATE ${CMAKE_DL_LIBS})
 
     # The diagnostic CLI calls into the engine already compiled for the worker
     # library. This avoids a second, expensive NVCC pass over the same kernels.
@@ -855,6 +865,17 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_worker_state)
+        add_executable(keysearcher_gpu_policy_tests
+            tests/gpu_policy_tests.cpp
+            src/gpu/linux_hwmon_telemetry.cpp
+        )
+        target_include_directories(keysearcher_gpu_policy_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(keysearcher_gpu_policy_tests PRIVATE
+            keysearcher_gpu_provider_adapter)
+        keysearcher_enable_warnings(keysearcher_gpu_policy_tests)
+        add_test(NAME keysearcher_gpu_policy
+            COMMAND keysearcher_gpu_policy_tests)
         add_executable(keysearcher_worker_protocol_tests
             tests/worker_protocol_tests.cpp)
         target_link_libraries(keysearcher_worker_protocol_tests PRIVATE
@@ -992,6 +1013,15 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_cuda)
+        add_executable(keysearcher_nvml_telemetry_tests
+            tests/nvml_telemetry_tests.cpp)
+        target_include_directories(keysearcher_nvml_telemetry_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(keysearcher_nvml_telemetry_tests PRIVATE
+            keysearcher_cuda)
+        keysearcher_enable_warnings(keysearcher_nvml_telemetry_tests)
+        add_test(NAME keysearcher_nvml_telemetry
+            COMMAND keysearcher_nvml_telemetry_tests)
         add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
         target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
         target_link_libraries(keysearcher_cuda_tests PRIVATE

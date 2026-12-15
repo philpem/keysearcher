@@ -41,6 +41,7 @@ struct SearchResult {
 
 using CandidateCallback = std::function<bool(const cmd05::Key&)>;
 using ProgressCallback = std::function<bool(std::uint64_t)>;
+using BatchCallback = std::function<bool()>;
 
 class CallbackFailure final : public std::runtime_error {
 public:
@@ -64,7 +65,8 @@ public:
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
                         const cmd05::Output& target,
                         const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback);
+                        const ProgressCallback& progress_callback,
+                        const BatchCallback& batch_callback);
 
 private:
     class Implementation;

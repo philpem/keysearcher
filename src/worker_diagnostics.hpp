@@ -60,6 +60,9 @@ void report_startup_diagnostic(
 void report_fpga_telemetry(
     OperatorLog& log, const ExecutorSpec& executor,
     const ExecutorPresentation& presentation, const SearchBackend& backend);
+void report_gpu_policy_and_telemetry(
+    OperatorLog& log, const ExecutorSpec& executor,
+    const ExecutorPresentation& presentation, const SearchBackend& backend);
 std::optional<BackendSelfTestReport> qualify_gpu_backend(
     const ExecutorSpec& executor, const SearchBackend& backend,
     const BackendSelfTestProgressCallback& progress_callback = {});

@@ -34,7 +34,7 @@ constexpr std::size_t kInitialExecutablePathCapacity = 256U;
 constexpr std::size_t kMaximumExecutablePathCapacity = 64U * 1024U;
 
 using ProviderQuery = keysearcher_gpu_status (*)(
-    uint32_t, keysearcher_gpu_provider_v1*, size_t, char*, size_t);
+    uint32_t, keysearcher_gpu_provider_v2*, size_t, char*, size_t);
 
 class FileDescriptor {
 public:
@@ -249,21 +249,21 @@ ProviderLibraryLoadResult load_gpu_provider_library(
         std::shared_ptr<void> library(owner, raw_library);
 
         const ProviderQuery query = provider_query_symbol(library.get());
-        keysearcher_gpu_provider_v1 table{};
+        keysearcher_gpu_provider_v2 table{};
         std::array<char, kProviderErrorCapacity> error{};
         const keysearcher_gpu_status status = query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1, &table, sizeof(table), error.data(),
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2, &table, sizeof(table), error.data(),
             error.size());
         if (status != KEYSEARCHER_GPU_STATUS_OK) {
             const std::size_t detail_length =
                 strnlen(error.data(), error.size());
             std::string detail;
             if (detail_length == 0U) {
-                detail = "ABI v1 query failed without a diagnostic";
+                detail = "ABI v2 query failed without a diagnostic";
             } else if (detail_length == error.size()) {
-                detail = "ABI v1 query returned an unterminated diagnostic";
+                detail = "ABI v2 query returned an unterminated diagnostic";
             } else {
-                detail = "ABI v1 query failed: " +
+                detail = "ABI v2 query failed: " +
                          std::string(error.data(), detail_length);
             }
             return rejected(path, detail);

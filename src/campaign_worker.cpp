@@ -203,6 +203,7 @@ public:
         resume_candidates_ = assignment->candidates_tested;
         active_candidates_found_ = assignment->candidates_found;
         active_candidates_tested_ = resume_candidates_;
+        active_groups_completed_ = resume_groups_;
         if (keysearcher::platform::shutdown_request() !=
             keysearcher::platform::ShutdownRequest::none) {
             report_abandonment(*assignment, std::chrono::milliseconds(1));
@@ -226,7 +227,9 @@ public:
                 std::bind(&Impl::report_candidate, this, &watchdog,
                           std::placeholders::_1),
                 std::bind(&Impl::report_progress, this, &watchdog,
-                          std::placeholders::_1));
+                          std::placeholders::_1),
+                std::bind(&Impl::maintain_assignment_during_pacing,
+                          this, &watchdog));
         } catch (const AssignmentAbandoned&) {
             const auto elapsed = std::chrono::steady_clock::now() - start;
             current_assignment_ = nullptr;
@@ -747,6 +750,7 @@ private:
                           active_candidates_found_);
         watchdog->progress();
         active_candidates_tested_ = resume_candidates_ + newly_tested;
+        active_groups_completed_ = total_groups;
         abandon_if_requested();
 
         const auto now = std::chrono::steady_clock::now();
@@ -754,6 +758,25 @@ private:
             report_operator_progress(now);
             next_operator_progress_ = now + kOperatorProgressInterval;
         }
+        report_heartbeat_if_due(total_groups, now);
+    }
+
+    void maintain_assignment_during_pacing(BackendOperationWatchdog* watchdog)
+    {
+        watchdog->progress();
+        abandon_if_requested();
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_operator_progress_) {
+            report_operator_progress(now);
+            next_operator_progress_ = now + kOperatorProgressInterval;
+        }
+        report_heartbeat_if_due(active_groups_completed_, now);
+    }
+
+    void report_heartbeat_if_due(
+        std::uint64_t total_groups,
+        std::chrono::steady_clock::time_point now)
+    {
         if (now < next_heartbeat_) {
             return;
         }
@@ -792,7 +815,22 @@ private:
                 << static_cast<double>(completion) << "% complete ("
                 << format_count(active_candidates_tested_) << " of "
                 << format_count(candidate_count) << " candidates; "
-                << format_count(rate) << " candidates/s).";
+                << format_count(rate) << " candidates/s)";
+        try {
+            const std::optional<keysearcher::GpuTelemetry> telemetry =
+                backend_.gpu_telemetry();
+            if (telemetry) {
+                message << "; GPU telemetry: "
+                        << format_gpu_telemetry(*telemetry);
+            }
+        } catch (const std::exception& error) {
+            if (!telemetry_warning_reported_) {
+                log_.warning(context_, "Could not read GPU telemetry: " +
+                                           std::string(error.what()));
+                telemetry_warning_reported_ = true;
+            }
+        }
+        message << '.';
         log_.status(context_, message.str());
     }
 
@@ -807,6 +845,7 @@ private:
     std::uint64_t resume_candidates_ = 0;
     std::uint64_t active_candidates_found_ = 0;
     std::uint64_t active_candidates_tested_ = 0;
+    std::uint64_t active_groups_completed_ = 0;
     std::chrono::steady_clock::time_point next_heartbeat_{};
     static constexpr std::chrono::seconds kOperatorProgressInterval{30};
     std::chrono::steady_clock::time_point assignment_started_{};
@@ -814,6 +853,7 @@ private:
     bool idle_ = false;
     keysearcher::ReconnectPolicy reconnect_;
     std::chrono::milliseconds last_logged_reconnect_delay_{};
+    bool telemetry_warning_reported_ = false;
 };
 
 

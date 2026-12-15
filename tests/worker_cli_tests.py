@@ -88,7 +88,12 @@ def expect_information_options(executable: str, expected_version: str) -> None:
             "--help did not exit cleanly on standard output\n"
             f"stdout: {help_result.stdout}\nstderr: {help_result.stderr}"
         )
-    for expected in ("Usage: keysearcher_worker", "--cpu-priority", "--self-test"):
+    for expected in (
+        "Usage: keysearcher_worker",
+        "--cpu-priority",
+        "--gpu-duty-cycle",
+        "--self-test",
+    ):
         if expected not in help_result.stdout:
             raise RuntimeError(f"--help omitted {expected!r}")
 
@@ -133,6 +138,16 @@ def main() -> int:
         executable,
         ["--backend", "cpu", "--gpus", "auto", "--list-devices"],
         "--backend cannot be combined with --gpus, --gpu or --require-gpu",
+    )
+    expect_rejected(
+        executable,
+        ["--gpu-duty-cycle", "4", "--list-devices"],
+        "--gpu-duty-cycle must be an integer between 5 and 100",
+    )
+    expect_rejected(
+        executable,
+        ["--gpu-duty-cycle", "50", "--no-gpus", "--list-devices"],
+        "--no-gpus cannot be combined with GPU selection options",
     )
     return 0
 

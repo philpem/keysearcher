@@ -301,6 +301,27 @@ arguments. The legacy `--backend cuda`
 option remains available and selects only the built-in CUDA provider as an
 explicit requirement.
 
+GPU execution defaults to a 100% duty cycle. `--gpu-duty-cycle PERCENT`
+limits the average device-active fraction to 5 through 100 percent for every
+selected GPU. Pacing happens only after a synchronized device batch has
+completed and its candidates and durable progress have been delivered; the
+worker never suspends a running kernel or delays a checkpoint inside a batch.
+The reported benchmark is reduced to the configured sustainable rate so the
+server does not assign work at the unrestricted short-benchmark rate. Shutdown
+interrupts an in-progress pacing delay promptly. Lower duty cycles trade
+throughput for reduced average heat, power and contention; they are not a
+temperature or power safety limit.
+
+At startup and with the existing 30-second assignment progress report, GPU
+executors log any available temperature, board-power and busy-percentage
+measurements. HIP reads Linux DRM hwmon files matched by PCI address. CUDA
+dynamically loads NVIDIA Management Library (NVML) and matches its device by
+PCI bus ID, then fills any missing fields from Linux hwmon when available.
+NVML is not a required runtime dependency. A driver may expose only some
+fields. SYCL/Level Zero and systems without a usable management source report
+telemetry as unavailable and continue computing. Keysearcher never changes a
+driver power limit, clock, fan setting or other machine-global policy.
+
 Every selected executor runs immutable one-candidate smoke-test vectors before
 it is benchmarked, its executor state database is opened, or it is registered.
 The positive vector must recover `00000000000000`; the negative vector must

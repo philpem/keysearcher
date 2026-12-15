@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CUDA implementation of GPU-provider ABI v1. Vendor objects and C++
+ * CUDA implementation of GPU-provider ABI v2. Vendor objects and C++
  * exceptions remain on this side of the boundary; the opaque handle owns the
  * existing CUDA SearchBackend implementation.
  */
@@ -44,7 +44,7 @@ public:
 
 class CandidateForwarder {
 public:
-    explicit CandidateForwarder(const keysearcher_gpu_callbacks_v1& callbacks)
+    explicit CandidateForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
         : callbacks_(callbacks)
     {
     }
@@ -58,12 +58,12 @@ public:
     }
 
 private:
-    const keysearcher_gpu_callbacks_v1& callbacks_;
+    const keysearcher_gpu_callbacks_v2& callbacks_;
 };
 
 class ProgressForwarder {
 public:
-    explicit ProgressForwarder(const keysearcher_gpu_callbacks_v1& callbacks)
+    explicit ProgressForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
         : callbacks_(callbacks)
     {
     }
@@ -77,7 +77,26 @@ public:
     }
 
 private:
-    const keysearcher_gpu_callbacks_v1& callbacks_;
+    const keysearcher_gpu_callbacks_v2& callbacks_;
+};
+
+class BatchForwarder {
+public:
+    explicit BatchForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
+        : callbacks_(callbacks)
+    {
+    }
+
+    void operator()() const
+    {
+        if (callbacks_.batch_complete(callbacks_.context) !=
+            KEYSEARCHER_GPU_STATUS_OK) {
+            throw CallbackFailure();
+        }
+    }
+
+private:
+    const keysearcher_gpu_callbacks_v2& callbacks_;
 };
 
 keysearcher_gpu_status enumerate_device(
@@ -171,7 +190,7 @@ keysearcher_gpu_status benchmark_device(
 
 keysearcher_gpu_status search_device(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result,
     char* error, size_t error_capacity)
 {
@@ -190,10 +209,14 @@ keysearcher_gpu_status search_device(
         const keysearcher::ProgressCallback progress = callbacks->progress == nullptr
             ? keysearcher::ProgressCallback{}
             : keysearcher::ProgressCallback(ProgressForwarder(*callbacks));
+        const keysearcher::BatchCallback batch =
+            callbacks->batch_complete == nullptr
+            ? keysearcher::BatchCallback{}
+            : keysearcher::BatchCallback(BatchForwarder(*callbacks));
         const keysearcher::SearchResult backend_result =
             static_cast<keysearcher::SearchBackend*>(handle)->search(
                 request->first_group, request->end_group, target, candidate,
-                progress);
+                progress, batch);
         result->candidates_tested = backend_result.candidates_tested;
         result->candidates_found = backend_result.candidates_found;
         return KEYSEARCHER_GPU_STATUS_OK;
@@ -206,21 +229,64 @@ keysearcher_gpu_status search_device(
     }
 }
 
+keysearcher_gpu_status telemetry_device(
+    void* handle, keysearcher_gpu_telemetry_v2* telemetry,
+    char* error, size_t error_capacity)
+{
+    if (handle == nullptr || telemetry == nullptr ||
+        telemetry->struct_size < sizeof(*telemetry)) {
+        write_error(error, error_capacity, "invalid CUDA telemetry output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        telemetry->available_fields = 0U;
+        const std::optional<keysearcher::GpuTelemetry> sample =
+            static_cast<keysearcher::SearchBackend*>(handle)->gpu_telemetry();
+        if (!sample) {
+            return KEYSEARCHER_GPU_STATUS_END;
+        }
+        if (sample->temperature_celsius) {
+            telemetry->temperature_millidegrees_celsius =
+                static_cast<std::int32_t>(*sample->temperature_celsius * 1000.0);
+            telemetry->available_fields |=
+                KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE;
+        }
+        if (sample->power_watts) {
+            telemetry->power_milliwatts =
+                static_cast<std::uint64_t>(*sample->power_watts * 1000.0);
+            telemetry->available_fields |= KEYSEARCHER_GPU_TELEMETRY_POWER;
+        }
+        if (sample->utilization_percent) {
+            telemetry->utilization_permille =
+                static_cast<std::uint32_t>(*sample->utilization_percent * 10.0);
+            telemetry->available_fields |=
+                KEYSEARCHER_GPU_TELEMETRY_UTILIZATION;
+        }
+        return telemetry->available_fields == 0U
+            ? KEYSEARCHER_GPU_STATUS_END
+            : KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
-    uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     size_t table_size, char* error, size_t error_capacity)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 || provider == nullptr ||
         table_size < sizeof(*provider)) {
         write_error(error, error_capacity,
                     "CUDA provider does not support requested ABI");
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1,
+    *provider = keysearcher_gpu_provider_v2{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2,
         "cuda", "cuda-word-bitsliced-v1", enumerate_device, create_device,
-        destroy_device, configuration_fingerprint, benchmark_device, search_device};
+        destroy_device, configuration_fingerprint, benchmark_device, search_device,
+        telemetry_device};
     return KEYSEARCHER_GPU_STATUS_OK;
 }

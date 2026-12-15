@@ -410,7 +410,7 @@ public:
         target.fill(0xFFU);
         const auto started = std::chrono::steady_clock::now();
         const SearchResult result = search(first_group, first_group + 1U,
-                                           target, {}, {});
+                                           target, {}, {}, {});
         const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - started).count();
         if (elapsed <= 0) {
@@ -425,7 +425,8 @@ public:
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
                         const cmd05::Output& target,
                         const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback)
+                        const ProgressCallback& progress_callback,
+                        const BatchCallback& batch_callback)
     {
         if (end_group < first_group ||
             end_group > cmd05::kCanonicalGroupCount) {
@@ -436,7 +437,8 @@ public:
         }
         try {
             return search_valid_interval(first_group, end_group, target,
-                                         candidate_callback, progress_callback);
+                                         candidate_callback, progress_callback,
+                                         batch_callback);
         } catch (const CallbackFailure&) {
             throw;
         } catch (const sycl::exception& error) {
@@ -486,7 +488,8 @@ private:
         std::uint64_t first_group, std::uint64_t end_group,
         const cmd05::Output& target,
         const CandidateCallback& candidate_callback,
-        const ProgressCallback& progress_callback)
+        const ProgressCallback& progress_callback,
+        const BatchCallback& batch_callback)
     {
         DeviceMemory<gpu::FibreWork> device_work(
             queue_, static_cast<std::size_t>(
@@ -575,6 +578,9 @@ private:
                 }
                 reported_groups = completed_groups;
             }
+            if (batch_callback && !batch_callback()) {
+                throw CallbackFailure("batch completion");
+            }
         }
 
         const std::uint64_t expected_candidates =
@@ -619,10 +625,12 @@ SearchResult SyclBackend::search(
     std::uint64_t first_group, std::uint64_t end_group,
     const cmd05::Output& target,
     const CandidateCallback& candidate_callback,
-    const ProgressCallback& progress_callback)
+    const ProgressCallback& progress_callback,
+    const BatchCallback& batch_callback)
 {
     return implementation_->search(first_group, end_group, target,
-                                   candidate_callback, progress_callback);
+                                   candidate_callback, progress_callback,
+                                   batch_callback);
 }
 
 }  // namespace keysearcher::sycl_provider
