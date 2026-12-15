@@ -287,8 +287,9 @@ GPU discovery is permissive: a missing runtime or a host with no supported GPU
 does not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
 `--gpu STABLE-ID` options to select named devices (including stable IDs issued
 by HIP and SYCL providers), or `--require-gpu` to make an empty selection fatal.
-`--list-devices` prints provider kinds and stable IDs without registering a node
-and does not require server or state arguments. The legacy `--backend cuda`
+`--list-devices` prints a labelled table of provider kinds, stable IDs and
+device names without registering a node, and does not require server or state
+arguments. The legacy `--backend cuda`
 option remains available and selects only the built-in CUDA provider as an
 explicit requirement.
 
@@ -307,10 +308,12 @@ reported candidate is checked independently with the portable reference
 implementation. A failure prevents that executor from contacting the server.
 
 The same check can be run locally without a server, identity or state database.
-Normal backend selection options apply; each result reports the executor's
-stable ID and display name, backend kind/version/fingerprint, exact vector
-counts and PASS/FAIL status. GPU results also include the randomized positive
-and negative counts; the ephemeral challenge key is never logged:
+Normal backend selection options apply. Human mode labels each executor, states
+which checks passed, gives exact vector counts and names the backend
+implementation. `--self-test-json` is the machine-readable mode and additionally
+reports backend kind, version and configuration fingerprint. GPU results also
+include the randomized positive and negative counts; the ephemeral challenge
+key is never logged:
 
 ```sh
 # Host CPU plus every automatically discovered GPU.
@@ -326,6 +329,27 @@ does not change server reputation or trust, replace server-issued diagnostics,
 or bypass initial duplicate work and later audit policy. In particular, an
 untrusted host can fabricate local output, so operators must not use a PASS as
 evidence that a third-party node is honest.
+
+### Operator output
+
+The worker identifies its exact version and project URLs at startup. Human
+status and error messages are written to standard error, leaving standard
+output available for JSON reports and device tables. Concurrent executors use
+labels such as `[Host CPU]` so complete log lines remain attributable and do not
+interleave.
+
+Startup checks remain quiet when they finish within three seconds. Slower checks
+show exact completed-vector percentages and repeat a heartbeat every five
+seconds. The backend benchmark does not expose an exact internal work total, so
+its heartbeat says `still running` rather than presenting a guessed percentage.
+The final benchmark result reports the measured candidate rate.
+
+During campaign work the worker reports assignment receipt, periodic completion
+and rate, candidate retention and server acknowledgement, completion or release,
+control-plane outage transitions, and the transition into idle polling. Pressing
+Ctrl+C once requests a draining shutdown; pressing it again abandons the current
+assignment at a durable boundary. Both requests and final shutdown completion
+are reported explicitly.
 
 ### Privacy-safe field diagnostics
 
