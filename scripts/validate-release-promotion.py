@@ -320,7 +320,12 @@ def validate_required_archive_files(
     artifact: ArtifactMetadata,
     required_files: dict[str, str],
 ) -> None:
-    """Require exact profile-selected files inside the candidate archive."""
+    """Require exact profile-selected files inside the candidate archive.
+
+    FPGA programming images are an exclusive set, not merely required files.
+    An extra historical image would leave deployment operators with an
+    ambiguous choice even when the qualified production image is present.
+    """
     try:
         with tarfile.open(archive, "r:gz") as package:
             members_by_name: dict[str, list[tarfile.TarInfo]] = {}
@@ -348,6 +353,30 @@ def validate_required_archive_files(
                     raise PromotionError(
                         f"required archive file {relative_name} has the wrong digest"
                     )
+
+            expected_bitfiles = {
+                name
+                for name in required_files
+                if pathlib.PurePosixPath(name).parts[:2]
+                == ("fpga", "bitstreams")
+                and pathlib.PurePosixPath(name).suffix == ".bit"
+            }
+            packaged_bitfiles = set()
+            for member in package.getmembers():
+                member_path = pathlib.PurePosixPath(member.name)
+                try:
+                    relative_path = member_path.relative_to(artifact.package_root)
+                except ValueError:
+                    continue
+                if (
+                    relative_path.parts[:2] == ("fpga", "bitstreams")
+                    and relative_path.suffix == ".bit"
+                ):
+                    packaged_bitfiles.add(str(relative_path))
+            if packaged_bitfiles != expected_bitfiles:
+                raise PromotionError(
+                    "release archive FPGA bitfiles differ from policy"
+                )
     except (OSError, tarfile.TarError) as error:
         raise PromotionError(f"cannot inspect required archive files: {error}") from error
 

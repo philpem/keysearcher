@@ -66,27 +66,24 @@ jobs:
           package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
           mkdir -p "dist/release/$package_name"
           cp -a dist/core/. "dist/release/$package_name/"
-          # A manual rebuild can target an older tag. Copy every image present
-          # in that tagged source as well as the build script's selected set.
-          mkdir -p "dist/release/$package_name/fpga/bitstreams"
-          cp -a fpga/bitstreams/. \
-            "dist/release/$package_name/fpga/bitstreams/"
           tar -C dist/release -czf "dist/release/$package_name.tar.gz" \
             "$package_name"
           (
             cd dist/release
             sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256"
             sha256sum --check "$package_name.tar.gz.sha256"
-            cp "../../fpga/bitstreams/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" .
-            cp "../../fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit" .
-            sha256sum cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit > \
-              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
-            sha256sum cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit > \
-              cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256
-            sha256sum --check \
-              cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256
-            sha256sum --check \
-              cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256
+            mapfile -t fpga_images < <(
+              find ../core/fpga/bitstreams -maxdepth 1 -type f \
+                -name '*.bit' -print
+            )
+            if [[ ${#fpga_images[@]} -ne 1 ]]; then
+              echo "core candidate must contain exactly one FPGA image" >&2
+              exit 2
+            fi
+            fpga_image="$(basename "${fpga_images[0]}")"
+            cp "${fpga_images[0]}" .
+            sha256sum "$fpga_image" > "$fpga_image.sha256"
+            sha256sum --check "$fpga_image.sha256"
           )
 
       - name: Stage candidate assets for publication
@@ -338,13 +335,18 @@ jobs:
         shell: bash
         run: |
           package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          mapfile -t fpga_assets < <(
+            find dist/release/core -maxdepth 1 -type f \
+              \( -name '*.bit' -o -name '*.bit.sha256' \) -print | sort
+          )
+          if [[ ${#fpga_assets[@]} -ne 2 ]]; then
+            echo "release candidate must contain one FPGA image and checksum" >&2
+            exit 2
+          fi
           gh release upload "$RELEASE_TAG" \
             "dist/release/core/$package_name.tar.gz" \
             "dist/release/core/$package_name.tar.gz.sha256" \
-            "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit" \
-            "dist/release/core/cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit.sha256" \
-            "dist/release/core/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit" \
-            "dist/release/core/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit.sha256" \
+            "${fpga_assets[@]}" \
             dist/release/multigpu/keysearcher-multigpu-x86_64.AppImage \
             dist/release/multigpu/keysearcher-multigpu.spdx.json \
             dist/release/multigpu/THIRD_PARTY.md \

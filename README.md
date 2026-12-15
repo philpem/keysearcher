@@ -68,11 +68,11 @@ software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate operator-approved promotion
 after the downloaded archive passes the documented hardware checks.
 Qualification reports are local diagnostic output and are not release assets.
-The archive contains the hardware-qualified protocol-v3 production FPGA image
-and the corrected, hardware-qualified protocol-v2 fallback with both operator
-handovers. Their
-bitfiles and checksums are also attached as standalone assets so an FPGA host
-does not need to download the full client.
+The archive contains only the latest hardware-qualified protocol-v3 production
+FPGA image and its operator handover. That bitfile and its checksum are also
+attached as standalone assets so an FPGA host does not need to download the
+full client. Historical images remain in Git for provenance, not as release
+choices.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh
