@@ -18,7 +18,6 @@ usage() {
 usage: $0 [OUTPUT-DIRECTORY [CORE-ARTIFACT-DIRECTORY]]
        $0 --provider {hip|sycl} OUTPUT-DIRECTORY
        $0 --assemble OUTPUT-DIRECTORY CORE-DIRECTORY HIP-DIRECTORY SYCL-DIRECTORY
-       $0 --assemble-amd OUTPUT-DIRECTORY CORE-DIRECTORY HIP-DIRECTORY
 EOF
 }
 
@@ -125,18 +124,15 @@ assemble_appimage() {
     local sycl_directory=$4
     local source_revision=$5
     local version=$6
-    local include_intel=${7:-1}
     require_empty_directory "$output_directory"
     validate_input_artifact \
         "$core_directory" "core artifact" "$source_revision" SHA256SUMS
     validate_input_artifact \
         "$hip_directory" "HIP artifact" "$source_revision" \
         ARTIFACT_MANIFEST.sha256
-    if [[ "$include_intel" == 1 ]]; then
-        validate_input_artifact \
-            "$sycl_directory" "SYCL artifact" "$source_revision" \
-            ARTIFACT_MANIFEST.sha256
-    fi
+    validate_input_artifact \
+        "$sycl_directory" "SYCL artifact" "$source_revision" \
+        ARTIFACT_MANIFEST.sha256
 
     local -a cache_arguments=()
     mapfile -t cache_arguments < <(
@@ -150,31 +146,11 @@ assemble_appimage() {
         --build-context "sycl=$sycl_directory" \
         --build-arg "KEYSEARCHER_SOURCE_REVISION=$source_revision" \
         --build-arg "KEYSEARCHER_VERSION=$version" \
-        --build-arg "KEYSEARCHER_INCLUDE_INTEL=$include_intel" \
         --target artifact \
         "${cache_arguments[@]}" \
         --output "type=local,dest=$output_directory" \
         .
-    local checksum_file=SHA256SUMS
-    if [[ "$include_intel" == 0 ]]; then
-        checksum_file=keysearcher-amd-cuda-SHA256SUMS
-    fi
-    (cd "$output_directory" && sha256sum --check "$checksum_file")
-}
-
-assemble_amd_appimage() {
-    local output_directory=$1
-    local core_directory=$2
-    local hip_directory=$3
-    local source_revision=$4
-    local version=$5
-    build_temporary_directory=$(mktemp -d)
-    trap cleanup EXIT
-    local empty_sycl_directory="$build_temporary_directory/empty-sycl"
-    mkdir -p "$empty_sycl_directory"
-    assemble_appimage \
-        "$output_directory" "$core_directory" "$hip_directory" \
-        "$empty_sycl_directory" "$source_revision" "$version" 0
+    (cd "$output_directory" && sha256sum --check SHA256SUMS)
 }
 
 build_complete_appimage() {
@@ -221,16 +197,6 @@ main() {
             version=$(resolve_version)
             assemble_appimage \
                 "$2" "$3" "$4" "$5" "$source_revision" "$version"
-            ;;
-        --assemble-amd)
-            if [[ $# -ne 4 ]]; then
-                usage
-                return 2
-            fi
-            local version
-            version=$(resolve_version)
-            assemble_amd_appimage \
-                "$2" "$3" "$4" "$source_revision" "$version"
             ;;
         *)
             if [[ $# -gt 2 ]]; then

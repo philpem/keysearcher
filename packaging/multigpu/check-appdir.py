@@ -37,19 +37,9 @@ def main() -> int:
     """Validate provider placement, permissions and private dependencies."""
     parser = argparse.ArgumentParser()
     parser.add_argument("appdir", type=pathlib.Path)
-    parser.add_argument(
-        "--provider",
-        action="append",
-        choices=sorted(REQUIRED_DYNAMIC_LIBRARIES),
-        dest="providers",
-        help="validate only this provider (repeatable; default: all)",
-    )
     arguments = parser.parse_args()
     providers = arguments.appdir / "usr/bin/keysearcher-providers"
-    selected_providers = set(arguments.providers or REQUIRED_DYNAMIC_LIBRARIES)
     for name, vendor in PROVIDERS.items():
-        if vendor not in selected_providers:
-            continue
         path = providers / name
         if not path.exists():
             raise SystemExit(f"provider is missing: {path}")
