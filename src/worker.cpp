@@ -681,9 +681,15 @@ public:
             }
         }
         if (!assignment) {
-            log_.status(context_, "No work is currently available.");
+            if (!idle_) {
+                log_.status(context_,
+                            "Idle: no work is currently available; checking "
+                            "again every 30 seconds.");
+                idle_ = true;
+            }
             return AssignmentResult::no_work;
         }
+        idle_ = false;
         validate_assignment(*assignment);
 
         // A previous process may have finished the search and persisted its
@@ -699,6 +705,8 @@ public:
             }
             current_assignment_ = nullptr;
             state_.clear_assignment();
+            log_.status(context_, "Submitted retained completion for assignment " +
+                                      assignment->assignment_id + ".");
             return AssignmentResult::completed;
         }
 
@@ -715,6 +723,8 @@ public:
         current_assignment_ = &*assignment;
         next_heartbeat_ = std::chrono::steady_clock::now();
         const auto start = std::chrono::steady_clock::now();
+        assignment_started_ = start;
+        next_operator_progress_ = start + kOperatorProgressInterval;
         keysearcher::SearchResult result{};
         try {
             abandon_if_requested();
@@ -769,14 +779,52 @@ public:
         }
         current_assignment_ = nullptr;
         state_.clear_assignment();
-        log_.status(context_, "Completed " + std::to_string(total_candidates) +
-                                  " candidates and found " +
-                                  std::to_string(active_candidates_found_) + ".");
+        const std::uint64_t measured_rate =
+            average_rate(result.candidates_tested, reported_elapsed);
+        log_.status(context_,
+                    "Completed assignment " + assignment->assignment_id + ": " +
+                        std::to_string(total_candidates) + " total candidates; " +
+                        std::to_string(result.candidates_tested) +
+                        " searched in this run in " +
+                        std::to_string(reported_elapsed) + " ms (" +
+                        std::to_string(measured_rate) +
+                        " candidates/s); found " +
+                        std::to_string(active_candidates_found_) + ".");
         return AssignmentResult::completed;
     }
 
 private:
     class AssignmentAbandoned {};
+
+    class DiagnosticProgressReporter {
+    public:
+        DiagnosticProgressReporter(keysearcher::DelayedProgress& progress,
+                                   std::uint64_t total_groups)
+            : progress_(progress), total_groups_(total_groups)
+        {
+        }
+
+        void operator()(std::uint64_t groups_completed) const
+        {
+            Worker::abandon_if_requested();
+            progress_.update(groups_completed, total_groups_);
+        }
+
+    private:
+        keysearcher::DelayedProgress& progress_;
+        std::uint64_t total_groups_;
+    };
+
+    static std::uint64_t average_rate(std::uint64_t candidates,
+                                      std::uint64_t elapsed_milliseconds)
+    {
+        const long double rate = static_cast<long double>(candidates) * 1000.0L /
+                                 static_cast<long double>(elapsed_milliseconds);
+        const long double maximum = static_cast<long double>(
+            std::numeric_limits<std::uint64_t>::max());
+        return rate >= maximum ? std::numeric_limits<std::uint64_t>::max()
+                               : static_cast<std::uint64_t>(rate);
+    }
 
     double reconnect_jitter() const
     {
@@ -901,6 +949,15 @@ private:
                                allows_created ? 201 : -1);
                 state_.acknowledge_assignment_evidence(request.operation);
                 record_control_plane_success();
+                if (evidence.kind ==
+                    keysearcher::AssignmentEvidenceKind::candidate) {
+                    const std::size_t separator = request.operation.rfind(':');
+                    const std::string candidate = separator == std::string::npos
+                        ? request.operation
+                        : request.operation.substr(separator + 1U);
+                    log_.status(context_, "Server acknowledged candidate " +
+                                              candidate + ".");
+                }
                 ++submitted;
             } catch (const TransientHttpFailure&) {
                 record_control_plane_failure(true);
@@ -1048,6 +1105,14 @@ private:
                 std::get<keysearcher::StoredAssignment>(std::move(decoded));
             validate_assignment(assignment);
             state_.store_assignment(assignment);
+            log_.status(
+                context_, "Received assignment " + assignment.assignment_id +
+                              ": " +
+                              std::to_string(assignment.end_group -
+                                             assignment.first_group) +
+                              " fibre groups, " +
+                              std::to_string(assignment.candidate_count) +
+                              " candidates.");
             return assignment;
         }
     }
@@ -1056,6 +1121,12 @@ private:
         const std::string& executor_path,
         const keysearcher::worker_protocol::Diagnostic& diagnostic)
     {
+        const std::uint64_t group_count = diagnostic.end_group -
+                                          diagnostic.first_group;
+        log_.status(context_, "Running server-requested backend diagnostic " +
+                                  diagnostic.diagnostic_id + ".");
+        keysearcher::DelayedProgress progress(
+            log_, context_, "Backend diagnostic " + diagnostic.diagnostic_id);
         std::optional<keysearcher::cmd05::Key> candidate;
         const keysearcher::SearchResult result = backend_.search(
             diagnostic.first_group, diagnostic.end_group, diagnostic.target,
@@ -1064,7 +1135,8 @@ private:
                     candidate = found;
                 }
             },
-            [](std::uint64_t) { abandon_if_requested(); });
+            DiagnosticProgressReporter(progress, group_count));
+        progress.complete();
         if (result.candidates_tested != diagnostic.candidate_count) {
             throw std::runtime_error(std::string(backend_.kind()) +
                                      " backend did not complete its diagnostic");
@@ -1152,6 +1224,10 @@ private:
         abandon_if_requested();
 
         const auto now = std::chrono::steady_clock::now();
+        if (now >= next_operator_progress_) {
+            report_operator_progress(now);
+            next_operator_progress_ = now + kOperatorProgressInterval;
+        }
         if (now < next_heartbeat_) {
             return;
         }
@@ -1169,6 +1245,30 @@ private:
                                     current_assignment_->heartbeat_interval_seconds);
     }
 
+    void report_operator_progress(std::chrono::steady_clock::time_point now)
+    {
+        const std::uint64_t candidate_count = current_assignment_->candidate_count;
+        const long double completion = candidate_count == 0U
+            ? 0.0L
+            : static_cast<long double>(active_candidates_tested_) * 100.0L /
+                  static_cast<long double>(candidate_count);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - assignment_started_);
+        const std::uint64_t newly_tested = active_candidates_tested_ -
+                                           resume_candidates_;
+        const std::uint64_t rate = elapsed.count() <= 0
+            ? 0U
+            : average_rate(newly_tested,
+                           static_cast<std::uint64_t>(elapsed.count()));
+        std::ostringstream message;
+        message << "Assignment " << current_assignment_->assignment_id << ": "
+                << std::fixed << std::setprecision(1)
+                << static_cast<double>(completion) << "% complete ("
+                << active_candidates_tested_ << " of " << candidate_count
+                << " candidates; " << rate << " candidates/s).";
+        log_.status(context_, message.str());
+    }
+
     keysearcher::WorkerIdentity identity_;
     HttpClient http_;
     keysearcher::WorkerState& state_;
@@ -1181,6 +1281,10 @@ private:
     std::uint64_t active_candidates_found_ = 0;
     std::uint64_t active_candidates_tested_ = 0;
     std::chrono::steady_clock::time_point next_heartbeat_{};
+    static constexpr std::chrono::seconds kOperatorProgressInterval{30};
+    std::chrono::steady_clock::time_point assignment_started_{};
+    std::chrono::steady_clock::time_point next_operator_progress_{};
+    bool idle_ = false;
     keysearcher::ReconnectPolicy reconnect_;
     std::chrono::milliseconds last_logged_reconnect_delay_{};
 };

@@ -14,10 +14,10 @@
 namespace keysearcher {
 namespace {
 
-unsigned percentage(unsigned completed, unsigned total)
+unsigned percentage(std::uint64_t completed, std::uint64_t total)
 {
-    return static_cast<unsigned>(
-        static_cast<unsigned long long>(completed) * 100ULL / total);
+    return static_cast<unsigned>(static_cast<long double>(completed) * 100.0L /
+                                 static_cast<long double>(total));
 }
 
 }  // namespace
@@ -46,7 +46,7 @@ DelayedProgress::~DelayedProgress()
     stop(false);
 }
 
-void DelayedProgress::update(unsigned completed, unsigned total)
+void DelayedProgress::update(std::uint64_t completed, std::uint64_t total)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopped_) {
@@ -75,14 +75,14 @@ void DelayedProgress::run()
     }
 
     visible_ = true;
-    unsigned observed_completed = completed_;
+    std::uint64_t observed_completed = completed_;
     for (;;) {
         const unsigned current_percentage =
             total_ == 0U ? 0U : percentage(completed_, total_);
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now() - started_);
-        const unsigned current_completed = completed_;
-        const unsigned current_total = total_;
+        const std::uint64_t current_completed = completed_;
+        const std::uint64_t current_total = total_;
         lock.unlock();
         write_progress(current_percentage, current_completed, current_total,
                        elapsed);
@@ -100,13 +100,17 @@ void DelayedProgress::run()
 }
 
 void DelayedProgress::write_progress(unsigned current_percentage,
-                                     unsigned completed, unsigned total,
+                                     std::uint64_t completed,
+                                     std::uint64_t total,
                                      std::chrono::seconds elapsed)
 {
     std::ostringstream line;
-    line << operation_ << ": " << current_percentage << "% complete (";
-    if (total != 0U) {
-        line << completed << " of " << total << " steps; ";
+    line << operation_ << ": ";
+    if (total == 0U) {
+        line << "still running (";
+    } else {
+        line << current_percentage << "% complete ("
+             << completed << " of " << total << " steps; ";
     }
     line << elapsed.count() << "s elapsed).";
     log_.status(context_, line.str());
@@ -127,7 +131,14 @@ void DelayedProgress::stop(bool completed)
     }
     if (completed) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (visible_ && last_reported_percentage_ != 100U) {
+        if (visible_ && total_ == 0U) {
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - started_);
+            log_.status(context_, operation_ + ": complete (" +
+                                      std::to_string(elapsed.count()) +
+                                      "s elapsed).");
+        } else if (visible_ && last_reported_percentage_ != 100U) {
             const auto elapsed =
                 std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::steady_clock::now() - started_);

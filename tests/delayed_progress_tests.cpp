@@ -57,6 +57,26 @@ bool slow_operation_reports_exact_progress()
     return true;
 }
 
+bool indeterminate_operation_does_not_claim_zero_percent()
+{
+    std::ostringstream output;
+    keysearcher::OperatorLog log(output);
+    keysearcher::DelayedProgress progress(
+        log, "Host CPU", "Benchmarking", std::chrono::milliseconds::zero(),
+        std::chrono::seconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    progress.complete();
+
+    const std::string report = output.str();
+    if (report.find("Benchmarking: still running") == std::string::npos ||
+        report.find("Benchmarking: complete") == std::string::npos ||
+        report.find("0% complete") != std::string::npos) {
+        std::cerr << "indeterminate progress was misleading: " << report;
+        return false;
+    }
+    return true;
+}
+
 bool operator_log_formats_severity_and_context()
 {
     std::ostringstream output;
@@ -117,6 +137,7 @@ bool operator_log_serializes_concurrent_writers()
 int main()
 {
     return fast_operation_is_silent() && slow_operation_reports_exact_progress() &&
+                   indeterminate_operation_does_not_claim_zero_percent() &&
                    operator_log_formats_severity_and_context() &&
                    operator_log_serializes_concurrent_writers()
         ? EXIT_SUCCESS
