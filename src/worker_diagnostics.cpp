@@ -181,7 +181,8 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
         if (!executor.gpu_device) {
             throw std::runtime_error("GPU executor has no selected device");
         }
-        return gpu_providers.make_backend(*executor.gpu_device);
+        return gpu_providers.make_backend(
+            *executor.gpu_device, executor.gpu_duty_cycle_percent);
     }
     throw std::runtime_error("selected backend is not present in this worker build");
 }
@@ -271,6 +272,36 @@ void report_startup_diagnostic(
     }
     message << "...";
     log.status(presentation.display_name, message.str());
+}
+
+void report_gpu_policy_and_telemetry(
+    keysearcher::OperatorLog& log,
+    const keysearcher::ExecutorSpec& executor,
+    const ExecutorPresentation& presentation,
+    const keysearcher::SearchBackend& backend)
+{
+    if (executor.backend_kind != keysearcher::BackendKind::gpu) {
+        return;
+    }
+    log.status(presentation.display_name,
+               "GPU duty-cycle limit: " +
+                   std::to_string(executor.gpu_duty_cycle_percent) +
+                   "% (pacing occurs between completed device batches).");
+    try {
+        const std::optional<keysearcher::GpuTelemetry> telemetry =
+            backend.gpu_telemetry();
+        if (!telemetry) {
+            log.status(presentation.display_name,
+                       "GPU telemetry is unavailable from this driver/device.");
+            return;
+        }
+        log.status(presentation.display_name,
+                   "GPU telemetry: " + format_gpu_telemetry(*telemetry) + ".");
+    } catch (const std::exception& error) {
+        log.warning(presentation.display_name,
+                    "Could not read GPU telemetry: " +
+                        std::string(error.what()));
+    }
 }
 
 namespace {

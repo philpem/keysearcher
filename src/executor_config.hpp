@@ -21,6 +21,8 @@ namespace keysearcher {
 
 inline constexpr unsigned kMaximumCpuThreads = 256U;
 inline constexpr std::uint64_t kDefaultMinimumCpuRate = 50000U;
+inline constexpr unsigned kMinimumGpuDutyCyclePercent = 5U;
+inline constexpr unsigned kMaximumGpuDutyCyclePercent = 100U;
 
 /* Local execution mechanism. GPU vendor kinds are provider metadata and must
  * never be derived from this classification. */
@@ -60,6 +62,9 @@ struct ExecutorSpec {
     std::optional<GpuDeviceReference> gpu_device;
     // Present only for explicitly configured FPGA executor instances.
     std::optional<ConfiguredFpga> fpga;
+    // GPU launch pacing policy. Non-GPU executors retain the default but do
+    // not interpret it.
+    unsigned gpu_duty_cycle_percent = kMaximumGpuDutyCyclePercent;
 };
 
 struct ExecutorSelection {
@@ -73,6 +78,7 @@ struct ExecutorSelection {
     // this to {"cuda"} without changing provider-derived backend identity.
     std::vector<std::string> gpu_provider_names;
     std::vector<std::string> gpu_ids;
+    unsigned gpu_duty_cycle_percent = kMaximumGpuDutyCyclePercent;
     std::vector<ConfiguredFpga> fpgas;
 };
 

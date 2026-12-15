@@ -56,6 +56,7 @@ add_library(keysearcher_gpu_hip SHARED
     provider.cpp
     kernel.hip
     "${KEYSEARCHER_SOURCE_DIR}/src/gpu/fibre_schedule.cpp"
+    "${KEYSEARCHER_SOURCE_DIR}/src/gpu/linux_hwmon_telemetry.cpp"
     "${KEYSEARCHER_SOURCE_DIR}/src/cmd05.cpp"
     "${KEYSEARCHER_SOURCE_DIR}/src/nlf.cpp"
 )

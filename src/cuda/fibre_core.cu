@@ -224,7 +224,8 @@ SearchResult search_fibres(
     std::uint64_t group_count, std::uint64_t limit, const Target& target,
     const char* label, FibreKernel kernel, SearchOutput output,
     const CandidateCallback* candidate_callback,
-    const ProgressCallback* progress_callback)
+    const ProgressCallback* progress_callback,
+    const BatchCallback* batch_callback)
 {
     constexpr std::size_t kWorkCapacity = 8192;
     constexpr std::uint64_t kCandidatesPerLaunch = UINT64_C(1) << 22;
@@ -357,6 +358,9 @@ SearchResult search_fibres(
             *progress_callback) {
             (*progress_callback)(completed_groups);
             reported_groups = completed_groups;
+        }
+        if (batch_callback != nullptr && *batch_callback) {
+            (*batch_callback)();
         }
 
         if (output == SearchOutput::progress) {

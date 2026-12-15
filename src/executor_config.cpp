@@ -166,6 +166,11 @@ std::vector<ExecutorSpec> resolve_executor_specs(
         throw std::invalid_argument(
             "CPU executor thread count must be between 1 and 256");
     }
+    if (selection.gpu_duty_cycle_percent < kMinimumGpuDutyCyclePercent ||
+        selection.gpu_duty_cycle_percent > kMaximumGpuDutyCyclePercent) {
+        throw std::invalid_argument(
+            "GPU duty cycle must be between 5 and 100 percent");
+    }
     for (std::size_t index = 0; index < selection.gpu_ids.size(); ++index) {
         for (std::size_t previous = 0; previous < index; ++previous) {
             if (selection.gpu_ids[previous] == selection.gpu_ids[index]) {
@@ -205,6 +210,7 @@ std::vector<ExecutorSpec> resolve_executor_specs(
                 false,
                 device.reference,
                 std::nullopt,
+                selection.gpu_duty_cycle_percent,
             });
         }
     }

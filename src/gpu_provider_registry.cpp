@@ -46,7 +46,7 @@ const std::vector<std::string>& GpuProviderRegistry::warnings() const noexcept
 }
 
 std::unique_ptr<SearchBackend> GpuProviderRegistry::make_backend(
-    const GpuDeviceReference& device) const
+    const GpuDeviceReference& device, unsigned duty_cycle_percent) const
 {
     bool was_discovered = false;
     for (const DiscoveredGpu& candidate : devices_) {
@@ -64,7 +64,8 @@ std::unique_ptr<SearchBackend> GpuProviderRegistry::make_backend(
     for (const ProviderRecord& provider : providers_) {
         if (provider.name == device.provider_name) {
             return make_provider_backend(provider.provider,
-                                         device.provider_device_index);
+                                         device.provider_device_index,
+                                         duty_cycle_percent);
         }
     }
     throw std::logic_error("discovered GPU refers to an unregistered provider");

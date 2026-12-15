@@ -80,7 +80,8 @@ public:
         std::uint64_t first_group, std::uint64_t end_group,
         const keysearcher::cmd05::Output&,
         const keysearcher::CandidateCallback& candidate_callback,
-        const keysearcher::ProgressCallback& progress_callback) const override
+        const keysearcher::ProgressCallback& progress_callback,
+        const keysearcher::BatchCallback&) const override
     {
         const bool positive_vector = call_count_ == 0U;
         const bool negative_vector = call_count_ == 1U;
@@ -198,7 +199,8 @@ public:
         std::uint64_t first_group, std::uint64_t end_group,
         const keysearcher::cmd05::Output& target,
         const keysearcher::CandidateCallback& candidate_callback,
-        const keysearcher::ProgressCallback& progress_callback) const override
+        const keysearcher::ProgressCallback& progress_callback,
+        const keysearcher::BatchCallback&) const override
     {
         if (end_group != first_group + 1U || target != expected_target_) {
             throw std::runtime_error(
@@ -249,7 +251,8 @@ public:
         std::uint64_t first_group, std::uint64_t end_group,
         const keysearcher::cmd05::Output& target,
         const keysearcher::CandidateCallback& candidate_callback,
-        const keysearcher::ProgressCallback& progress_callback) const override
+        const keysearcher::ProgressCallback& progress_callback,
+        const keysearcher::BatchCallback&) const override
     {
         if (call_count_ == 0U && (first_group != 0U || end_group != 1U)) {
             throw std::runtime_error("invalid conformance smoke-positive vector");

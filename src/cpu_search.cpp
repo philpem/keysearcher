@@ -476,7 +476,8 @@ public:
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
                         const cmd05::Output& target,
                         const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback) const override
+                        const ProgressCallback& progress_callback,
+                        const BatchCallback&) const override
     {
         return std::async(
                    std::launch::async, run_cpu_backend_search, first_group,

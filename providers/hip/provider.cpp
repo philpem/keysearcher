@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * AMD HIP implementation of GPU-provider ABI v1. This file owns discovery,
+ * AMD HIP implementation of GPU-provider ABI v2. This file owns discovery,
  * stable identity, runtime resources, canonical batching, result validation
  * and C ABI error translation. Vendor objects never cross the ABI boundary.
  *
@@ -16,6 +16,7 @@
 #include "../../src/gpu/fibre_schedule.hpp"
 #include "../../src/gpu/fibre_work.hpp"
 #include "../../src/gpu/execution_profiles.hpp"
+#include "../../src/gpu/linux_hwmon_telemetry.hpp"
 #include "build_identity.hpp"
 #include "fingerprint.hpp"
 #include "identity.hpp"
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -246,9 +248,9 @@ public:
             0xFFU, 0xFFU, 0xFFU, 0xFFU,
             0xFFU, 0xFFU, 0xFFU, 0xFFU,
         };
-        const keysearcher_gpu_callbacks_v1 callbacks{
-            sizeof(keysearcher_gpu_callbacks_v1), nullptr,
-            discard_candidate, nullptr,
+        const keysearcher_gpu_callbacks_v2 callbacks{
+            sizeof(keysearcher_gpu_callbacks_v2), nullptr,
+            discard_candidate, nullptr, nullptr,
         };
         const auto start = std::chrono::steady_clock::now();
         const SearchEvidence evidence = search(group, group + 1U, target,
@@ -264,6 +266,14 @@ public:
         return rate == 0U ? 1U : rate;
     }
 
+    std::optional<gpu::LinuxHwmonTelemetry> telemetry() const
+    {
+        return gpu::read_linux_hwmon_telemetry(gpu::PciAddress{
+            static_cast<std::uint32_t>(properties_.pciDomainID),
+            static_cast<std::uint32_t>(properties_.pciBusID),
+            static_cast<std::uint32_t>(properties_.pciDeviceID), 0U});
+    }
+
     struct SearchEvidence {
         std::uint64_t candidates_tested;
         std::uint64_t candidates_found;
@@ -271,7 +281,7 @@ public:
 
     SearchEvidence search(std::uint64_t first_group, std::uint64_t end_group,
                           const std::array<std::uint8_t, 8U>& target,
-                          const keysearcher_gpu_callbacks_v1& callbacks)
+                          const keysearcher_gpu_callbacks_v2& callbacks)
     {
         if (end_group < first_group || end_group > domain_.group_count) {
             throw std::out_of_range("HIP search fibre interval is invalid");
@@ -375,6 +385,11 @@ public:
                 }
                 reported_groups = completed_groups;
             }
+            if (callbacks.batch_complete != nullptr &&
+                callbacks.batch_complete(callbacks.context) !=
+                    KEYSEARCHER_GPU_STATUS_OK) {
+                throw CallbackFailure("batch completion");
+            }
         }
 
         return {candidates_tested, candidates_found};
@@ -421,7 +436,7 @@ private:
     std::uint64_t validate_and_report_matches(
         const std::vector<gpu::FibreWork>& work, gpu::FibreMatch* matches,
         std::uint64_t match_count,
-        const keysearcher_gpu_callbacks_v1& callbacks) const
+        const keysearcher_gpu_callbacks_v2& callbacks) const
     {
         const std::vector<cmd05::Key> keys = validate_matches(
             domain_, work, matches, match_count);
@@ -460,7 +475,7 @@ std::string device_error(const std::exception& cause)
     return "HIP device operation failed: " + std::string(cause.what());
 }
 
-/* GPU-provider ABI v1 operations. Every exception is translated before it can
+/* GPU-provider ABI v2 operations. Every exception is translated before it can
  * cross the C boundary. */
 
 keysearcher_gpu_status enumerate_device(
@@ -560,7 +575,7 @@ keysearcher_gpu_status benchmark_device(
 
 keysearcher_gpu_status search_device(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result,
     char* error, std::size_t error_capacity)
 {
@@ -594,26 +609,65 @@ keysearcher_gpu_status search_device(
     }
 }
 
+keysearcher_gpu_status telemetry_device(
+    void* handle, keysearcher_gpu_telemetry_v2* telemetry,
+    char* error, std::size_t error_capacity)
+{
+    if (handle == nullptr || telemetry == nullptr ||
+        telemetry->struct_size < sizeof(*telemetry)) {
+        write_error(error, error_capacity, "invalid HIP telemetry output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const std::optional<gpu::LinuxHwmonTelemetry> sample =
+            static_cast<HipDevice*>(handle)->telemetry();
+        telemetry->available_fields = 0U;
+        if (!sample) {
+            return KEYSEARCHER_GPU_STATUS_END;
+        }
+        if (sample->temperature_millidegrees_celsius) {
+            telemetry->available_fields |=
+                KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE;
+            telemetry->temperature_millidegrees_celsius =
+                *sample->temperature_millidegrees_celsius;
+        }
+        if (sample->power_milliwatts) {
+            telemetry->available_fields |= KEYSEARCHER_GPU_TELEMETRY_POWER;
+            telemetry->power_milliwatts = *sample->power_milliwatts;
+        }
+        if (sample->utilization_permille) {
+            telemetry->available_fields |=
+                KEYSEARCHER_GPU_TELEMETRY_UTILIZATION;
+            telemetry->utilization_permille = *sample->utilization_permille;
+        }
+        return telemetry->available_fields == 0U
+            ? KEYSEARCHER_GPU_STATUS_END : KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
 }  // namespace
 }  // namespace keysearcher::hip_provider
 
 extern "C" __attribute__((visibility("default"))) keysearcher_gpu_status
 keysearcher_gpu_provider_query(
-    std::uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    std::uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     std::size_t table_size, char* error, std::size_t error_capacity)
 {
     using namespace keysearcher::hip_provider;
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 ||
         provider == nullptr || table_size < sizeof(*provider)) {
         write_error(error, error_capacity,
                     "HIP provider does not support requested ABI");
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1,
+    *provider = keysearcher_gpu_provider_v2{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2,
         kProviderName.data(), kProviderVersion.data(), enumerate_device,
         create_device, destroy_device, configuration_fingerprint,
-        benchmark_device, search_device,
+        benchmark_device, search_device, telemetry_device,
     };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

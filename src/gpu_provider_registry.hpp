@@ -50,7 +50,8 @@ public:
     /* Construct only a device returned by devices(). The backend retains any
      * dynamic library independently and may outlive this registry. */
     std::unique_ptr<SearchBackend> make_backend(
-        const GpuDeviceReference& device) const;
+        const GpuDeviceReference& device,
+        unsigned duty_cycle_percent = 100U) const;
 
 private:
     struct ProviderRecord {

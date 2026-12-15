@@ -87,7 +87,7 @@ keysearcher_gpu_status benchmark(
 
 keysearcher_gpu_status search(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result, char*, size_t)
 {
     if (handle == nullptr || request == nullptr || callbacks == nullptr ||
@@ -113,20 +113,30 @@ keysearcher_gpu_status search(
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
+keysearcher_gpu_status telemetry(
+    void*, keysearcher_gpu_telemetry_v2* sample, char*, size_t)
+{
+    if (sample == nullptr || sample->struct_size < sizeof(*sample)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    sample->available_fields = 0U;
+    return KEYSEARCHER_GPU_STATUS_END;
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
-    uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     size_t table_size, char*, size_t)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 || provider == nullptr ||
         table_size < sizeof(*provider) ||
         keysearcher_mock_runtime_marker() != 0x4B53) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    keysearcher_gpu_provider_v1 table{};
+    keysearcher_gpu_provider_v2 table{};
     table.struct_size = sizeof(table);
-    table.abi_version = KEYSEARCHER_GPU_PROVIDER_ABI_V1;
+    table.abi_version = KEYSEARCHER_GPU_PROVIDER_ABI_V2;
     table.provider_name = "dynamic-mock";
     table.provider_version = "dynamic-mock-v1";
     table.enumerate_device = enumerate_device;
@@ -135,6 +145,7 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
     table.configuration_fingerprint = configuration_fingerprint;
     table.benchmark = benchmark;
     table.search = search;
+    table.telemetry = telemetry;
     *provider = table;
     return KEYSEARCHER_GPU_STATUS_OK;
 }

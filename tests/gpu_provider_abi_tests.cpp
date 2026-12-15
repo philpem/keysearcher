@@ -36,6 +36,7 @@ struct MockDevice {
 struct CallbackEvidence {
     unsigned candidates;
     uint64_t completed_groups;
+    unsigned completed_batches;
 };
 
 bool is_nonzero_byte(std::uint8_t byte)
@@ -146,7 +147,7 @@ keysearcher_gpu_status benchmark(
 
 keysearcher_gpu_status search(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result, char*, size_t)
 {
     if (handle == nullptr || request == nullptr || callbacks == nullptr ||
@@ -192,6 +193,11 @@ keysearcher_gpu_status search(
             return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
         }
     }
+    if (callbacks->batch_complete != nullptr &&
+        callbacks->batch_complete(callbacks->context) !=
+            KEYSEARCHER_GPU_STATUS_OK) {
+        return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+    }
     result->candidates_tested = keysearcher::cmd05::candidate_count(
         request->first_group, request->end_group);
     if (search_behavior == SearchBehavior::wrong_candidate_count) {
@@ -214,6 +220,17 @@ keysearcher_gpu_status candidate_callback(void* context, const uint8_t candidate
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
+keysearcher_gpu_status telemetry(
+    void*, keysearcher_gpu_telemetry_v2* sample, char*, size_t)
+{
+    if (sample == nullptr || sample->struct_size < sizeof(*sample)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    sample->available_fields = KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE;
+    sample->temperature_millidegrees_celsius = 65000;
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
 keysearcher_gpu_status progress_callback(void* context, uint64_t groups)
 {
     auto& evidence = *static_cast<CallbackEvidence*>(context);
@@ -221,20 +238,27 @@ keysearcher_gpu_status progress_callback(void* context, uint64_t groups)
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
+keysearcher_gpu_status batch_callback(void* context)
+{
+    auto& evidence = *static_cast<CallbackEvidence*>(context);
+    ++evidence.completed_batches;
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
-    uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     size_t table_size, char*, size_t)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 || provider == nullptr ||
         table_size < sizeof(*provider)) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1, "mock", "mock/1",
+    *provider = keysearcher_gpu_provider_v2{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2, "mock", "mock/1",
         enumerate_device, create_device, destroy_device,
-        configuration_fingerprint, benchmark, search};
+        configuration_fingerprint, benchmark, search, telemetry};
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
@@ -244,17 +268,17 @@ int main()
     const keysearcher::cmd05::Output target =
         keysearcher::cmd05::transform(expected_key);
     char error[128]{};
-    keysearcher_gpu_provider_v1 provider{};
+    keysearcher_gpu_provider_v2 provider{};
     if (keysearcher_gpu_provider_query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1, &provider, sizeof(provider),
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2, &provider, sizeof(provider),
             error, sizeof(error)) != KEYSEARCHER_GPU_STATUS_OK ||
-        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V1) {
-        std::cerr << "mock provider did not negotiate ABI v1\n";
+        provider.abi_version != KEYSEARCHER_GPU_PROVIDER_ABI_V2) {
+        std::cerr << "mock provider did not negotiate ABI v2\n";
         return EXIT_FAILURE;
     }
-    keysearcher_gpu_provider_v1 unsupported{};
+    keysearcher_gpu_provider_v2 unsupported{};
     if (keysearcher_gpu_provider_query(
-            KEYSEARCHER_GPU_PROVIDER_ABI_V1 + 1U, &unsupported,
+            KEYSEARCHER_GPU_PROVIDER_ABI_V2 + 1U, &unsupported,
             sizeof(unsupported), error, sizeof(error)) !=
         KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT) {
         std::cerr << "mock provider accepted an unsupported ABI version\n";
@@ -288,8 +312,9 @@ int main()
     request.struct_size = sizeof(request);
     request.end_group = 2U;
     std::copy(target.begin(), target.end(), request.target);
-    keysearcher_gpu_callbacks_v1 callbacks{
-        sizeof(callbacks), &evidence, candidate_callback, progress_callback};
+    keysearcher_gpu_callbacks_v2 callbacks{
+        sizeof(callbacks), &evidence, candidate_callback, progress_callback,
+        batch_callback};
     keysearcher_gpu_search_result_v1 result{};
     result.struct_size = sizeof(result);
     const keysearcher_gpu_status benchmark_status =
@@ -299,13 +324,22 @@ int main()
             handle, fingerprint, sizeof(fingerprint), error, sizeof(error));
     const keysearcher_gpu_status search_status = provider.search(
         handle, &request, &callbacks, &result, error, sizeof(error));
+    keysearcher_gpu_telemetry_v2 provider_telemetry{};
+    provider_telemetry.struct_size = sizeof(provider_telemetry);
+    const keysearcher_gpu_status telemetry_status = provider.telemetry(
+        handle, &provider_telemetry, error, sizeof(error));
     provider.destroy_device(handle);
     if (benchmark_status != KEYSEARCHER_GPU_STATUS_OK || rate != 123456U ||
         fingerprint_status != KEYSEARCHER_GPU_STATUS_OK ||
         std::strcmp(fingerprint, "mock-v1") != 0 ||
         search_status != KEYSEARCHER_GPU_STATUS_OK ||
+        telemetry_status != KEYSEARCHER_GPU_STATUS_OK ||
+        provider_telemetry.available_fields !=
+            KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE ||
+        provider_telemetry.temperature_millidegrees_celsius != 65000 ||
         result.candidates_tested != 2U || result.candidates_found != 1U ||
-        evidence.candidates != 1U || evidence.completed_groups != 2U) {
+        evidence.candidates != 1U || evidence.completed_groups != 2U ||
+        evidence.completed_batches != 1U) {
         std::cerr << "provider operations did not preserve ABI data and callbacks\n";
         return EXIT_FAILURE;
     }
@@ -324,9 +358,12 @@ int main()
     const keysearcher::SearchResult adapter_result = backend->search(
         0U, 2U, target, CandidateCollector{&adapter_candidates},
         ProgressCollector{&adapter_groups});
+    const std::optional<keysearcher::GpuTelemetry> adapter_telemetry =
+        backend->gpu_telemetry();
     if (backend->kind() != "mock" || backend->backend_version() != "mock/1" ||
         backend->configuration_fingerprint() != "mock-v1" ||
         backend->benchmark() != 123456U ||
+        !adapter_telemetry || adapter_telemetry->temperature_celsius != 65.0 ||
         adapter_result.candidates_tested != 2U || adapter_candidates != 1U ||
         adapter_groups != 2U) {
         std::cerr << "host adapter did not preserve provider operations\n";

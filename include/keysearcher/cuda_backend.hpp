@@ -35,7 +35,7 @@ std::unique_ptr<SearchBackend> make_cuda_backend(unsigned device_index = 0U);
 
 /* Return the statically linked CUDA provider table for registration in the
  * common GPU provider registry. The function pointers have process lifetime. */
-keysearcher_gpu_provider_v1 builtin_cuda_provider();
+keysearcher_gpu_provider_v2 builtin_cuda_provider();
 
 }  // namespace keysearcher
 

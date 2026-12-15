@@ -41,7 +41,7 @@ void write_error(char* destination, std::size_t capacity,
 
 class CandidateForwarder {
 public:
-    explicit CandidateForwarder(const keysearcher_gpu_callbacks_v1& callbacks)
+    explicit CandidateForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
         : callbacks_(callbacks)
     {
     }
@@ -53,12 +53,12 @@ public:
     }
 
 private:
-    const keysearcher_gpu_callbacks_v1& callbacks_;
+    const keysearcher_gpu_callbacks_v2& callbacks_;
 };
 
 class ProgressForwarder {
 public:
-    explicit ProgressForwarder(const keysearcher_gpu_callbacks_v1& callbacks)
+    explicit ProgressForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
         : callbacks_(callbacks)
     {
     }
@@ -70,7 +70,24 @@ public:
     }
 
 private:
-    const keysearcher_gpu_callbacks_v1& callbacks_;
+    const keysearcher_gpu_callbacks_v2& callbacks_;
+};
+
+class BatchForwarder {
+public:
+    explicit BatchForwarder(const keysearcher_gpu_callbacks_v2& callbacks)
+        : callbacks_(callbacks)
+    {
+    }
+
+    bool operator()() const
+    {
+        return callbacks_.batch_complete(callbacks_.context) ==
+               KEYSEARCHER_GPU_STATUS_OK;
+    }
+
+private:
+    const keysearcher_gpu_callbacks_v2& callbacks_;
 };
 
 keysearcher_gpu_status enumerate_device(
@@ -178,7 +195,7 @@ keysearcher_gpu_status benchmark_device(
 
 keysearcher_gpu_status search_device(
     void* handle, const keysearcher_gpu_search_request_v1* request,
-    const keysearcher_gpu_callbacks_v1* callbacks,
+    const keysearcher_gpu_callbacks_v2* callbacks,
     keysearcher_gpu_search_result_v1* result,
     char* error, std::size_t error_capacity)
 {
@@ -199,10 +216,15 @@ keysearcher_gpu_status search_device(
                 ? keysearcher::sycl_provider::ProgressCallback{}
                 : keysearcher::sycl_provider::ProgressCallback(
                       ProgressForwarder(*callbacks));
+        const keysearcher::sycl_provider::BatchCallback batch =
+            callbacks->batch_complete == nullptr
+                ? keysearcher::sycl_provider::BatchCallback{}
+                : keysearcher::sycl_provider::BatchCallback(
+                      BatchForwarder(*callbacks));
         const keysearcher::sycl_provider::SearchResult backend_result =
             static_cast<keysearcher::sycl_provider::SyclBackend*>(handle)
                 ->search(request->first_group, request->end_group, target,
-                         candidate, progress);
+                         candidate, progress, batch);
         result->candidates_tested = backend_result.candidates_tested;
         result->candidates_found = backend_result.candidates_found;
         return KEYSEARCHER_GPU_STATUS_OK;
@@ -218,24 +240,36 @@ keysearcher_gpu_status search_device(
     }
 }
 
+keysearcher_gpu_status telemetry_device(
+    void*, keysearcher_gpu_telemetry_v2* telemetry,
+    char* error, std::size_t error_capacity)
+{
+    if (telemetry == nullptr || telemetry->struct_size < sizeof(*telemetry)) {
+        write_error(error, error_capacity, "invalid SYCL telemetry output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    telemetry->available_fields = 0U;
+    return KEYSEARCHER_GPU_STATUS_END;
+}
+
 }  // namespace
 
 extern "C" __attribute__((visibility("default")))
 keysearcher_gpu_status keysearcher_gpu_provider_query(
-    std::uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    std::uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     std::size_t table_size, char* error, std::size_t error_capacity)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V1 || provider == nullptr ||
+    if (requested_abi != KEYSEARCHER_GPU_PROVIDER_ABI_V2 || provider == nullptr ||
         table_size < sizeof(*provider)) {
         write_error(error, error_capacity,
                     "SYCL provider does not support requested ABI");
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V1,
+    *provider = keysearcher_gpu_provider_v2{
+        sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2,
         "sycl", "sycl-bitslice-v1", enumerate_device, create_device,
         destroy_device, configuration_fingerprint, benchmark_device,
-        search_device,
+        search_device, telemetry_device,
     };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

@@ -55,7 +55,8 @@ SearchResult search_fibres(
     std::uint64_t group_count, std::uint64_t limit, const Target& target,
     const char* label, FibreKernel kernel, SearchOutput output,
     const CandidateCallback* candidate_callback = nullptr,
-    const ProgressCallback* progress_callback = nullptr);
+    const ProgressCallback* progress_callback = nullptr,
+    const BatchCallback* batch_callback = nullptr);
 
 void transform_key(const std::uint8_t key[7], std::uint8_t output[8]);
 int search_counter(std::uint64_t start, std::uint64_t count,

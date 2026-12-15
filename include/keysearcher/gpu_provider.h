@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define KEYSEARCHER_GPU_PROVIDER_ABI_V1 UINT32_C(1)
+#define KEYSEARCHER_GPU_PROVIDER_ABI_V2 UINT32_C(2)
 #define KEYSEARCHER_GPU_STABLE_ID_CAPACITY 64U
 #define KEYSEARCHER_GPU_DISPLAY_NAME_CAPACITY 128U
 #define KEYSEARCHER_GPU_VERSION_CAPACITY 64U
@@ -57,18 +57,33 @@ typedef keysearcher_gpu_status (*keysearcher_gpu_candidate_callback_v1)(
     void* context, const uint8_t candidate[7]);
 typedef keysearcher_gpu_status (*keysearcher_gpu_progress_callback_v1)(
     void* context, uint64_t groups_completed);
+typedef keysearcher_gpu_status (*keysearcher_gpu_batch_callback_v2)(
+    void* context);
 
-typedef struct keysearcher_gpu_callbacks_v1 {
+typedef struct keysearcher_gpu_callbacks_v2 {
     uint32_t struct_size;
     void* context;
-    /* candidate is required. progress may be NULL when no checkpoint callback
-     * is needed. A callback error stops the search without crossing the ABI as
-     * a language exception. */
+    /* candidate is required. progress and batch_complete may be NULL. Progress
+     * records only complete fibre groups; batch_complete is a non-durable
+     * control boundary after synchronized device work and result validation. */
     keysearcher_gpu_candidate_callback_v1 candidate;
     keysearcher_gpu_progress_callback_v1 progress;
-} keysearcher_gpu_callbacks_v1;
+    keysearcher_gpu_batch_callback_v2 batch_complete;
+} keysearcher_gpu_callbacks_v2;
 
-typedef struct keysearcher_gpu_provider_v1 {
+#define KEYSEARCHER_GPU_TELEMETRY_TEMPERATURE UINT32_C(1)
+#define KEYSEARCHER_GPU_TELEMETRY_POWER UINT32_C(2)
+#define KEYSEARCHER_GPU_TELEMETRY_UTILIZATION UINT32_C(4)
+
+typedef struct keysearcher_gpu_telemetry_v2 {
+    uint32_t struct_size;
+    uint32_t available_fields;
+    int32_t temperature_millidegrees_celsius;
+    uint64_t power_milliwatts;
+    uint32_t utilization_permille;
+} keysearcher_gpu_telemetry_v2;
+
+typedef struct keysearcher_gpu_provider_v2 {
     uint32_t struct_size;
     uint32_t abi_version;
     /* NUL-terminated static storage valid for the provider's loaded lifetime. */
@@ -95,10 +110,15 @@ typedef struct keysearcher_gpu_provider_v1 {
         char* error, size_t error_capacity);
     keysearcher_gpu_status (*search)(
         void* device_handle, const keysearcher_gpu_search_request_v1* request,
-        const keysearcher_gpu_callbacks_v1* callbacks,
+        const keysearcher_gpu_callbacks_v2* callbacks,
         keysearcher_gpu_search_result_v1* result,
         char* error, size_t error_capacity);
-} keysearcher_gpu_provider_v1;
+    /* Return END when the provider or device exposes no telemetry. Individual
+     * fields remain optional and are identified by available_fields. */
+    keysearcher_gpu_status (*telemetry)(
+        void* device_handle, keysearcher_gpu_telemetry_v2* telemetry,
+        char* error, size_t error_capacity);
+} keysearcher_gpu_provider_v2;
 
 /* Every provider shared library exports this exact symbol. On failure, provider
  * operations write a NUL-terminated diagnostic when error_capacity is nonzero.
@@ -106,7 +126,7 @@ typedef struct keysearcher_gpu_provider_v1 {
  * the caller-owned table only when requested_abi is supported and table_size is
  * large enough for that ABI. */
 keysearcher_gpu_status keysearcher_gpu_provider_query(
-    uint32_t requested_abi, keysearcher_gpu_provider_v1* provider,
+    uint32_t requested_abi, keysearcher_gpu_provider_v2* provider,
     size_t table_size, char* error, size_t error_capacity);
 
 #ifdef __cplusplus

@@ -533,7 +533,7 @@ public:
         const SearchResult result = search(
             kBenchmarkFirstGroup,
             kBenchmarkFirstGroup + information_.tile_count, unlikely_target,
-            {}, {});
+            {}, {}, {});
         const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now() - start)
                                      .count();
@@ -569,7 +569,8 @@ public:
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
                         const cmd05::Output& target,
                         const CandidateCallback& candidate_callback,
-                        const ProgressCallback& progress_callback) const override
+                        const ProgressCallback& progress_callback,
+                        const BatchCallback&) const override
     {
         if (end_group < first_group || end_group > cmd05::kCanonicalGroupCount) {
             throw std::out_of_range("FPGA search fibre interval is invalid");

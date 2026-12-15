@@ -107,13 +107,15 @@ int main()
     };
     keysearcher::ExecutorSelection gpu_selection;
     gpu_selection.gpu_ids.push_back("cuda-bbbb");
+    gpu_selection.gpu_duty_cycle_percent = 65U;
     const std::vector<keysearcher::ExecutorSpec> selected_gpu =
         keysearcher::resolve_executor_specs(gpu_selection, gpus, 4U, false);
     if (selected_gpu.size() != 2U ||
         selected_gpu[1].instance_name != "gpu-cuda-bbbb" ||
         !selected_gpu[1].gpu_device ||
         selected_gpu[1].gpu_device->provider_name != "cuda" ||
-        selected_gpu[1].gpu_device->provider_device_index != 2U) {
+        selected_gpu[1].gpu_device->provider_device_index != 2U ||
+        selected_gpu[1].gpu_duty_cycle_percent != 65U) {
         std::cerr << "stable GPU selection did not preserve its provider index\n";
         return EXIT_FAILURE;
     }
@@ -138,11 +140,14 @@ int main()
         gpus[0], gpus[0]};
     keysearcher::ExecutorSelection duplicate_selection;
     duplicate_selection.gpu_ids = {"cuda-aaaa", "cuda-aaaa"};
+    keysearcher::ExecutorSelection invalid_duty_cycle;
+    invalid_duty_cycle.gpu_duty_cycle_percent = 4U;
     if (!rejects_executor_selection(missing_gpu, gpus) ||
         !rejects_executor_selection(required_gpu, {}) ||
         !rejects_executor_selection(keysearcher::ExecutorSelection{},
                                     duplicate_gpus) ||
         !rejects_executor_selection(duplicate_selection, gpus) ||
+        !rejects_executor_selection(invalid_duty_cycle, gpus) ||
         !rejects_executor_selection(cpu_selection, {}, 0U) ||
         !rejects_executor_selection(cpu_selection, {}, 257U)) {
         std::cerr << "GPU selection accepted missing or duplicate devices\n";

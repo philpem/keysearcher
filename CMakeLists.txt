@@ -193,6 +193,7 @@ if(TARGET keysearcher_platform)
 endif()
 
 add_library(keysearcher_gpu_provider_adapter STATIC
+    src/gpu_duty_cycle.cpp
     src/gpu_provider_adapter.cpp
 )
 target_compile_features(keysearcher_gpu_provider_adapter PUBLIC cxx_std_17)
@@ -205,6 +206,12 @@ target_include_directories(keysearcher_gpu_provider_adapter
 target_link_libraries(keysearcher_gpu_provider_adapter PUBLIC
     keysearcher::reference
 )
+if(TARGET keysearcher_platform)
+    target_link_libraries(keysearcher_gpu_provider_adapter PUBLIC
+        keysearcher_platform)
+    target_compile_definitions(keysearcher_gpu_provider_adapter PRIVATE
+        KEYSEARCHER_HAVE_PLATFORM=1)
+endif()
 if(MSVC)
     target_compile_options(keysearcher_gpu_provider_adapter PRIVATE /W4)
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
@@ -567,6 +574,7 @@ endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
     add_library(keysearcher_cuda STATIC
+        src/gpu/linux_hwmon_telemetry.cpp
         src/cuda/backend_adapter.cpp
         src/cuda/diagnostic_cli.cpp
         src/cuda/engine.cpp
@@ -855,6 +863,17 @@ if(BUILD_TESTING)
     endif()
 
     if(TARGET keysearcher_worker_state)
+        add_executable(keysearcher_gpu_policy_tests
+            tests/gpu_policy_tests.cpp
+            src/gpu/linux_hwmon_telemetry.cpp
+        )
+        target_include_directories(keysearcher_gpu_policy_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(keysearcher_gpu_policy_tests PRIVATE
+            keysearcher_gpu_provider_adapter)
+        keysearcher_enable_warnings(keysearcher_gpu_policy_tests)
+        add_test(NAME keysearcher_gpu_policy
+            COMMAND keysearcher_gpu_policy_tests)
         add_executable(keysearcher_worker_protocol_tests
             tests/worker_protocol_tests.cpp)
         target_link_libraries(keysearcher_worker_protocol_tests PRIVATE
