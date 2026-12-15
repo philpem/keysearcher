@@ -76,9 +76,40 @@ bool test_assignment(const std::string& response)
     malformed.replace(malformed.find("\"candidate_count\": 1"),
                       std::string("\"candidate_count\": 1").size(),
                       "\"candidate_count\": 1oops");
+    std::string zero_heartbeat = response;
+    zero_heartbeat.replace(
+        zero_heartbeat.find("\"heartbeat_interval_seconds\": 60"),
+        std::string("\"heartbeat_interval_seconds\": 60").size(),
+        "\"heartbeat_interval_seconds\": 0");
+    std::string excessive_heartbeat = response;
+    excessive_heartbeat.replace(
+        excessive_heartbeat.find("\"heartbeat_interval_seconds\": 60"),
+        std::string("\"heartbeat_interval_seconds\": 60").size(),
+        "\"heartbeat_interval_seconds\": 86401");
+    const std::string nested = "{\"payload\":" + response + "}";
+    const std::string trailing = response + " trailing";
+    const std::string malformed_unknown =
+        response.substr(0U, response.size() - 1U) +
+        ",\"metadata\":[1,]}";
+    std::string nested_metadata = response;
+    nested_metadata.insert(
+        nested_metadata.find('{') + 1U,
+        "\"metadata\":{\"diagnostic_id\":\"nested-value\"},");
+    if (!std::holds_alternative<keysearcher::StoredAssignment>(
+            keysearcher::worker_protocol::parse_work(nested_metadata))) {
+        std::cerr << "nested metadata changed the top-level response type\n";
+        return false;
+    }
     return expect_rejected(unsupported, "an unsupported generator version") &&
            expect_rejected(duplicated, "a duplicated generator version") &&
-           expect_rejected(malformed, "a malformed candidate count");
+           expect_rejected(malformed, "a malformed candidate count") &&
+           expect_rejected(zero_heartbeat, "a zero heartbeat interval") &&
+           expect_rejected(excessive_heartbeat,
+                           "an excessive heartbeat interval") &&
+           expect_rejected(nested, "required fields nested below the response") &&
+           expect_rejected(trailing, "trailing content after the response") &&
+           expect_rejected(malformed_unknown,
+                           "malformed JSON in an unknown property");
 }
 
 bool test_diagnostic(const std::string& response)
@@ -125,10 +156,23 @@ bool test_diagnostic(const std::string& response)
         overflowing_generation.find("\"configuration_generation\": 3"),
         std::string("\"configuration_generation\": 3").size(),
         "\"configuration_generation\": 18446744073709551616");
+    const std::string both_work_types =
+        response.substr(0U, response.size() - 1U) +
+        ",\"assignment\":{}}";
+    std::string scalar_diagnostic = response;
+    const std::size_t diagnostic_value =
+        scalar_diagnostic.find('{', scalar_diagnostic.find("\"diagnostic\""));
+    scalar_diagnostic.replace(
+        diagnostic_value,
+        scalar_diagnostic.size() - diagnostic_value - 1U, "null");
     return expect_rejected(negative_generation,
                            "a negative diagnostic generation") &&
            expect_rejected(overflowing_generation,
-                           "an overflowing diagnostic generation");
+                           "an overflowing diagnostic generation") &&
+           expect_rejected(both_work_types,
+                           "both assignment and diagnostic work") &&
+           expect_rejected(scalar_diagnostic,
+                           "a non-object diagnostic envelope");
 }
 
 bool request_matches_fixture(const std::filesystem::path& fixture_directory,

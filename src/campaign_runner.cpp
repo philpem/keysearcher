@@ -8,6 +8,7 @@
 
 #include <keysearcher/backend_self_test.hpp>
 
+#include "backend_watchdog.hpp"
 #include "campaign_worker.hpp"
 #include "delayed_progress.hpp"
 #include "executor_failure_policy.hpp"
@@ -34,9 +35,11 @@ namespace {
 class SelfTestProgressObserver {
 public:
     SelfTestProgressObserver(keysearcher::DelayedProgress& progress,
+                             BackendOperationWatchdog& watchdog,
                              unsigned completed_before_phase,
                              unsigned phase_steps, unsigned total_steps)
-        : progress_(progress), completed_before_phase_(completed_before_phase),
+        : progress_(progress), watchdog_(watchdog),
+          completed_before_phase_(completed_before_phase),
           phase_steps_(phase_steps), total_steps_(total_steps)
     {
     }
@@ -47,11 +50,13 @@ public:
             throw std::logic_error(
                 "backend self-test reported invalid vector progress");
         }
+        watchdog_.progress();
         progress_.update(completed_before_phase_ + completed, total_steps_);
     }
 
 private:
     keysearcher::DelayedProgress& progress_;
+    BackendOperationWatchdog& watchdog_;
     unsigned completed_before_phase_;
     unsigned phase_steps_;
     unsigned total_steps_;
@@ -119,41 +124,42 @@ bool run_executor_attempt(const ExecutorRun& run,
     keysearcher::OperatorLog& log = *run.log;
     const std::string& context = run.presentation.display_name;
     report_startup_diagnostic(log, run.executor, run.presentation);
-    if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
-        keysearcher::platform::apply_cpu_priority(
-            run.executor.cpu_idle_priority);
-    }
-    const std::unique_ptr<keysearcher::SearchBackend> backend =
-        make_backend(run.executor, *run.gpu_providers);
-    report_fpga_telemetry(log, run.executor, run.presentation, *backend);
-    const unsigned diagnostic_steps =
-        keysearcher::kBackendSmokeSelfTestVectorCount +
-        (run.executor.backend_kind == keysearcher::BackendKind::gpu
-             ? keysearcher::kBackendRandomizedSelfTestVectorCount
-             : 0U);
-    keysearcher::DelayedProgress diagnostic_progress(
-        log, context, "Startup diagnostics");
-    const keysearcher::BackendSelfTestReport self_test =
-        keysearcher::run_backend_self_test(
-            *backend,
-            SelfTestProgressObserver(
-                diagnostic_progress, 0U,
-                keysearcher::kBackendSmokeSelfTestVectorCount,
-                diagnostic_steps));
-    const std::optional<keysearcher::BackendSelfTestReport>
-        randomized_self_test = qualify_gpu_backend(
-            run.executor, *backend,
-            SelfTestProgressObserver(
-                diagnostic_progress,
-                keysearcher::kBackendSmokeSelfTestVectorCount,
-                keysearcher::kBackendRandomizedSelfTestVectorCount,
-                diagnostic_steps));
-    diagnostic_progress.complete();
-    log.status(context, self_test_summary(run.presentation.stable_id, *backend,
-                                          self_test));
-    if (randomized_self_test) {
+    std::unique_ptr<keysearcher::SearchBackend> backend;
+    {
+        BackendOperationWatchdog diagnostic_watchdog(
+            log, context, "Backend startup and diagnostics");
+        backend = make_backend(run.executor, *run.gpu_providers);
+        report_fpga_telemetry(log, run.executor, run.presentation, *backend);
+        const unsigned diagnostic_steps =
+            keysearcher::kBackendSmokeSelfTestVectorCount +
+            (run.executor.backend_kind == keysearcher::BackendKind::gpu
+                 ? keysearcher::kBackendRandomizedSelfTestVectorCount
+                 : 0U);
+        keysearcher::DelayedProgress diagnostic_progress(
+            log, context, "Startup diagnostics");
+        const keysearcher::BackendSelfTestReport self_test =
+            keysearcher::run_backend_self_test(
+                *backend,
+                SelfTestProgressObserver(
+                    diagnostic_progress, diagnostic_watchdog, 0U,
+                    keysearcher::kBackendSmokeSelfTestVectorCount,
+                    diagnostic_steps));
+        const std::optional<keysearcher::BackendSelfTestReport>
+            randomized_self_test = qualify_gpu_backend(
+                run.executor, *backend,
+                SelfTestProgressObserver(
+                    diagnostic_progress, diagnostic_watchdog,
+                    keysearcher::kBackendSmokeSelfTestVectorCount,
+                    keysearcher::kBackendRandomizedSelfTestVectorCount,
+                    diagnostic_steps));
+        diagnostic_progress.complete();
         log.status(context,
-                   randomized_self_test_summary(*randomized_self_test));
+                   self_test_summary(run.presentation.stable_id, *backend,
+                                     self_test));
+        if (randomized_self_test) {
+            log.status(context,
+                       randomized_self_test_summary(*randomized_self_test));
+        }
     }
     std::optional<std::uint64_t> measured_rate;
     if (run.executor.backend_kind == keysearcher::BackendKind::cpu) {
@@ -294,8 +300,14 @@ ExecutorOutcome run_executor(const ExecutorRun& run)
             return run_executor_attempt(run, failure_policy)
                 ? ExecutorOutcome::admitted
                 : ExecutorOutcome::skipped;
-        } catch (const ExecutorAdmissionFailure&) {
-            throw;
+        } catch (const ExecutorAdmissionFailure& error) {
+            /* Admission rejection is a fatal configuration result. Wake peer
+             * executors immediately instead of leaving the future collector
+             * blocked behind otherwise healthy campaign loops. */
+            run.log->error(run.presentation.display_name, error.what());
+            keysearcher::platform::request_shutdown(
+                keysearcher::platform::ShutdownRequest::abandon);
+            return ExecutorOutcome::failed;
         } catch (const std::exception& error) {
             if (keysearcher::platform::shutdown_request() !=
                 keysearcher::platform::ShutdownRequest::none) {

@@ -46,7 +46,10 @@ public:
         const ProgressCallback& progress_callback = {}) const = 0;
 };
 
-std::unique_ptr<SearchBackend> make_cpu_backend(unsigned thread_count = 1U);
+/* CPU priority applies only to threads performing search work. Worker control,
+ * network and checkpoint orchestration retain normal process priority. */
+std::unique_ptr<SearchBackend> make_cpu_backend(
+    unsigned thread_count = 1U, bool idle_priority = false);
 
 }  // namespace keysearcher
 

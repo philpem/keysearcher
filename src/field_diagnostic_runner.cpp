@@ -7,6 +7,7 @@
 
 #include <keysearcher/backend_self_test.hpp>
 
+#include "backend_watchdog.hpp"
 #include "delayed_progress.hpp"
 #include "field_diagnostics.hpp"
 #include "node_state.hpp"
@@ -80,12 +81,15 @@ std::string diagnostic_capture_time()
 
 DiagnosticAttempt run_field_diagnostic_attempt(
     const keysearcher::ExecutorSpec& executor,
-    const keysearcher::GpuProviderRegistry& gpu_providers)
+    const keysearcher::GpuProviderRegistry& gpu_providers,
+    keysearcher::OperatorLog& log, std::string_view context)
 {
     DiagnosticAttempt attempt;
     const auto started = std::chrono::steady_clock::now();
     std::unique_ptr<keysearcher::SearchBackend> backend;
     try {
+        BackendOperationWatchdog watchdog(
+            log, std::string(context), "Field-diagnostic conformance checks");
         attempt.failed_stage = "device_creation";
         backend = make_backend(executor, gpu_providers);
         attempt.backend_version = std::string(backend->backend_version());
@@ -197,7 +201,8 @@ bool run_field_diagnostics(
         keysearcher::DelayedProgress first_progress(
             log, device.display_name, "Field-diagnostic conformance checks");
         const DiagnosticAttempt first =
-            run_field_diagnostic_attempt(executor, gpu_providers);
+            run_field_diagnostic_attempt(
+                executor, gpu_providers, log, device.display_name);
         first_progress.complete();
         keysearcher::FieldDiagnosticExecutor report;
         report.provider_kind = device.reference.provider_name;
@@ -232,7 +237,8 @@ bool run_field_diagnostics(
                 log, device.display_name,
                 "Repeated field-diagnostic conformance checks");
             const DiagnosticAttempt repeated =
-                run_field_diagnostic_attempt(executor, gpu_providers);
+                run_field_diagnostic_attempt(
+                    executor, gpu_providers, log, device.display_name);
             repeated_progress.complete();
             report.repeated_run = repeated.report;
             report.repeated_run_duration_ms = repeated.duration_ms;

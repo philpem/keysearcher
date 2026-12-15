@@ -11,9 +11,11 @@
  */
 #include <keysearcher/cpu_search.hpp>
 
+#ifdef KEYSEARCHER_HAVE_PLATFORM
+#include "platform.hpp"
+#endif
 #ifdef KEYSEARCHER_HAVE_X86_BITSLICE
 #include "cpu_cmd05_bitslice.h"
-#include "platform.hpp"
 #endif
 
 #include <algorithm>
@@ -43,6 +45,18 @@ struct CpuSearchImplementation {
     BitsliceVerify verify;
 #endif
 };
+
+void apply_cpu_search_priority(bool idle_priority)
+{
+#ifdef KEYSEARCHER_HAVE_PLATFORM
+    platform::apply_cpu_priority(idle_priority);
+#else
+    if (idle_priority) {
+        throw std::runtime_error(
+            "idle CPU priority is unavailable on this platform");
+    }
+#endif
+}
 
 const CpuSearchImplementation& automatic_cpu_implementation()
 {
@@ -173,6 +187,28 @@ FibreSearchResult search_one_fibre(std::uint64_t group,
         group, 0U, cmd05::fibre_size(group), target, implementation);
 }
 
+/* Windows gives new threads normal relative priority rather than inheriting
+ * the creator's thread priority. Apply the CPU policy in every compute task;
+ * Linux repeats the inherited nice value harmlessly and gains the same
+ * explicit ownership at the task boundary. */
+FibreSearchResult search_one_fibre_at_priority(
+    std::uint64_t group, const cmd05::Output& target,
+    const CpuSearchImplementation& implementation, bool idle_priority)
+{
+    apply_cpu_search_priority(idle_priority);
+    return search_one_fibre(group, target, implementation);
+}
+
+FibreSearchResult search_fibre_ordinals_at_priority(
+    std::uint64_t group, std::uint32_t first_ordinal,
+    std::uint32_t end_ordinal, const cmd05::Output& target,
+    const CpuSearchImplementation& implementation, bool idle_priority)
+{
+    apply_cpu_search_priority(idle_priority);
+    return search_fibre_ordinals(
+        group, first_ordinal, end_ordinal, target, implementation);
+}
+
 void consume_fibre_result(FibreSearchResult fibre,
                           const CandidateCallback& candidate_callback,
                           SearchResult& total)
@@ -191,7 +227,7 @@ SearchResult search_cpu_with_implementation(
     const cmd05::Output& target,
     const CandidateCallback& candidate_callback,
     const ProgressCallback& progress_callback, unsigned thread_count,
-    const CpuSearchImplementation& implementation)
+    const CpuSearchImplementation& implementation, bool idle_priority)
 {
     if (end_group < first_group || end_group > cmd05::kCanonicalGroupCount) {
         throw std::out_of_range("CPU search fibre interval is invalid");
@@ -220,9 +256,10 @@ SearchResult search_cpu_with_implementation(
             searches.reserve(batch_size);
             for (unsigned offset = 0; offset < batch_size; ++offset) {
                 searches.push_back(std::async(
-                    std::launch::async, search_one_fibre,
+                    std::launch::async, search_one_fibre_at_priority,
                     batch_first + static_cast<std::uint64_t>(offset),
-                    std::cref(target), std::cref(implementation)));
+                    std::cref(target), std::cref(implementation),
+                    idle_priority));
             }
             for (std::future<FibreSearchResult>& search : searches) {
                 consume_fibre_result(search.get(), candidate_callback, result);
@@ -240,7 +277,7 @@ SearchResult search_cpu_with_implementation(
 SearchResult search_fibre_cpu_with_implementation(
     std::uint64_t group, const cmd05::Output& target,
     const CandidateCallback& candidate_callback, unsigned thread_count,
-    const CpuSearchImplementation& implementation)
+    const CpuSearchImplementation& implementation, bool idle_priority)
 {
     if (group >= cmd05::kCanonicalGroupCount) {
         throw std::out_of_range("CPU search fibre is outside the keyspace");
@@ -273,8 +310,8 @@ SearchResult search_fibre_cpu_with_implementation(
             static_cast<std::uint64_t>(candidate_count) * (task + 1U) /
             task_count);
         searches.push_back(std::async(
-            std::launch::async, search_fibre_ordinals, group, first, end,
-            std::cref(target), std::cref(implementation)));
+            std::launch::async, search_fibre_ordinals_at_priority, group, first,
+            end, std::cref(target), std::cref(implementation), idle_priority));
     }
     for (std::future<FibreSearchResult>& search : searches) {
         consume_fibre_result(search.get(), candidate_callback, result);
@@ -292,7 +329,7 @@ SearchResult search_cpu(std::uint64_t first_group, std::uint64_t end_group,
 {
     return search_cpu_with_implementation(
         first_group, end_group, target, candidate_callback, progress_callback,
-        thread_count, automatic_cpu_implementation());
+        thread_count, automatic_cpu_implementation(), false);
 }
 
 SearchResult search_fibre_cpu(std::uint64_t group,
@@ -302,13 +339,14 @@ SearchResult search_fibre_cpu(std::uint64_t group,
 {
     return search_fibre_cpu_with_implementation(
         group, target, candidate_callback, thread_count,
-        automatic_cpu_implementation());
+        automatic_cpu_implementation(), false);
 }
 
 namespace {
 
 std::uint64_t benchmark_cpu_with_implementation(
-    unsigned thread_count, const CpuSearchImplementation& implementation)
+    unsigned thread_count, const CpuSearchImplementation& implementation,
+    bool idle_priority)
 {
     constexpr std::uint64_t kBenchmarkGroup = 0x12F684C26ULL;
     constexpr std::uint32_t kBenchmarkCandidates = 16384U;
@@ -331,9 +369,10 @@ std::uint64_t benchmark_cpu_with_implementation(
         searches.reserve(thread_count);
         for (unsigned thread = 0U; thread < thread_count; ++thread) {
             searches.push_back(std::async(
-                std::launch::async, search_fibre_ordinals, kBenchmarkGroup,
-                0U, kBenchmarkCandidates, std::cref(impossible_target),
-                std::cref(implementation)));
+                std::launch::async, search_fibre_ordinals_at_priority,
+                kBenchmarkGroup, 0U, kBenchmarkCandidates,
+                std::cref(impossible_target), std::cref(implementation),
+                idle_priority));
         }
         for (std::future<FibreSearchResult>& search : searches) {
             candidates_tested += search.get().totals.candidates_tested;
@@ -356,16 +395,52 @@ std::uint64_t benchmark_cpu_with_implementation(
 std::uint64_t benchmark_cpu(unsigned thread_count)
 {
     return benchmark_cpu_with_implementation(
-        thread_count, automatic_cpu_implementation());
+        thread_count, automatic_cpu_implementation(), false);
 }
 
 namespace {
 
+/* Keep the campaign executor and its control-plane work at normal priority.
+ * One coordinating compute task owns CPU scheduling for the complete backend
+ * call and synchronously propagates callbacks and exceptions to the caller. */
+SearchResult run_cpu_backend_search(
+    std::uint64_t first_group, std::uint64_t end_group,
+    const cmd05::Output& target,
+    const CandidateCallback& candidate_callback,
+    const ProgressCallback& progress_callback, unsigned thread_count,
+    const CpuSearchImplementation& implementation, bool idle_priority)
+{
+    apply_cpu_search_priority(idle_priority);
+    if (end_group > first_group && end_group - first_group == 1U) {
+        SearchResult result = search_fibre_cpu_with_implementation(
+            first_group, target, candidate_callback, thread_count,
+            implementation, idle_priority);
+        if (progress_callback) {
+            progress_callback(1U);
+        }
+        return result;
+    }
+    return search_cpu_with_implementation(
+        first_group, end_group, target, candidate_callback, progress_callback,
+        thread_count, implementation, idle_priority);
+}
+
+std::uint64_t run_cpu_backend_benchmark(
+    unsigned thread_count, const CpuSearchImplementation& implementation,
+    bool idle_priority)
+{
+    apply_cpu_search_priority(idle_priority);
+    return benchmark_cpu_with_implementation(
+        thread_count, implementation, idle_priority);
+}
+
 class CpuBackend final : public SearchBackend {
 public:
     CpuBackend(unsigned thread_count,
-               const CpuSearchImplementation& implementation)
+               const CpuSearchImplementation& implementation,
+               bool idle_priority)
         : thread_count_(thread_count), implementation_(implementation),
+          idle_priority_(idle_priority),
           backend_version_(implementation.version),
           configuration_fingerprint_(
               backend_version_ + ".threads-" + std::to_string(thread_count))
@@ -392,7 +467,10 @@ public:
 
     std::uint64_t benchmark() const override
     {
-        return benchmark_cpu_with_implementation(thread_count_, implementation_);
+        return std::async(
+                   std::launch::async, run_cpu_backend_benchmark, thread_count_,
+                   std::cref(implementation_), idle_priority_)
+            .get();
     }
 
     SearchResult search(std::uint64_t first_group, std::uint64_t end_group,
@@ -400,40 +478,38 @@ public:
                         const CandidateCallback& candidate_callback,
                         const ProgressCallback& progress_callback) const override
     {
-        if (end_group > first_group && end_group - first_group == 1U) {
-            SearchResult result = search_fibre_cpu_with_implementation(
-                first_group, target, candidate_callback, thread_count_,
-                implementation_);
-            if (progress_callback) {
-                progress_callback(1U);
-            }
-            return result;
-        }
-        return search_cpu_with_implementation(
-            first_group, end_group, target, candidate_callback,
-            progress_callback, thread_count_, implementation_);
+        return std::async(
+                   std::launch::async, run_cpu_backend_search, first_group,
+                   end_group, std::cref(target), std::cref(candidate_callback),
+                   std::cref(progress_callback), thread_count_,
+                   std::cref(implementation_), idle_priority_)
+            .get();
     }
 
 private:
     unsigned thread_count_;
     const CpuSearchImplementation& implementation_;
+    bool idle_priority_;
     std::string backend_version_;
     std::string configuration_fingerprint_;
 };
 
 }  // namespace
 
-std::unique_ptr<SearchBackend> make_cpu_backend(unsigned thread_count)
+std::unique_ptr<SearchBackend> make_cpu_backend(unsigned thread_count,
+                                                bool idle_priority)
 {
     return std::make_unique<CpuBackend>(
-        thread_count, automatic_cpu_implementation());
+        thread_count, automatic_cpu_implementation(), idle_priority);
 }
 
 std::unique_ptr<SearchBackend> make_cpu_backend_for_qualification(
-    unsigned thread_count, CpuImplementation implementation)
+    unsigned thread_count, CpuImplementation implementation,
+    bool idle_priority)
 {
     return std::make_unique<CpuBackend>(
-        thread_count, selected_cpu_implementation(implementation));
+        thread_count, selected_cpu_implementation(implementation),
+        idle_priority);
 }
 
 }  // namespace keysearcher

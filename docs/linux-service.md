@@ -61,6 +61,13 @@ the remaining executors to abandon at their next durable boundary, and make the
 process exit unsuccessfully so `Restart=on-failure` can reconstruct all runtime
 and driver state.
 
+The same failed-restart path protects synchronous backend calls. Startup,
+diagnostic, benchmark and search operations have a 30-minute no-progress
+deadline. When it expires, the worker requests abandonment, gives peer
+executors 30 seconds to persist and report their current boundaries, then
+terminates unsuccessfully. Vendor calls cannot be cancelled safely in-process,
+so the service manager—not the wedged process—reconstructs the backend.
+
 `systemctl stop` sends the first `SIGTERM`. The worker records the request in the
 journal, finishes every assignment currently active, reports the results and then
 exits successfully. The example allows 30 minutes for this drain, which is twice
