@@ -58,6 +58,7 @@ struct Options {
     bool register_only = false;
     bool once = false;
     std::filesystem::path diagnostic_bundle_path;
+    std::filesystem::path hip_performance_log_path;
     std::string artifact_sha256;
 };
 

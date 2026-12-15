@@ -213,7 +213,8 @@ ExecutorPresentation describe_executor(
         if (device.reference == *executor.gpu_device) {
             return ExecutorPresentation{
                 device.stable_id, device.display_name,
-                public_hardware_model(device.display_name, "GPU accelerator")};
+                public_hardware_model(device.display_name, "GPU accelerator"),
+                device.compute_major, device.compute_minor};
         }
     }
     throw std::runtime_error("selected GPU is absent from discovery results");
@@ -526,7 +527,5 @@ bool run_offline_self_tests(
     }
     return passed;
 }
-
-
 
 }  // namespace keysearcher::worker

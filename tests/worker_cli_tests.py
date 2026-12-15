@@ -93,6 +93,7 @@ def expect_information_options(executable: str, expected_version: str) -> None:
         "--no-cpu",
         "--cpu-priority",
         "--gpu-duty-cycle",
+        "--hip-performance-log",
         "--self-test",
     ):
         if expected not in help_result.stdout:
@@ -169,6 +170,11 @@ def main() -> int:
         executable,
         ["--no-cpu", "--no-gpus", "--self-test"],
         "executor selection produced no usable devices",
+    )
+    expect_rejected(
+        executable,
+        ["--hip-performance-log", "result.log", "--no-gpus"],
+        "--hip-performance-log cannot be combined with --no-gpus",
     )
     return 0
 

@@ -173,6 +173,27 @@ qualification, performance evidence and soak testing remain required before
 this provider is described as supported. It is included in beta MultiGPU
 AppImages specifically to obtain that remote hardware evidence.
 
+For repeatable HIP tuning evidence, the worker can qualify every selected AMD
+GPU and write two warm-up rates followed by twenty measured rates to a flushed,
+line-oriented log. This mode is entirely offline: it does not read node state,
+contact the campaign server or submit work. The log includes the public GPU
+model, worker/source identity, backend compatibility fingerprint, correctness
+counts, every rate sample, available per-sample temperature/power/utilization,
+and min/median/mean/max summaries; it omits the local stable device ID and node
+identity.
+
+```sh
+./keysearcher-multigpu-x86_64.AppImage \
+  --hip-performance-log keysearcher-hip-performance.log
+```
+
+Use `--gpu STABLE-ID` as well when a machine has several AMD GPUs and only one
+should be tested. Each completed field is flushed immediately, so the partial
+log remains useful if a later sample encounters a driver or device failure.
+Stop the ordinary Keysearcher service and other GPU workloads first; initial
+and per-sample utilization are recorded, but the benchmark cannot compensate
+for a competing process.
+
 ### MultiGPU beta AppImage
 
 `keysearcher-multigpu-x86_64.AppImage` contains the core CPU, FPGA and NVIDIA

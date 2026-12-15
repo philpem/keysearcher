@@ -141,6 +141,7 @@ bool option_requires_value(std::string_view argument)
            argument == "--qualification-backend" ||
            argument == "--qualification-cpu-implementation" ||
            argument == "--diagnostic-bundle" ||
+           argument == "--hip-performance-log" ||
            argument == "--artifact-sha256";
 }
 
@@ -191,6 +192,8 @@ Options parse_options(int argc, char** argv)
                 }
             } else if (argument == "--diagnostic-bundle") {
                 options.diagnostic_bundle_path = value;
+            } else if (argument == "--hip-performance-log") {
+                options.hip_performance_log_path = value;
             } else if (argument == "--artifact-sha256") {
                 options.artifact_sha256 = value;
             } else if (argument == "--gpus") {
@@ -277,9 +280,15 @@ Options parse_options(int argc, char** argv)
     const bool has_state_file = !options.state_path.empty();
     const bool has_state_directory = !options.state_directory.empty();
     const bool diagnostic_mode = !options.diagnostic_bundle_path.empty();
+    const bool hip_performance_mode =
+        !options.hip_performance_log_path.empty();
     if (has_state_file && has_state_directory) {
         throw std::invalid_argument(
             "--state and --state-dir cannot be combined; choose one state location");
+    }
+    if (diagnostic_mode && hip_performance_mode) {
+        throw std::invalid_argument(
+            "--diagnostic-bundle cannot be combined with --hip-performance-log");
     }
     if (diagnostic_mode) {
         if (options.artifact_sha256.empty()) {
@@ -308,6 +317,28 @@ Options parse_options(int argc, char** argv)
     } else if (!options.artifact_sha256.empty()) {
         throw std::invalid_argument(
             "--artifact-sha256 requires --diagnostic-bundle");
+    }
+    if (hip_performance_mode) {
+        if (!options.server.empty() || has_state_file || has_state_directory ||
+            options.register_only || options.once || options.list_devices ||
+            options.offline_test != OfflineTestMode::none ||
+            options.backend_option_set || options.cpu_options_set ||
+            !options.executor_selection.fpgas.empty() ||
+            !options.qualification_backend.empty() ||
+            options.qualification_cpu_implementation) {
+            throw std::invalid_argument(
+                "--hip-performance-log is an offline HIP mode and cannot be "
+                "combined with campaign, CPU, FPGA, qualification or listing options");
+        }
+        if (options.gpu_option_mode == GpuOptionMode::disabled) {
+            throw std::invalid_argument(
+                "--hip-performance-log cannot be combined with --no-gpus");
+        }
+        options.executor_selection.enable_cpu = false;
+        options.executor_selection.enable_gpus = true;
+        options.executor_selection.enable_fpgas = false;
+        options.executor_selection.require_gpu = true;
+        options.executor_selection.gpu_provider_names = {"hip"};
     }
     if (options.offline_test != OfflineTestMode::none &&
         (!options.server.empty() || has_state_file || has_state_directory ||
@@ -405,7 +436,7 @@ Options parse_options(int argc, char** argv)
     }
     const bool campaign_mode = !options.list_devices &&
                                options.offline_test == OfflineTestMode::none &&
-                               !diagnostic_mode;
+                               !diagnostic_mode && !hip_performance_mode;
     if (campaign_mode) {
         if (options.server.empty()) {
             options.server = kDefaultServer;
@@ -455,6 +486,7 @@ void print_help(std::ostream& output)
         "Diagnostics:\n"
         "  --self-test                    Run human-readable offline tests\n"
         "  --self-test-json               Emit offline test JSON\n"
+        "  --hip-performance-log FILE     Capture repeatable HIP benchmarks\n"
         "\n"
         "See https://github.com/philpem/keysearcher for advanced qualification\n"
         "and field-diagnostic options.\n";

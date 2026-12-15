@@ -1,0 +1,29 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Public entry point for the worker's offline AMD HIP performance mode.
+ */
+#ifndef KEYSEARCHER_HIP_PERFORMANCE_CAPTURE_HPP
+#define KEYSEARCHER_HIP_PERFORMANCE_CAPTURE_HPP
+
+#include "executor_config.hpp"
+#include "gpu_provider_registry.hpp"
+#include "operator_log.hpp"
+
+#include <filesystem>
+#include <vector>
+
+namespace keysearcher::worker {
+
+/* Qualify and repeatedly benchmark selected HIP devices without contacting a
+ * campaign server. The flushed line-oriented log preserves partial evidence
+ * if a later sample or device fails. */
+bool capture_hip_performance(
+    OperatorLog& log, const std::filesystem::path& output_path,
+    const std::vector<ExecutorSpec>& executors,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers);
+
+}  // namespace keysearcher::worker
+
+#endif

@@ -162,6 +162,15 @@ target_link_libraries(keysearcher_self_test_report PUBLIC
 )
 keysearcher_enable_warnings(keysearcher_self_test_report)
 
+add_library(keysearcher_performance_log STATIC
+    src/performance_log.cpp
+)
+target_compile_features(keysearcher_performance_log PUBLIC cxx_std_17)
+target_include_directories(keysearcher_performance_log PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+keysearcher_enable_warnings(keysearcher_performance_log)
+
 add_library(keysearcher_field_diagnostics STATIC
     src/field_diagnostics.cpp
 )
@@ -492,6 +501,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         src/campaign_runner.cpp
         src/campaign_worker.cpp
         src/field_diagnostic_runner.cpp
+        src/hip_performance_capture.cpp
         src/worker.cpp
         src/worker_cli.cpp
         src/worker_diagnostics.cpp
@@ -506,6 +516,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_link_libraries(keysearcher_worker PRIVATE
         keysearcher::backend_self_test
         keysearcher_self_test_report
+        keysearcher_performance_log
         keysearcher_field_diagnostics
         keysearcher::cpu
         keysearcher_http_retry
@@ -681,6 +692,13 @@ if(BUILD_TESTING)
         keysearcher_self_test_report
     )
     keysearcher_enable_warnings(keysearcher_self_test_report_tests)
+    add_executable(keysearcher_performance_log_tests
+        tests/performance_log_tests.cpp
+    )
+    target_link_libraries(keysearcher_performance_log_tests PRIVATE
+        keysearcher_performance_log
+    )
+    keysearcher_enable_warnings(keysearcher_performance_log_tests)
     add_executable(keysearcher_field_diagnostics_tests
         tests/field_diagnostics_tests.cpp
     )
@@ -818,6 +836,8 @@ if(BUILD_TESTING)
         COMMAND keysearcher_backend_self_test_tests)
     add_test(NAME keysearcher_self_test_report
         COMMAND keysearcher_self_test_report_tests)
+    add_test(NAME keysearcher_performance_log
+        COMMAND keysearcher_performance_log_tests)
     add_test(NAME keysearcher_field_diagnostics
         COMMAND keysearcher_field_diagnostics_tests)
     if(UNIX)
