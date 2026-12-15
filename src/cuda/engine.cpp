@@ -7,6 +7,7 @@
  */
 #include "internal.hpp"
 #include "native_backend.hpp"
+#include "nvml_telemetry.hpp"
 #include "../gpu/linux_hwmon_telemetry.hpp"
 
 #include <cuda_runtime.h>
@@ -69,6 +70,7 @@ public:
             static_cast<std::uint32_t>(properties.pciDomainID),
             static_cast<std::uint32_t>(properties.pciBusID),
             static_cast<std::uint32_t>(properties.pciDeviceID), 0U};
+        nvml_telemetry_ = cuda::make_nvml_telemetry_source(pci_address_);
     }
 
     std::string_view kind() const noexcept override { return "cuda"; }
@@ -110,24 +112,33 @@ public:
 
     std::optional<GpuTelemetry> gpu_telemetry() const override
     {
+        GpuTelemetry result;
+        if (nvml_telemetry_) {
+            if (const std::optional<GpuTelemetry> nvml =
+                    nvml_telemetry_->read()) {
+                result = *nvml;
+            }
+        }
         const std::optional<gpu::LinuxHwmonTelemetry> sample =
             gpu::read_linux_hwmon_telemetry(pci_address_);
-        if (!sample) {
-            return std::nullopt;
-        }
-        GpuTelemetry result;
-        if (sample->temperature_millidegrees_celsius) {
+        if (sample && !result.temperature_celsius &&
+            sample->temperature_millidegrees_celsius) {
             result.temperature_celsius =
                 static_cast<double>(*sample->temperature_millidegrees_celsius) /
                 1000.0;
         }
-        if (sample->power_milliwatts) {
+        if (sample && !result.power_watts && sample->power_milliwatts) {
             result.power_watts =
                 static_cast<double>(*sample->power_milliwatts) / 1000.0;
         }
-        if (sample->utilization_permille) {
+        if (sample && !result.utilization_percent &&
+            sample->utilization_permille) {
             result.utilization_percent =
                 static_cast<double>(*sample->utilization_permille) / 10.0;
+        }
+        if (!result.temperature_celsius && !result.power_watts &&
+            !result.utilization_percent) {
+            return std::nullopt;
         }
         return result;
     }
@@ -152,6 +163,7 @@ public:
 private:
     unsigned device_index_;
     gpu::PciAddress pci_address_{};
+    std::unique_ptr<cuda::NvmlTelemetrySource> nvml_telemetry_;
     cuda::FibreDomain domain_;
     std::string configuration_fingerprint_;
 };

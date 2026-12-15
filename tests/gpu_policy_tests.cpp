@@ -46,6 +46,11 @@ bool check_duty_cycle(unsigned percent, std::chrono::milliseconds active,
 
 bool check_hwmon()
 {
+#if defined(_WIN32)
+    /* Windows cannot represent the colon-bearing PCI sysfs directory used by
+     * this Linux-only telemetry source. Pacing remains covered on Windows. */
+    return true;
+#else
     const auto suffix = Clock::now().time_since_epoch().count();
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() /
@@ -64,6 +69,7 @@ bool check_hwmon()
     return sample && sample->temperature_millidegrees_celsius == 70125 &&
            sample->power_milliwatts == 245500U &&
            sample->utilization_permille == 980U;
+#endif
 }
 
 }  // namespace

@@ -470,6 +470,8 @@ bool run_offline_self_tests(
                 executor, gpu_providers, cpu_implementation);
             if (!json_output) {
                 report_fpga_telemetry(log, executor, presentation, *backend);
+                report_gpu_policy_and_telemetry(
+                    log, executor, presentation, *backend);
             }
             std::optional<keysearcher::BackendSelfTestReport> report;
             std::optional<keysearcher::BackendSelfTestReport>
