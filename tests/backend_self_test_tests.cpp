@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -31,6 +33,23 @@ enum class Behaviour {
     duplicate_progress,
     regressive_progress,
     excessive_progress,
+};
+
+class VectorProgressCollector {
+public:
+    explicit VectorProgressCollector(
+        std::vector<std::pair<unsigned, unsigned>>& progress)
+        : progress_(progress)
+    {
+    }
+
+    void operator()(unsigned completed, unsigned total) const
+    {
+        progress_.emplace_back(completed, total);
+    }
+
+private:
+    std::vector<std::pair<unsigned, unsigned>>& progress_;
 };
 
 class FakeBackend final : public keysearcher::SearchBackend {
@@ -318,6 +337,21 @@ bool test_valid_multi_progress()
     return true;
 }
 
+bool test_reports_vector_progress()
+{
+    std::vector<std::pair<unsigned, unsigned>> progress;
+    const FakeBackend backend(Behaviour::success);
+    static_cast<void>(keysearcher::run_backend_self_test(
+        backend, VectorProgressCollector(progress)));
+    const std::vector<std::pair<unsigned, unsigned>> expected = {
+        {1U, 4U}, {2U, 4U}, {3U, 4U}, {4U, 4U}};
+    if (progress != expected) {
+        std::cerr << "self-test did not report vector completion progress\n";
+        return false;
+    }
+    return true;
+}
+
 bool test_randomized_success()
 {
     const std::array<std::uint8_t, 4> random_bytes = {
@@ -325,8 +359,10 @@ bool test_randomized_success()
     const keysearcher::cmd05::Key challenge =
         keysearcher::make_maximum_fibre_challenge(random_bytes);
     const RandomChallengeBackend backend(challenge);
+    std::vector<std::pair<unsigned, unsigned>> progress;
     const keysearcher::BackendSelfTestReport report =
-        keysearcher::run_backend_randomized_self_test(backend, challenge);
+        keysearcher::run_backend_randomized_self_test(
+            backend, challenge, VectorProgressCollector(progress));
     const std::uint64_t expected_count = keysearcher::cmd05::fibre_size(
         keysearcher::cmd05::encode_fibre_group(challenge));
     if (report.positive.candidates_tested != expected_count ||
@@ -334,6 +370,12 @@ bool test_randomized_success()
         report.negative.candidates_tested != 1U ||
         report.negative.candidates_found != 0U) {
         std::cerr << "randomized self-test returned incorrect vector evidence\n";
+        return false;
+    }
+    const std::vector<std::pair<unsigned, unsigned>> expected_progress = {
+        {1U, 2U}, {2U, 2U}};
+    if (progress != expected_progress) {
+        std::cerr << "randomized self-test did not report vector progress\n";
         return false;
     }
     return true;
@@ -391,6 +433,7 @@ bool test_randomized_rejects_nonmaximum_fibre()
 int main()
 {
     if (!test_success() || !test_valid_multi_progress() ||
+        !test_reports_vector_progress() ||
         !test_randomized_success() || !test_conformance_success() ||
         !test_randomized_rejects_nonmaximum_fibre() ||
         !expect_failure(Behaviour::count_mismatch, "canonical count 1") ||

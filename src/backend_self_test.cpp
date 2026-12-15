@@ -243,19 +243,46 @@ cmd05::Key make_maximum_fibre_challenge(
     return key;
 }
 
-BackendSelfTestReport run_backend_self_test(const SearchBackend& backend)
+BackendSelfTestReport run_backend_self_test(
+    const SearchBackend& backend)
 {
-    const BackendSelfTestReport report{
-        run_vector(backend, kSelfTestVectors[0]),
-        run_vector(backend, kSelfTestVectors[1]),
-    };
+    return run_backend_self_test(backend, {});
+}
+
+BackendSelfTestReport run_backend_self_test(
+    const SearchBackend& backend,
+    const BackendSelfTestProgressCallback& progress_callback)
+{
+    const BackendSelfTestVectorReport positive =
+        run_vector(backend, kSelfTestVectors[0]);
+    if (progress_callback) {
+        progress_callback(1U, kBackendSmokeSelfTestVectorCount);
+    }
+    const BackendSelfTestVectorReport negative =
+        run_vector(backend, kSelfTestVectors[1]);
+    if (progress_callback) {
+        progress_callback(2U, kBackendSmokeSelfTestVectorCount);
+    }
     static_cast<void>(run_vector(backend, kSelfTestVectors[2]));
+    if (progress_callback) {
+        progress_callback(3U, kBackendSmokeSelfTestVectorCount);
+    }
     static_cast<void>(run_vector(backend, kSelfTestVectors[3]));
-    return report;
+    if (progress_callback) {
+        progress_callback(4U, kBackendSmokeSelfTestVectorCount);
+    }
+    return BackendSelfTestReport{positive, negative};
 }
 
 BackendSelfTestReport run_backend_randomized_self_test(
     const SearchBackend& backend, const cmd05::Key& challenge_key)
+{
+    return run_backend_randomized_self_test(backend, challenge_key, {});
+}
+
+BackendSelfTestReport run_backend_randomized_self_test(
+    const SearchBackend& backend, const cmd05::Key& challenge_key,
+    const BackendSelfTestProgressCallback& progress_callback)
 {
     const std::uint64_t positive_group =
         cmd05::encode_fibre_group(challenge_key);
@@ -272,8 +299,17 @@ BackendSelfTestReport run_backend_randomized_self_test(
     const SelfTestVector negative{"random-negative", negative_group,
                                   negative_group + 1U, target, std::nullopt,
                                   false};
-    return BackendSelfTestReport{
-        run_vector(backend, positive), run_vector(backend, negative)};
+    const BackendSelfTestVectorReport positive_report =
+        run_vector(backend, positive);
+    if (progress_callback) {
+        progress_callback(1U, kBackendRandomizedSelfTestVectorCount);
+    }
+    const BackendSelfTestVectorReport negative_report =
+        run_vector(backend, negative);
+    if (progress_callback) {
+        progress_callback(2U, kBackendRandomizedSelfTestVectorCount);
+    }
+    return BackendSelfTestReport{positive_report, negative_report};
 }
 
 BackendConformanceTestReport run_backend_conformance_test(

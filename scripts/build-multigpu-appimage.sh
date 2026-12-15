@@ -92,6 +92,7 @@ main() {
     if [[ -z "$core_directory" ]]; then
         core_directory="$build_temporary_directory/core"
         KEYSEARCHER_SOURCE_REVISION="$source_revision" \
+        KEYSEARCHER_VERSION="$version" \
             ./scripts/build-core-release.sh "$core_directory"
     fi
     if [[ ! -f "$core_directory/SOURCE_REVISION" ]] ||

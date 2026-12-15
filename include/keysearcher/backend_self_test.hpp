@@ -15,8 +15,12 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 
 namespace keysearcher {
+
+inline constexpr unsigned kBackendSmokeSelfTestVectorCount = 4U;
+inline constexpr unsigned kBackendRandomizedSelfTestVectorCount = 2U;
 
 struct BackendSelfTestVectorReport {
     std::uint64_t candidates_tested;
@@ -32,6 +36,11 @@ struct BackendConformanceTestReport {
     BackendSelfTestReport smoke;
     BackendSelfTestReport maximum_fibre;
 };
+
+/* Reports completed diagnostic vectors. The total is fixed for each public
+ * operation and callbacks run synchronously on the calling thread. */
+using BackendSelfTestProgressCallback =
+    std::function<void(unsigned completed_vectors, unsigned total_vectors)>;
 
 /*
  * Map four random bytes to a key in a maximum-size fibre. The first three
@@ -53,6 +62,9 @@ cmd05::Key make_maximum_fibre_challenge(
  * and must not be treated as server trust, reputation or probation evidence.
  */
 BackendSelfTestReport run_backend_self_test(const SearchBackend& backend);
+BackendSelfTestReport run_backend_self_test(
+    const SearchBackend& backend,
+    const BackendSelfTestProgressCallback& progress_callback);
 
 /*
  * Search the complete fibre containing challenge_key for its reference output,
@@ -67,6 +79,9 @@ BackendSelfTestReport run_backend_self_test(const SearchBackend& backend);
  */
 BackendSelfTestReport run_backend_randomized_self_test(
     const SearchBackend& backend, const cmd05::Key& challenge_key);
+BackendSelfTestReport run_backend_randomized_self_test(
+    const SearchBackend& backend, const cmd05::Key& challenge_key,
+    const BackendSelfTestProgressCallback& progress_callback);
 
 /*
  * Run the complete backend-independent conformance contract: immutable smoke
