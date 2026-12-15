@@ -3,14 +3,16 @@
  *
  * Delayed percentage reporting for startup operations. Fast operations remain
  * quiet; a slow operation emits periodic, line-oriented heartbeats suitable
- * for both terminals and service logs. Percentages are supplied by the caller
- * from completed work and are never estimated from elapsed time.
+ * for both terminals and service logs. Exact work supplied by the caller is
+ * shown as a percentage; an operation without a work total is identified as
+ * still running rather than presenting an invented percentage.
  */
 #ifndef KEYSEARCHER_DELAYED_PROGRESS_HPP
 #define KEYSEARCHER_DELAYED_PROGRESS_HPP
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <iosfwd>
 #include <mutex>
 #include <string>
@@ -35,16 +37,16 @@ public:
 
     /* Record exact completed work. Values must be monotonic and bounded by a
      * non-zero total which remains unchanged for the operation. */
-    void update(unsigned completed, unsigned total);
+    void update(std::uint64_t completed, std::uint64_t total);
 
-    /* Mark successful completion. If reporting became visible, this emits the
-     * final 100% line before returning. */
+    /* Mark successful completion. If reporting became visible, this emits a
+     * final 100% line for exact work or a plain completion line otherwise. */
     void complete();
 
 private:
     void run();
-    void write_progress(unsigned percentage, unsigned completed,
-                        unsigned total,
+    void write_progress(unsigned percentage, std::uint64_t completed,
+                        std::uint64_t total,
                         std::chrono::seconds elapsed);
     void stop(bool completed);
 
@@ -57,8 +59,8 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::thread reporter_;
-    unsigned completed_ = 0U;
-    unsigned total_ = 0U;
+    std::uint64_t completed_ = 0U;
+    std::uint64_t total_ = 0U;
     unsigned last_reported_percentage_ = 0U;
     bool visible_ = false;
     bool stopped_ = false;

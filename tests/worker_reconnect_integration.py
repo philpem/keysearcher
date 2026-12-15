@@ -261,6 +261,17 @@ def main() -> int:
         if "Control plane unavailable" not in stderr or \
                 "Control plane connection restored" not in stderr:
             raise RuntimeError(f"worker did not report outage transitions:\n{stderr}")
+        expected_messages = (
+            "Received assignment 00000000-0000-4000-8000-000000000001",
+            "Server acknowledged candidate 00000000000000.",
+            "Submitted retained completion for assignment "
+            "00000000-0000-4000-8000-000000000001.",
+        )
+        for expected in expected_messages:
+            if expected not in stderr:
+                raise RuntimeError(
+                    f"worker lifecycle output omitted {expected!r}:\n{stderr}"
+                )
         return 0
     finally:
         if process is not None and process.poll() is None:

@@ -166,6 +166,10 @@ def main() -> int:
             raise RuntimeError(f"second signal was not acknowledged:\n{stderr}")
         if "Shutdown complete." not in stderr:
             raise RuntimeError(f"clean shutdown was not confirmed:\n{stderr}")
+        if "Received assignment 00000000-0000-4000-8000-000000000001" not in stderr:
+            raise RuntimeError(f"assignment start was not reported:\n{stderr}")
+        if "Released assignment 00000000-0000-4000-8000-000000000001" not in stderr:
+            raise RuntimeError(f"assignment release was not reported:\n{stderr}")
         return 0
     finally:
         server.shutdown()
