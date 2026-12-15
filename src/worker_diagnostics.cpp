@@ -18,6 +18,7 @@
 #include "self_test_report.hpp"
 #include "worker_format.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iomanip>
 #include <iostream>
@@ -29,6 +30,51 @@
 
 namespace keysearcher::worker {
 namespace {
+
+bool model_character(char character)
+{
+    return (character >= 'A' && character <= 'Z') ||
+           (character >= 'a' && character <= 'z') ||
+           (character >= '0' && character <= '9') || character == '.' ||
+           character == '_' || character == '+' || character == '(' ||
+           character == ')' || character == '@' || character == '/' ||
+           character == '-';
+}
+
+bool model_initial(char character)
+{
+    return (character >= 'A' && character <= 'Z') ||
+           (character >= 'a' && character <= 'z') ||
+           (character >= '0' && character <= '9');
+}
+
+std::string public_hardware_model(std::string_view value,
+                                  std::string_view fallback)
+{
+    constexpr std::size_t kMaximumLength = 80U;
+    std::string model;
+    model.reserve(std::min(value.size(), kMaximumLength));
+    bool pending_space = false;
+    for (const char character : value) {
+        if (model_character(character)) {
+            if (pending_space && !model.empty() &&
+                model.size() + 1U < kMaximumLength) {
+                model.push_back(' ');
+            }
+            pending_space = false;
+            if (model.size() == kMaximumLength) {
+                break;
+            }
+            model.push_back(character);
+        } else {
+            pending_space = true;
+        }
+    }
+    if (model.empty() || !model_initial(model.front())) {
+        return std::string(fallback);
+    }
+    return model;
+}
 
 keysearcher::cmd05::Key random_self_test_key()
 {
@@ -145,7 +191,10 @@ ExecutorPresentation describe_executor(
     const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus)
 {
     if (executor.backend_kind == keysearcher::BackendKind::cpu) {
-        return ExecutorPresentation{"cpu", "Host CPU"};
+        return ExecutorPresentation{
+            "cpu", "Host CPU",
+            public_hardware_model(keysearcher::platform::cpu_model_name(),
+                                  "Host CPU")};
     }
     if (executor.backend_kind == keysearcher::BackendKind::fpga) {
         if (!executor.fpga) {
@@ -153,14 +202,17 @@ ExecutorPresentation describe_executor(
         }
         return ExecutorPresentation{
             executor.instance_name,
-            executor.fpga->transport + ':' + executor.fpga->endpoint};
+            executor.fpga->transport + ':' + executor.fpga->endpoint,
+            "FPGA accelerator"};
     }
     if (!executor.gpu_device) {
         throw std::runtime_error("GPU executor has no selected device");
     }
     for (const keysearcher::DiscoveredGpu& device : discovered_gpus) {
         if (device.reference == *executor.gpu_device) {
-            return ExecutorPresentation{device.stable_id, device.display_name};
+            return ExecutorPresentation{
+                device.stable_id, device.display_name,
+                public_hardware_model(device.display_name, "GPU accelerator")};
         }
     }
     throw std::runtime_error("selected GPU is absent from discovery results");

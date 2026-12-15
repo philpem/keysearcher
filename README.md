@@ -226,6 +226,13 @@ discover. FPGAs remain explicit because their UART device and operator-stable
 name cannot be discovered reliably. Missing GPU runtimes and systems with no
 supported GPU are harmless.
 
+After registration, one executor prints a one-time private link for naming the
+shared contributor node and adding an optional public description. Open the
+link in a browser; do not publish it. The public contributor table also shows
+the worker-reported CPU or GPU product model and current rate for each
+campaign-participating executor. Product labels never include the worker's
+stable device ID, serial number, hostname or local device path.
+
 In single-executor mode the state database contains the node UUID, executor UUID,
 backend kind, bearer credential, current assignment checkpoint and pending
 idempotency keys. A CPU identity cannot be reused for a CUDA or FPGA backend.

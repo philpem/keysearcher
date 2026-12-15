@@ -19,6 +19,7 @@
 #include "worker_identity.hpp"
 #include "worker_state.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -72,6 +73,9 @@ struct ExecutorRun {
     const keysearcher::GpuProviderRegistry* gpu_providers;
     keysearcher::OperatorLog* log;
     std::optional<keysearcher::NodeIdentity> shared_node;
+    // The first executor which successfully registers owns the one optional
+    // profile-link request; skipped or restarting peers cannot replace it.
+    std::shared_ptr<std::atomic<bool>> profile_link_claimed;
     bool register_only;
     bool once;
 };
@@ -95,6 +99,14 @@ public:
 
 constexpr auto kExecutorRestartDelay = std::chrono::seconds(5);
 constexpr auto kExecutorRestartPollInterval = std::chrono::milliseconds(100);
+
+std::string profile_url(std::string server, std::string_view path)
+{
+    while (!server.empty() && server.back() == '/') {
+        server.pop_back();
+    }
+    return server + std::string(path);
+}
 
 bool wait_for_work_or_shutdown()
 {
@@ -193,9 +205,25 @@ bool run_executor_attempt(const ExecutorRun& run,
     }
     CampaignWorker worker(run.server, identity, state, *backend, log, context);
     try {
-        worker.register_worker();
+        worker.register_worker(run.presentation.hardware_model);
         log.status(context, "Registered node " + identity.node_id +
                                 ", executor " + identity.executor_id + ".");
+        bool unclaimed = false;
+        if (run.profile_link_claimed->compare_exchange_strong(unclaimed, true)) {
+            try {
+                const std::optional<std::string> path =
+                    worker.request_profile_path();
+                if (path) {
+                    log.status("Name this contributor node: " +
+                               profile_url(run.server, *path) +
+                               " (keep this one-time link private).");
+                }
+            } catch (const std::exception& error) {
+                log.warning(context,
+                            "Could not create the optional node profile link: " +
+                                std::string(error.what()));
+            }
+        }
         if (!run.register_only) {
             const bool benchmark_replayed = worker.replay_deferred_reports();
             if (!benchmark_replayed) {
@@ -362,6 +390,8 @@ bool run_campaign(
     const CurlRuntime curl_runtime;
     keysearcher::platform::install_shutdown_handlers();
     report_campaign_configuration(log, options, executor_specs.size());
+    const auto profile_link_claimed =
+        std::make_shared<std::atomic<bool>>(false);
 
     if (!options.state_path.empty()) {
         const ExecutorOutcome outcome = run_executor(ExecutorRun{
@@ -372,6 +402,7 @@ bool run_campaign(
             &gpu_providers,
             &log,
             std::nullopt,
+            profile_link_claimed,
             options.register_only,
             options.once,
         });
@@ -397,6 +428,7 @@ bool run_campaign(
             &gpu_providers,
             &log,
             node,
+            profile_link_claimed,
             options.register_only,
             options.once,
         };
