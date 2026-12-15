@@ -17,6 +17,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,7 @@
 namespace {
 
 volatile sig_atomic_t shutdown_signal_count = 0;
+std::atomic<unsigned> internal_shutdown_request{0U};
 
 void handle_shutdown_signal(int)
 {
@@ -106,13 +108,25 @@ void install_shutdown_handlers()
 
 ShutdownRequest shutdown_request() noexcept
 {
-    if (shutdown_signal_count >= 2) {
+    const unsigned internal =
+        internal_shutdown_request.load(std::memory_order_relaxed);
+    if (shutdown_signal_count >= 2 || internal >= 2U) {
         return ShutdownRequest::abandon;
     }
-    if (shutdown_signal_count == 1) {
+    if (shutdown_signal_count == 1 || internal == 1U) {
         return ShutdownRequest::drain;
     }
     return ShutdownRequest::none;
+}
+
+void request_shutdown(ShutdownRequest request) noexcept
+{
+    const unsigned requested = static_cast<unsigned>(request);
+    unsigned current = internal_shutdown_request.load(std::memory_order_relaxed);
+    while (current < requested &&
+           !internal_shutdown_request.compare_exchange_weak(
+               current, requested, std::memory_order_relaxed)) {
+    }
 }
 
 void secure_random(void* destination, std::size_t size)

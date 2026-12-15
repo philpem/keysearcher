@@ -371,13 +371,20 @@ if(KEYSEARCHER_BUILD_WORKER)
         find_package(OpenSSL REQUIRED)
     endif()
     add_library(keysearcher_worker_config STATIC src/executor_config.cpp)
+    add_library(keysearcher_executor_failure_policy STATIC
+        src/executor_failure_policy.cpp)
     add_library(keysearcher_delayed_progress STATIC
         src/delayed_progress.cpp
         src/operator_log.cpp
     )
     target_compile_features(keysearcher_worker_config PUBLIC cxx_std_17)
+    target_compile_features(keysearcher_executor_failure_policy PUBLIC
+        cxx_std_17)
     target_compile_features(keysearcher_delayed_progress PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_include_directories(keysearcher_executor_failure_policy PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_include_directories(keysearcher_delayed_progress PUBLIC
@@ -385,6 +392,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     )
     target_link_libraries(keysearcher_delayed_progress PUBLIC Threads::Threads)
     keysearcher_enable_warnings(keysearcher_worker_config)
+    keysearcher_enable_warnings(keysearcher_executor_failure_policy)
     keysearcher_enable_warnings(keysearcher_delayed_progress)
     if(WIN32)
         set(KEYSEARCHER_STATE_PLATFORM_SOURCES
@@ -471,6 +479,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_http_tls
         keysearcher_gpu_provider_registry
         keysearcher_delayed_progress
+        keysearcher_executor_failure_policy
         keysearcher_worker_config
         keysearcher_worker_protocol
         keysearcher_worker_state
@@ -974,16 +983,23 @@ if(BUILD_TESTING)
         add_executable(keysearcher_executor_config_tests
             tests/executor_config_tests.cpp
         )
+        add_executable(keysearcher_executor_failure_policy_tests
+            tests/executor_failure_policy_tests.cpp
+        )
         add_executable(keysearcher_delayed_progress_tests
             tests/delayed_progress_tests.cpp
         )
         target_link_libraries(keysearcher_executor_config_tests PRIVATE
             keysearcher_worker_config
         )
+        target_link_libraries(keysearcher_executor_failure_policy_tests PRIVATE
+            keysearcher_executor_failure_policy
+        )
         target_link_libraries(keysearcher_delayed_progress_tests PRIVATE
             keysearcher_delayed_progress
         )
         keysearcher_enable_warnings(keysearcher_executor_config_tests)
+        keysearcher_enable_warnings(keysearcher_executor_failure_policy_tests)
         keysearcher_enable_warnings(keysearcher_delayed_progress_tests)
         if(WIN32)
             add_executable(keysearcher_worker_state_tests
@@ -1012,6 +1028,15 @@ if(BUILD_TESTING)
         )
         keysearcher_enable_warnings(keysearcher_worker_state_tests)
         if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+            target_compile_options(keysearcher_executor_failure_policy PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_compile_options(keysearcher_executor_failure_policy_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_executor_failure_policy_tests PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_executor_config_tests PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
@@ -1033,6 +1058,8 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME keysearcher_executor_config
             COMMAND keysearcher_executor_config_tests)
+        add_test(NAME keysearcher_executor_failure_policy
+            COMMAND keysearcher_executor_failure_policy_tests)
         add_test(NAME keysearcher_delayed_progress
             COMMAND keysearcher_delayed_progress_tests)
         add_test(NAME keysearcher_worker_state COMMAND keysearcher_worker_state_tests)
@@ -1131,6 +1158,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     )
     keysearcher_enable_warnings(keysearcher_platform_shutdown_tests)
     add_test(NAME platform_shutdown COMMAND keysearcher_platform_shutdown_tests)
+    add_test(NAME platform_internal_shutdown
+        COMMAND keysearcher_platform_shutdown_tests --internal)
     add_test(NAME worker_shutdown_integration
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_shutdown_integration.py

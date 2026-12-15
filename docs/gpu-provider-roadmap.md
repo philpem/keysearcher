@@ -32,6 +32,12 @@ ELF `$ORIGIN` anchored at the package so private runtimes resolve correctly. A
 created backend retains shared ownership of the library until its
 provider-owned device handle has been destroyed.
 
+Runtime provider exceptions restart only the affected executor at first, with
+durable assignment state recovered by the replacement backend. Three
+consecutive failures escalate to a whole-process restart because repeatedly
+failed driver or provider state may be process-wide. Other executors drain at
+durable progress boundaries before the worker exits where possible.
+
 Package provider runtime dependencies with a relative runpath such as
 `$ORIGIN/amd` or an AppImage-local equivalent. The user must not need to alter
 the dynamic loader environment. The package must remain usable when the AMD or

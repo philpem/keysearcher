@@ -10,6 +10,7 @@
 
 #include "campaign_worker.hpp"
 #include "delayed_progress.hpp"
+#include "executor_failure_policy.hpp"
 #include "platform.hpp"
 #include "worker_diagnostics.hpp"
 #include "worker_format.hpp"
@@ -70,6 +71,26 @@ struct ExecutorRun {
     bool once;
 };
 
+enum class ExecutorOutcome {
+    admitted,
+    skipped,
+    failed,
+};
+
+enum class ExecutorRecoveryAction {
+    retry,
+    stop,
+    fail_process,
+};
+
+class ExecutorAdmissionFailure : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+constexpr auto kExecutorRestartDelay = std::chrono::seconds(5);
+constexpr auto kExecutorRestartPollInterval = std::chrono::milliseconds(100);
+
 bool wait_for_work_or_shutdown()
 {
     constexpr unsigned kWaitIntervals = 150U;
@@ -92,7 +113,8 @@ void report_shutdown_complete(keysearcher::OperatorLog& log)
     }
 }
 
-bool run_executor(const ExecutorRun& run)
+bool run_executor_attempt(const ExecutorRun& run,
+                          ExecutorFailurePolicy& failure_policy)
 {
     keysearcher::OperatorLog& log = *run.log;
     const std::string& context = run.presentation.display_name;
@@ -149,7 +171,9 @@ bool run_executor(const ExecutorRun& run)
                 " configured thread(s) is below the aggregate minimum " +
                 format_count(run.executor.minimum_rate) + " candidates/s";
             if (admission == keysearcher::CpuAdmissionDecision::reject) {
-                throw std::runtime_error(reason);
+                /* A required minimum-rate rejection is a deterministic policy
+                 * decision, not a backend fault that rebuilding can repair. */
+                throw ExecutorAdmissionFailure(reason);
             }
             log.status(context, "Skipping CPU executor: " + reason + ".");
             return false;
@@ -179,6 +203,9 @@ bool run_executor(const ExecutorRun& run)
                 }
                 const CampaignWorker::AssignmentResult result =
                     worker.run_assignment();
+                if (result == CampaignWorker::AssignmentResult::completed) {
+                    failure_policy.record_completed_assignment();
+                }
                 if (result == CampaignWorker::AssignmentResult::abandoned ||
                     run.once ||
                     keysearcher::platform::shutdown_request() !=
@@ -196,6 +223,101 @@ bool run_executor(const ExecutorRun& run)
         // drain even if the control plane happens to be unavailable.
     }
     return true;
+}
+
+bool wait_for_executor_restart()
+{
+    const auto deadline = std::chrono::steady_clock::now() +
+                          kExecutorRestartDelay;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (keysearcher::platform::shutdown_request() !=
+            keysearcher::platform::ShutdownRequest::none) {
+            return false;
+        }
+        std::this_thread::sleep_for(kExecutorRestartPollInterval);
+    }
+    return true;
+}
+
+ExecutorRecoveryAction prepare_executor_restart(
+    const ExecutorRun& run, ExecutorFailurePolicy& failure_policy,
+    std::string_view detail)
+{
+    const ExecutorFailureAction action = failure_policy.record_failure();
+    const unsigned failures = failure_policy.consecutive_failures();
+    const std::string failure_count =
+        std::to_string(failures) + " of " +
+        std::to_string(ExecutorFailurePolicy::maximum_consecutive_failures);
+    if (action == ExecutorFailureAction::restart_process) {
+        run.log->error(
+            run.presentation.display_name,
+            "Executor failure " + failure_count + ": " +
+                std::string(detail) +
+                ". Durable assignment state, if present, remains available; "
+                "exiting for service-manager restart.");
+        /* A backend call cannot be cancelled portably. The failed call has
+         * already unwound here, while other executors observe abandonment at
+         * their next durable progress boundary and release work if possible. */
+        keysearcher::platform::request_shutdown(
+            keysearcher::platform::ShutdownRequest::abandon);
+        return ExecutorRecoveryAction::fail_process;
+    }
+
+    run.log->warning(
+        run.presentation.display_name,
+        "Executor failure " + failure_count + ": " + std::string(detail) +
+            ". Durable assignment state, if present, remains available; "
+            "restarting the executor in " +
+            std::to_string(kExecutorRestartDelay.count()) + " seconds.");
+    if (wait_for_executor_restart()) {
+        return ExecutorRecoveryAction::retry;
+    }
+    return ExecutorRecoveryAction::stop;
+}
+
+ExecutorOutcome stopped_executor_outcome(ExecutorRecoveryAction recovery)
+{
+    if (recovery == ExecutorRecoveryAction::stop) {
+        return ExecutorOutcome::admitted;
+    }
+    if (recovery == ExecutorRecoveryAction::fail_process) {
+        return ExecutorOutcome::failed;
+    }
+    throw std::logic_error("retry action does not stop an executor");
+}
+
+ExecutorOutcome run_executor(const ExecutorRun& run)
+{
+    ExecutorFailurePolicy failure_policy;
+    for (;;) {
+        try {
+            return run_executor_attempt(run, failure_policy)
+                ? ExecutorOutcome::admitted
+                : ExecutorOutcome::skipped;
+        } catch (const ExecutorAdmissionFailure&) {
+            throw;
+        } catch (const std::exception& error) {
+            if (keysearcher::platform::shutdown_request() !=
+                keysearcher::platform::ShutdownRequest::none) {
+                return ExecutorOutcome::admitted;
+            }
+            const ExecutorRecoveryAction recovery = prepare_executor_restart(
+                run, failure_policy, error.what());
+            if (recovery != ExecutorRecoveryAction::retry) {
+                return stopped_executor_outcome(recovery);
+            }
+        } catch (...) {
+            if (keysearcher::platform::shutdown_request() !=
+                keysearcher::platform::ShutdownRequest::none) {
+                return ExecutorOutcome::admitted;
+            }
+            const ExecutorRecoveryAction recovery = prepare_executor_restart(
+                run, failure_policy, "unknown non-standard exception");
+            if (recovery != ExecutorRecoveryAction::retry) {
+                return stopped_executor_outcome(recovery);
+            }
+        }
+    }
 }
 
 void report_campaign_configuration(keysearcher::OperatorLog& log,
@@ -230,7 +352,7 @@ bool run_campaign(
     report_campaign_configuration(log, options, executor_specs.size());
 
     if (!options.state_path.empty()) {
-        const bool admitted = run_executor(ExecutorRun{
+        const ExecutorOutcome outcome = run_executor(ExecutorRun{
             options.server,
             options.state_path,
             executor_specs.front(),
@@ -242,7 +364,7 @@ bool run_campaign(
             options.once,
         });
         report_shutdown_complete(log);
-        return admitted;
+        return outcome == ExecutorOutcome::admitted;
     }
 
     keysearcher::platform::prepare_private_state_directory(
@@ -251,7 +373,7 @@ bool run_campaign(
         options.state_directory / "node.identity");
     log.status("Node UUID: " + node.node_id + ".");
 
-    std::vector<std::future<bool>> executors;
+    std::vector<std::future<ExecutorOutcome>> executors;
     executors.reserve(executor_specs.size());
     for (const keysearcher::ExecutorSpec& executor : executor_specs) {
         const ExecutorRun run{
@@ -273,8 +395,11 @@ bool run_campaign(
     std::size_t admitted = 0U;
     for (std::size_t index = 0; index < executors.size(); ++index) {
         try {
-            if (executors[index].get()) {
+            const ExecutorOutcome outcome = executors[index].get();
+            if (outcome == ExecutorOutcome::admitted) {
                 ++admitted;
+            } else if (outcome == ExecutorOutcome::failed) {
+                failed = true;
             }
         } catch (const std::exception& error) {
             failed = true;

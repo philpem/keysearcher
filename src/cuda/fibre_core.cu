@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,6 +34,38 @@ void check_cuda(cudaError_t status, const char* operation)
                                  cudaGetErrorString(status));
     }
 }
+
+template <typename T>
+class DeviceBuffer {
+public:
+    DeviceBuffer(std::size_t count, const char* operation)
+    {
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            throw std::length_error(std::string(operation) +
+                                    ": allocation size overflow");
+        }
+        void* allocation = nullptr;
+        check_cuda(cudaMalloc(&allocation, count * sizeof(T)), operation);
+        pointer_ = static_cast<T*>(allocation);
+    }
+
+    ~DeviceBuffer()
+    {
+        if (pointer_ != nullptr) {
+            /* Cleanup must not hide the original CUDA failure while unwinding.
+             * A later backend reconstruction creates fresh provider state. */
+            (void)cudaFree(pointer_);
+        }
+    }
+
+    DeviceBuffer(const DeviceBuffer&) = delete;
+    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+    T* get() const noexcept { return pointer_; }
+
+private:
+    T* pointer_ = nullptr;
+};
 
 void upload_target(const Target& target)
 {
@@ -199,24 +232,18 @@ SearchResult search_fibres(
     host_work.reserve(kWorkCapacity);
     FibreWorkSource source(domain, first_group, group_count);
 
-    FibreWork* device_work = nullptr;
-    std::uint16_t* device_pair_choices = nullptr;
-    std::uint64_t* device_match = nullptr;
-    FibreMatch* device_matches = nullptr;
+    DeviceBuffer<FibreWork> device_work(kWorkCapacity,
+                                        "allocate CUDA fibre work");
+    DeviceBuffer<std::uint16_t> device_pair_choices(
+        domain.pair_choices.size(), "allocate CUDA fibre pair choices");
+    DeviceBuffer<std::uint64_t> device_match(
+        1U, "allocate CUDA fibre match count");
+    DeviceBuffer<FibreMatch> device_matches(
+        kFibreMatchCapacity, "allocate CUDA fibre matches");
     std::vector<FibreMatch> host_matches(kFibreMatchCapacity);
 
     upload_target(target);
-    check_cuda(cudaMalloc(&device_work, kWorkCapacity * sizeof(FibreWork)),
-               "allocate CUDA fibre work");
-    check_cuda(cudaMalloc(&device_pair_choices,
-                          domain.pair_choices.size() * sizeof(std::uint16_t)),
-               "allocate CUDA fibre pair choices");
-    check_cuda(cudaMalloc(&device_match, sizeof(std::uint64_t)),
-               "allocate CUDA fibre match count");
-    check_cuda(cudaMalloc(&device_matches,
-                          kFibreMatchCapacity * sizeof(FibreMatch)),
-               "allocate CUDA fibre matches");
-    check_cuda(cudaMemcpy(device_pair_choices, domain.pair_choices.data(),
+    check_cuda(cudaMemcpy(device_pair_choices.get(), domain.pair_choices.data(),
                           domain.pair_choices.size() * sizeof(std::uint16_t),
                           cudaMemcpyHostToDevice),
                "copy CUDA fibre pair choices");
@@ -262,11 +289,11 @@ SearchResult search_fibres(
             break;
         }
 
-        check_cuda(cudaMemcpy(device_work, host_work.data(),
+        check_cuda(cudaMemcpy(device_work.get(), host_work.data(),
                               host_work.size() * sizeof(FibreWork),
                               cudaMemcpyHostToDevice),
                    "copy CUDA fibre work");
-        check_cuda(cudaMemset(device_match, 0, sizeof(std::uint64_t)),
+        check_cuda(cudaMemset(device_match.get(), 0, sizeof(std::uint64_t)),
                    "clear CUDA fibre match count");
 
         constexpr int kPrepareThreads = 256;
@@ -274,23 +301,25 @@ SearchResult search_fibres(
             (host_work.size() + kPrepareThreads - 1U) / kPrepareThreads;
         fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
                                kPrepareThreads>>>(
-            device_work, host_work.size(), device_pair_choices);
+            device_work.get(), host_work.size(), device_pair_choices.get());
         check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
         if (kernel == FibreKernel::word_bitsliced) {
             fibre_bitslice_search_kernel<<<
                 static_cast<unsigned>(host_work.size()), 128>>>(
-                device_work, device_pair_choices, device_match, device_matches);
+                device_work.get(), device_pair_choices.get(), device_match.get(),
+                device_matches.get());
             check_cuda(cudaGetLastError(), "launch bitsliced CUDA fibre search");
         } else {
             fibre_search_kernel<<<static_cast<unsigned>(host_work.size()), 256>>>(
-                device_work, device_pair_choices, device_match, device_matches);
+                device_work.get(), device_pair_choices.get(), device_match.get(),
+                device_matches.get());
             check_cuda(cudaGetLastError(), "launch scalar CUDA fibre search");
         }
         check_cuda(cudaDeviceSynchronize(), "synchronize CUDA fibre search");
 
         tested += launch_candidates;
         std::uint64_t launch_matches = 0;
-        check_cuda(cudaMemcpy(&launch_matches, device_match,
+        check_cuda(cudaMemcpy(&launch_matches, device_match.get(),
                               sizeof(launch_matches), cudaMemcpyDeviceToHost),
                    "copy CUDA fibre match count");
         if (launch_matches > kFibreMatchCapacity) {
@@ -298,7 +327,7 @@ SearchResult search_fibres(
                 "CUDA match buffer exhausted; no candidate result is complete");
         }
         if (launch_matches != 0) {
-            check_cuda(cudaMemcpy(host_matches.data(), device_matches,
+            check_cuda(cudaMemcpy(host_matches.data(), device_matches.get(),
                                   launch_matches * sizeof(FibreMatch),
                                   cudaMemcpyDeviceToHost),
                        "copy CUDA fibre matches");
@@ -353,10 +382,6 @@ SearchResult search_fibres(
         }
     }
 
-    cudaFree(device_work);
-    cudaFree(device_pair_choices);
-    cudaFree(device_match);
-    cudaFree(device_matches);
     return {tested, total_matches};
 }
 
