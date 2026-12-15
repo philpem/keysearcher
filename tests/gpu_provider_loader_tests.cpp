@@ -3,11 +3,13 @@
  *
  * Dynamic GPU-provider loader tests. They exercise trusted path derivation,
  * normal absence, rejection of links and writable files, private $ORIGIN
- * dependency loading, ABI symbol validation, and the crucial guarantee that an
- * adapted backend retains the provider library after discovery is destroyed.
+ * dependency loading, ABI symbol validation, process-lifetime pinning, and the
+ * crucial guarantee that an adapted backend retains the provider library after
+ * discovery is destroyed.
  */
 #include "gpu_provider_loader.hpp"
 
+#include <dlfcn.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -224,6 +226,34 @@ bool test_missing_symbol(const std::filesystem::path& not_provider)
     return true;
 }
 
+bool test_provider_remains_resident(const std::filesystem::path& mock_provider)
+{
+    {
+        keysearcher::ProviderLibraryLoadResult loaded =
+            keysearcher::load_gpu_provider_library(mock_provider);
+        if (loaded.status != keysearcher::ProviderLibraryStatus::loaded ||
+            !loaded.provider) {
+            std::cerr << "valid dynamic provider did not load for pinning test: "
+                      << loaded.diagnostic << '\n';
+            return false;
+        }
+    }
+
+    /* RTLD_NOLOAD observes the loader state without loading an absent object.
+     * Provider mappings must remain present after the final C++ owner is gone
+     * so vendor shutdown code cannot delay process termination. */
+    void* resident = dlopen(mock_provider.c_str(), RTLD_NOW | RTLD_NOLOAD);
+    if (resident == nullptr) {
+        std::cerr << "dynamic provider was unloaded before process exit\n";
+        return false;
+    }
+    if (dlclose(resident) != 0) {
+        std::cerr << "cannot release provider pinning test reference\n";
+        return false;
+    }
+    return true;
+}
+
 bool test_provider_lifetime(const std::filesystem::path& mock_provider)
 {
     keysearcher::ProviderLibraryLoadResult loaded =
@@ -286,6 +316,7 @@ int main(int argc, char** argv)
         std::filesystem::absolute(argv[2]), staged.path());
     if (!test_path_policy(mock_provider) || !test_file_policy(mock_provider) ||
         !test_missing_symbol(not_provider) ||
+        !test_provider_remains_resident(mock_provider) ||
         !test_provider_lifetime(mock_provider)) {
         return EXIT_FAILURE;
     }

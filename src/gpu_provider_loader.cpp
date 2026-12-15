@@ -5,8 +5,10 @@
  * The loader validates path and file permissions before dlopen(), negotiates
  * the versioned C ABI immediately, and confirms that the pathname still names
  * the inspected file after dlopen(). Loading by the installed pathname is
- * required so ELF $ORIGIN can resolve package-owned runtime libraries. A
- * missing provider is expected; every other failure remains operator-visible.
+ * required so ELF $ORIGIN can resolve package-owned runtime libraries. Loaded
+ * providers remain resident until process exit because vendor runtimes may own
+ * process-global threads and state which cannot be torn down safely. A missing
+ * provider is expected; every other failure remains operator-visible.
  */
 #include "gpu_provider_loader.hpp"
 
@@ -228,7 +230,14 @@ ProviderLibraryLoadResult load_gpu_provider_library(
          * checks exclude replacement by other users. Rechecking device/inode
          * identity catches installation races before the ABI is trusted. */
         dlerror();
-        void* raw_library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        /* Device enumeration can create vendor-owned threads and driver state
+         * even when it ultimately reports no usable device. Unloading that
+         * process-global runtime can block after the worker has otherwise shut
+         * down. The operating system reclaims it at process exit; NODELETE
+         * preserves that boundary while normal shared ownership still guards
+         * every use of provider function pointers. */
+        void* raw_library =
+            dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
         if (raw_library == nullptr) {
             return rejected(path, dynamic_loader_error("load shared library"));
         }
