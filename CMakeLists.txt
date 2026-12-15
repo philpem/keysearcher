@@ -1028,6 +1028,15 @@ if(BUILD_TESTING)
         )
         keysearcher_enable_warnings(keysearcher_worker_state_tests)
         if(KEYSEARCHER_ENABLE_SANITIZERS AND NOT MSVC)
+            target_compile_options(keysearcher_executor_failure_policy PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_compile_options(keysearcher_executor_failure_policy_tests PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer
+            )
+            target_link_options(keysearcher_executor_failure_policy_tests PRIVATE
+                -fsanitize=address,undefined
+            )
             target_compile_options(keysearcher_executor_config_tests PRIVATE
                 -fsanitize=address,undefined -fno-omit-frame-pointer
             )
