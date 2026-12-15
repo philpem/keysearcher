@@ -67,9 +67,10 @@ private:
     /* Thirty-two-candidate word-bitsliced fibre search. */
 
 /* One device work item evaluates 32 fibre candidates at once. Each Word is
- * one bitplane: bit n belongs to candidate n. The caller owns the key planes;
- * this core keeps only the nonlinear-function state and data planes local to
- * the work item. */
+ * one bitplane: bit n belongs to candidate n. The caller owns the key-plane
+ * storage and may supply either a pointer or an indexable device-specific
+ * view. This core keeps only the nonlinear-function state and data planes
+ * local to the work item. */
 struct BitslicedNlfState {
     Word a[32];
     Word b[32];
@@ -344,9 +345,9 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
     return result;
 }
 
-template <unsigned Rotation>
+template <unsigned Rotation, typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_cmd05_round(
-        const Word *key, Word data[8][8], int clocks)
+        const KeyPlanes& key, Word data[8][8], int clocks)
 {
     static_assert(Rotation < 7, "round rotation must select a staging byte");
 
@@ -401,8 +402,9 @@ KEYSEARCHER_GPU_UNROLL
         data[0][bit] = state.shift[bit] ^ oldest[bit];
 }
 
+template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
-        const Word *key, Word data[8][8], unsigned rotation,
+        const KeyPlanes& key, Word data[8][8], unsigned rotation,
         int clocks)
 {
     switch (rotation) {
@@ -453,9 +455,10 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
 
 /* Reconstruct and transpose up to 32 candidates beginning at first_local.
  * Returns a bit mask identifying the valid lanes in the final partial group. */
+template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_load_fibre_group(
         const FibreWork &item, const uint16_t *pair_choices,
-        Word first_local, Word *key_planes, Word data[8][8])
+        Word first_local, KeyPlanes key_planes, Word data[8][8])
 {
 KEYSEARCHER_GPU_UNROLL
     for (unsigned plane = 0; plane < 56; plane++)
@@ -493,8 +496,9 @@ KEYSEARCHER_GPU_UNROLL
 
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
  * return the lanes whose eight output bytes match target. */
+template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
-        const Word *key, Word data[8][8], Word active,
+        const KeyPlanes& key, Word data[8][8], Word active,
         bool reject_early, const std::uint8_t* round_rotations,
         const std::uint8_t* round_modes, const std::uint8_t* target)
 {

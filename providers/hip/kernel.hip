@@ -19,6 +19,36 @@
 namespace keysearcher::hip_provider {
 namespace {
 
+constexpr std::size_t kKeyPlaneCount = 56U;
+
+/* The cipher core addresses a work item's key as a one-dimensional collection
+ * of planes. HIP stores that collection plane-major in local data share (LDS)
+ * memory so adjacent work items in a wavefront access adjacent banks when they
+ * read the same plane. The view preserves the core's indexed-key interface
+ * without exposing the HIP-specific physical layout to shared cipher code. */
+class KeyPlaneView {
+public:
+    __device__ explicit KeyPlaneView(std::uint32_t* first_plane)
+        : first_plane_(first_plane)
+    {
+    }
+
+    __device__ std::uint32_t& operator[](std::size_t plane)
+    {
+        return first_plane_[
+            plane * gpu::kHipExecutionProfile.work_group_size];
+    }
+
+    __device__ const std::uint32_t& operator[](std::size_t plane) const
+    {
+        return first_plane_[
+            plane * gpu::kHipExecutionProfile.work_group_size];
+    }
+
+private:
+    std::uint32_t* first_plane_;
+};
+
 __device__ __constant__ std::uint8_t kRoundRotations[24] = {
     cmd05_round_key[0],  cmd05_round_key[1],  cmd05_round_key[2],
     cmd05_round_key[3],  cmd05_round_key[4],  cmd05_round_key[5],
@@ -64,7 +94,9 @@ __global__ void bitslice_search_kernel(
     gpu::FibreMatch* matches)
 {
     __shared__ gpu::FibreWork item;
-    __shared__ std::uint32_t key_planes[128][56];
+    __shared__ std::uint32_t
+        key_planes[kKeyPlaneCount]
+                  [gpu::kHipExecutionProfile.work_group_size];
 
     if (threadIdx.x == 0U) {
         item = work[blockIdx.x];
@@ -76,11 +108,12 @@ __global__ void bitslice_search_kernel(
         return;
     }
 
+    KeyPlaneView key(&key_planes[0][threadIdx.x]);
     std::uint32_t data[8][8];
     std::uint32_t active = HipBitsliceCore::bitslice_load_fibre_group(
-        item, pair_choices, first_local, key_planes[threadIdx.x], data);
+        item, pair_choices, first_local, key, data);
     active = HipBitsliceCore::bitslice_finish_after_first_round(
-        key_planes[threadIdx.x], data, active, true, kRoundRotations,
+        key, data, active, true, kRoundRotations,
         kRoundModes, target);
 
     while (active != 0U) {
@@ -92,7 +125,7 @@ __global__ void bitslice_search_kernel(
 #pragma unroll
             for (unsigned bit = 0U; bit < 8U; ++bit) {
                 value |= static_cast<std::uint8_t>(
-                    ((key_planes[threadIdx.x][byte * 8U + bit] >> lane) & 1U)
+                    ((key[byte * 8U + bit] >> lane) & 1U)
                     << bit);
             }
             key[byte] = value;
