@@ -1,14 +1,16 @@
 cmake_minimum_required(VERSION 3.21)
 
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
-    # Family-generic code objects avoid silently excluding a sibling product
-    # such as gfx1102 when only gfx1100 was present at build time. Packaging
-    # may still override this list for a deliberately narrower deployment.
+    # Family-generic code objects avoid silently excluding sibling products.
+    # The exact gfx1101 image improves RX 7800 XT code generation while its
+    # gfx11-generic sibling preserves support for every other RDNA 3 target.
+    # Packaging may still override this list for a narrower deployment.
     set(CMAKE_HIP_ARCHITECTURES
         gfx9-generic
         gfx10-1-generic
         gfx10-3-generic
         gfx11-generic
+        gfx1101
         gfx12-generic
     )
 endif()
