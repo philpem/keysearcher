@@ -271,6 +271,26 @@ bool test_provider_lifetime(const std::filesystem::path& mock_provider)
         std::cerr << "dynamic provider discovery evidence changed\n";
         return false;
     }
+    const std::vector<keysearcher::GpuPerformanceVariant> variants =
+        keysearcher::discover_gpu_performance_variants(
+            *loaded.provider, discovery.devices.front().device_index);
+    if (variants.size() != 2U || !variants.front().production ||
+        variants.front().id != "production" ||
+        variants.back().production ||
+        variants.back().id != "experimental") {
+        std::cerr << "dynamic performance variants changed\n";
+        return false;
+    }
+    std::unique_ptr<keysearcher::SearchBackend> experimental =
+        keysearcher::make_provider_performance_backend(
+            *loaded.provider, discovery.devices.front().device_index,
+            "experimental");
+    if (experimental->configuration_fingerprint() !=
+            "dynamic-mock-v1-experimental" ||
+        experimental->benchmark() != 1234567U) {
+        std::cerr << "dynamic performance variant selected wrong backend\n";
+        return false;
+    }
     std::unique_ptr<keysearcher::SearchBackend> backend =
         keysearcher::make_provider_backend(
             *loaded.provider, discovery.devices.front().device_index);

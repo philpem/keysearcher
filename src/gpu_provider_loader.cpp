@@ -35,6 +35,8 @@ constexpr std::size_t kMaximumExecutablePathCapacity = 64U * 1024U;
 
 using ProviderQuery = keysearcher_gpu_status (*)(
     uint32_t, keysearcher_gpu_provider_v2*, size_t, char*, size_t);
+using PerformanceProviderQuery = keysearcher_gpu_status (*)(
+    uint32_t, keysearcher_gpu_performance_provider_v1*, size_t, char*, size_t);
 
 class FileDescriptor {
 public:
@@ -199,6 +201,38 @@ ProviderQuery provider_query_symbol(void* library)
     return query;
 }
 
+std::optional<PerformanceProviderQuery> performance_query_symbol(void* library)
+{
+    dlerror();
+    void* symbol = dlsym(
+        library, "keysearcher_gpu_performance_provider_query");
+    if (symbol == nullptr) {
+        (void)dlerror();
+        return std::nullopt;
+    }
+    static_assert(sizeof(PerformanceProviderQuery) == sizeof(symbol));
+    PerformanceProviderQuery query = nullptr;
+    std::memcpy(&query, &symbol, sizeof(query));
+    return query;
+}
+
+std::string query_error_detail(
+    const std::array<char, kProviderErrorCapacity>& error,
+    std::string_view interface_name)
+{
+    const std::size_t length = strnlen(error.data(), error.size());
+    if (length == 0U) {
+        return std::string(interface_name) +
+               " query failed without a diagnostic";
+    }
+    if (length == error.size()) {
+        return std::string(interface_name) +
+               " query returned an unterminated diagnostic";
+    }
+    return std::string(interface_name) + " query failed: " +
+           std::string(error.data(), length);
+}
+
 }  // namespace
 
 std::filesystem::path gpu_provider_directory_for_executable(
@@ -255,23 +289,38 @@ ProviderLibraryLoadResult load_gpu_provider_library(
             KEYSEARCHER_GPU_PROVIDER_ABI_V2, &table, sizeof(table), error.data(),
             error.size());
         if (status != KEYSEARCHER_GPU_STATUS_OK) {
-            const std::size_t detail_length =
-                strnlen(error.data(), error.size());
-            std::string detail;
-            if (detail_length == 0U) {
-                detail = "ABI v2 query failed without a diagnostic";
-            } else if (detail_length == error.size()) {
-                detail = "ABI v2 query returned an unterminated diagnostic";
-            } else {
-                detail = "ABI v2 query failed: " +
-                         std::string(error.data(), detail_length);
-            }
-            return rejected(path, detail);
+            return rejected(path, query_error_detail(error, "ABI v2"));
         }
         validate_gpu_provider(table);
+        std::optional<keysearcher_gpu_performance_provider_v1> performance;
+        if (const std::optional<PerformanceProviderQuery> performance_query =
+                performance_query_symbol(library.get())) {
+            keysearcher_gpu_performance_provider_v1 performance_table{};
+            error.fill('\0');
+            const keysearcher_gpu_status performance_status =
+                (*performance_query)(
+                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                    &performance_table, sizeof(performance_table),
+                    error.data(), error.size());
+            if (performance_status != KEYSEARCHER_GPU_STATUS_OK) {
+                throw std::runtime_error(
+                    "performance-provider ABI query failed (provider_status=" +
+                    std::to_string(performance_status) + "): " +
+                    query_error_detail(error, "performance ABI v1"));
+            }
+            if (performance_table.struct_size < sizeof(performance_table) ||
+                performance_table.abi_version !=
+                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+                performance_table.enumerate_variant == nullptr ||
+                performance_table.create_variant_device == nullptr) {
+                throw std::runtime_error(
+                    "GPU performance-provider ABI table is incomplete");
+            }
+            performance = performance_table;
+        }
         return ProviderLibraryLoadResult{
             ProviderLibraryStatus::loaded,
-            GpuProviderInstance{table, std::move(library)},
+            GpuProviderInstance{table, performance, std::move(library)},
             {},
         };
     } catch (const std::system_error& error) {

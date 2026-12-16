@@ -167,11 +167,40 @@ AMD device leaves CPU, FPGA and other GPU executors available.
 The provider reuses the canonical fibre scheduler and shared word-bitsliced
 CMD05 core. It sorts every match and checks its work-record range and canonical
 key reconstruction before reporting it. The generic host adapter independently
-checks candidate verification and exact interval counts. CI currently
-establishes compilation, ABI and zero-device behavior only. AMD hardware
-qualification, performance evidence and soak testing remain required before
-this provider is described as supported. It is included in beta MultiGPU
-AppImages specifically to obtain that remote hardware evidence.
+checks candidate verification and exact interval counts. CI establishes
+compilation, ABI and zero-device behavior. An AMD Radeon RX 7800 XT has also
+passed correctness qualification and sustained campaign work; broader AMD
+hardware coverage, performance evidence and soak testing remain in progress.
+Beta MultiGPU AppImages include the provider to gather that evidence without
+narrowing support to one tested product.
+
+For repeatable GPU tuning evidence, the worker can test every implementation
+variant supplied by the selected AMD or Intel provider. Each variant must pass
+the ordinary fixed and randomized correctness qualification before it is
+timed. The worker then writes two warm-up rates, twenty measured rates and the
+fastest passing variant to a flushed, line-oriented log. This makes one capture
+answer work-group-size and storage-layout questions without asking a user to
+run a sequence of ad-hoc experiments.
+
+The mode is entirely offline: it does not read node state, contact the campaign
+server or submit work. The log includes the public GPU model, worker/source
+identity, backend compatibility fingerprint, correctness counts, every rate
+sample, available per-sample temperature/power/utilization, and
+min/median/mean/max summaries. It omits the local stable device ID and node
+identity. Experimental variants are never selected for campaign work merely
+because they win this diagnostic.
+
+```sh
+./keysearcher-multigpu-x86_64.AppImage \
+  --gpu-performance-log keysearcher-gpu-performance.log
+```
+
+Use `--gpu STABLE-ID` as well when a machine has several GPUs and only one
+should be tested. Each completed field is flushed immediately, so the partial
+log remains useful if a later sample encounters a driver or device failure.
+Stop the ordinary Keysearcher service and other GPU workloads first; initial
+and per-sample utilization are recorded, but the benchmark cannot compensate
+for a competing process.
 
 ### MultiGPU beta AppImage
 
@@ -187,10 +216,10 @@ chmod +x keysearcher-multigpu-x86_64.AppImage
 ```
 
 AMD and Intel support in this package is beta. Both providers run the common
-fixed and random positive/negative self-tests before campaign work, but are
-currently compile-tested rather than hardware-qualified. An explicit offline
-diagnostic bundle can capture bounded failure evidence without stable GPU
-identifiers or campaign material.
+fixed and random positive/negative self-tests before campaign work. AMD has
+initial RX 7800 XT field qualification; Intel remains compile-tested pending
+hardware evidence. An explicit offline diagnostic bundle can capture bounded
+failure evidence without stable GPU identifiers or campaign material.
 
 Developers and release engineers can build the same package without installing
 GPU SDKs locally; Docker performs the pinned ROCm and oneAPI builds:

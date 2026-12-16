@@ -30,6 +30,8 @@ struct ExecutorPresentation {
     std::string stable_id;
     std::string display_name;
     std::string hardware_model;
+    unsigned compute_major = 0U;
+    unsigned compute_minor = 0U;
 };
 
 /* Discover compiled-in and allowlisted dynamic providers. The returned
@@ -74,6 +76,7 @@ bool run_offline_self_tests(
     const std::vector<DiscoveredGpu>& discovered_gpus,
     const GpuProviderRegistry& gpu_providers, OfflineTestMode mode,
     std::optional<CpuImplementation> cpu_implementation);
+
 }  // namespace keysearcher::worker
 
 #endif
