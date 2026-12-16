@@ -64,7 +64,13 @@ target_compile_options(keysearcher_sycl_support PRIVATE -fsycl)
 set_property(SOURCE build_identity.cpp PROPERTY COMPILE_DEFINITIONS
     KEYSEARCHER_SYCL_PROVIDER_BUILD="${KEYSEARCHER_SYCL_BUILD_ID}"
 )
-target_link_options(keysearcher_sycl_support PUBLIC -fsycl)
+# Keep diagnostic alternatives in separate device images. The production path
+# then JIT-compiles only its selected kernel instead of paying startup cost for
+# experiments which campaign work never launches.
+target_link_options(keysearcher_sycl_support PUBLIC
+    -fsycl
+    -fsycl-device-code-split=per_kernel
+)
 target_link_libraries(keysearcher_sycl_support PUBLIC "${LEVEL_ZERO_LOADER}")
 keysearcher_sycl_warnings(keysearcher_sycl_support)
 
@@ -125,6 +131,21 @@ if(BUILD_TESTING)
     target_link_libraries(keysearcher_sycl_provider_abi_tests PRIVATE dl)
     keysearcher_sycl_warnings(keysearcher_sycl_provider_abi_tests)
 
+    add_executable(keysearcher_sycl_performance_variant_tests
+        tests/performance_variant_tests.cpp)
+    target_compile_features(keysearcher_sycl_performance_variant_tests PRIVATE
+        cxx_std_17)
+    target_include_directories(keysearcher_sycl_performance_variant_tests PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}"
+        "${KEYSEARCHER_SOURCE_DIR}/include")
+    target_compile_options(keysearcher_sycl_performance_variant_tests PRIVATE
+        -fsycl)
+    target_link_options(keysearcher_sycl_performance_variant_tests PRIVATE
+        -fsycl)
+    target_link_libraries(keysearcher_sycl_performance_variant_tests PRIVATE
+        keysearcher_sycl_support)
+    keysearcher_sycl_warnings(keysearcher_sycl_performance_variant_tests)
+
     add_test(NAME keysearcher_sycl_fingerprint
         COMMAND keysearcher_sycl_fingerprint_tests
                 "${KEYSEARCHER_SYCL_BUILD_ID}")
@@ -133,6 +154,8 @@ if(BUILD_TESTING)
     add_test(NAME keysearcher_sycl_provider_abi
         COMMAND keysearcher_sycl_provider_abi_tests
             "$<TARGET_FILE:keysearcher_gpu_sycl>")
+    add_test(NAME keysearcher_sycl_performance_variants
+        COMMAND keysearcher_sycl_performance_variant_tests)
     add_test(NAME keysearcher_sycl_provider_elf
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/check_provider_elf.py"

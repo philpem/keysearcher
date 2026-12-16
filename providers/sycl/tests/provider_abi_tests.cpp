@@ -6,6 +6,7 @@
  * device is exposed, its stable identity is checked without running work.
  */
 #include <keysearcher/gpu_provider.h>
+#include <keysearcher/gpu_performance_provider.h>
 
 #include <dlfcn.h>
 
@@ -18,6 +19,9 @@
 using ProviderQuery = keysearcher_gpu_status (*)(
     std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t, char*,
     std::size_t);
+using PerformanceProviderQuery = keysearcher_gpu_status (*)(
+    std::uint32_t, keysearcher_gpu_performance_provider_v1*, std::size_t,
+    char*, std::size_t);
 
 bool has_error(const std::array<char, 512>& error)
 {
@@ -66,6 +70,18 @@ int main(int argc, char** argv)
     ProviderQuery query = nullptr;
     static_assert(sizeof(query) == sizeof(raw_query));
     std::memcpy(&query, &raw_query, sizeof(query));
+
+    void* raw_performance_query = dlsym(
+        library.get(), "keysearcher_gpu_performance_provider_query");
+    if (raw_performance_query == nullptr) {
+        std::cerr << "performance query symbol is absent: " << dlerror()
+                  << '\n';
+        return 1;
+    }
+    PerformanceProviderQuery performance_query = nullptr;
+    static_assert(sizeof(performance_query) == sizeof(raw_performance_query));
+    std::memcpy(&performance_query, &raw_performance_query,
+                sizeof(performance_query));
 
     keysearcher_gpu_provider_v2 provider{};
     std::array<char, 512> error{};
@@ -121,6 +137,33 @@ int main(int argc, char** argv)
         provider.benchmark == nullptr || provider.search == nullptr ||
         provider.telemetry == nullptr) {
         std::cerr << "SYCL provider returned an incomplete ABI table\n";
+        return 1;
+    }
+
+    keysearcher_gpu_performance_provider_v1 performance_provider{};
+    error.fill('\0');
+    if (performance_query(
+            KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+            &performance_provider, sizeof(performance_provider),
+            error.data(), error.size()) != KEYSEARCHER_GPU_STATUS_OK ||
+        performance_provider.struct_size < sizeof(performance_provider) ||
+        performance_provider.abi_version !=
+            KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+        performance_provider.enumerate_variant == nullptr ||
+        performance_provider.create_variant_device == nullptr) {
+        std::cerr << "SYCL provider returned an incomplete performance ABI table: "
+                  << error.data() << '\n';
+        return 1;
+    }
+    error.fill('\0');
+    if (performance_query(
+            KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 + 1U,
+            &performance_provider, sizeof(performance_provider),
+            error.data(), error.size()) !=
+            KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT ||
+        !has_error(error)) {
+        std::cerr << "performance ABI accepted an unsupported version"
+                  << " or omitted its diagnostic\n";
         return 1;
     }
 

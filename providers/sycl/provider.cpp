@@ -8,6 +8,7 @@
 #include "engine.hpp"
 
 #include <keysearcher/gpu_provider.h>
+#include <keysearcher/gpu_performance_provider.h>
 
 #include <algorithm>
 #include <cstring>
@@ -152,6 +153,83 @@ keysearcher_gpu_status create_device(
     }
 }
 
+keysearcher_gpu_status enumerate_performance_variant(
+    std::uint32_t device_index, std::uint32_t ordinal,
+    keysearcher_gpu_performance_variant_v1* output,
+    char* error, std::size_t error_capacity)
+{
+    if (output == nullptr || output->struct_size < sizeof(*output)) {
+        write_error(error, error_capacity,
+                    "invalid SYCL performance variant output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const keysearcher::sycl_provider::DiscoveryResult discovery =
+            keysearcher::sycl_provider::discover_devices();
+        if (device_index >= discovery.devices.size()) {
+            write_error(error, error_capacity,
+                        "SYCL provider device index is invalid");
+            return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+        }
+        const auto& variants =
+            keysearcher::sycl_provider::performance_variants();
+        if (ordinal >= variants.size()) {
+            return KEYSEARCHER_GPU_STATUS_END;
+        }
+        const keysearcher::sycl_provider::PerformanceVariant& variant =
+            variants[ordinal];
+        if (!copy_output(output->id, sizeof(output->id), variant.id) ||
+            !copy_output(output->display_name, sizeof(output->display_name),
+                         variant.display_name)) {
+            write_error(error, error_capacity,
+                        "SYCL performance variant exceeds ABI capacity");
+            return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+        }
+        output->flags = variant.production
+            ? KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION : 0U;
+        output->work_group_size = variant.work_group_size;
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    } catch (...) {
+        write_error(error, error_capacity,
+                    "unknown SYCL performance variant enumeration failure");
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status create_performance_variant_device(
+    std::uint32_t device_index, const char* variant_id, void** output,
+    char* error, std::size_t error_capacity)
+{
+    if (variant_id == nullptr || output == nullptr) {
+        write_error(error, error_capacity,
+                    "invalid SYCL performance variant device request");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *output = nullptr;
+    const keysearcher::sycl_provider::PerformanceVariant* variant =
+        keysearcher::sycl_provider::find_performance_variant(variant_id);
+    if (variant == nullptr) {
+        write_error(error, error_capacity,
+                    "unknown SYCL performance variant ID");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        *output = new keysearcher::sycl_provider::SyclBackend(
+            device_index, variant->kernel);
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    } catch (...) {
+        write_error(error, error_capacity,
+                    "unknown SYCL performance variant creation failure");
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
 void destroy_device(void* handle) noexcept
 {
     delete static_cast<keysearcher::sycl_provider::SyclBackend*>(handle);
@@ -270,6 +348,25 @@ keysearcher_gpu_status keysearcher_gpu_provider_query(
         "sycl", "sycl-bitslice-v1", enumerate_device, create_device,
         destroy_device, configuration_fingerprint, benchmark_device,
         search_device, telemetry_device,
+    };
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
+extern "C" __attribute__((visibility("default")))
+keysearcher_gpu_status keysearcher_gpu_performance_provider_query(
+    std::uint32_t requested_abi,
+    keysearcher_gpu_performance_provider_v1* provider,
+    std::size_t table_size, char* error, std::size_t error_capacity)
+{
+    if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+        provider == nullptr || table_size < sizeof(*provider)) {
+        write_error(error, error_capacity,
+                    "SYCL provider does not support requested performance ABI");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *provider = keysearcher_gpu_performance_provider_v1{
+        sizeof(*provider), KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+        enumerate_performance_variant, create_performance_variant_device,
     };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

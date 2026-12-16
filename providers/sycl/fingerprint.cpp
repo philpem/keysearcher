@@ -184,7 +184,8 @@ std::array<std::uint8_t, 32> sha256(std::string_view input)
 
 std::string configuration_fingerprint(std::string_view driver_version,
                                       NonUniqueDeviceClass device_class,
-                                      std::uint32_t work_group_size)
+                                      std::uint32_t work_group_size,
+                                      std::string_view kernel_variant)
 {
     std::string material;
     append_field(&material, "sycl-bitslice-v1");
@@ -193,6 +194,7 @@ std::string configuration_fingerprint(std::string_view driver_version,
     append_field(&material, std::to_string(device_class.vendor_id));
     append_field(&material, std::to_string(device_class.device_id));
     append_field(&material, std::to_string(work_group_size));
+    append_field(&material, kernel_variant);
     return "sycl1-" + base64url(sha256(material));
 }
 

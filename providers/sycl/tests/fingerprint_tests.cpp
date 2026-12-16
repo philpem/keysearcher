@@ -105,12 +105,18 @@ int main(int argc, char** argv)
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(first_identity),
             256U);
+    const std::string changed_kernel_variant =
+        keysearcher::sycl_provider::configuration_fingerprint(
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(first_identity),
+            128U, "slm-plane-major-wg128");
     if (first != repeated) {
         std::cerr << "local device UUID changed the server-visible fingerprint\n";
         return 1;
     }
     if (first == changed_driver || first == changed_device_class ||
-        first == changed_work_group || first.size() >= 64U ||
+        first == changed_work_group || first == changed_kernel_variant ||
+        first.size() >= 64U ||
         first.rfind("sycl1-", 0U) != 0U) {
         std::cerr << "SYCL configuration fingerprint contract failed\n";
         return 1;
