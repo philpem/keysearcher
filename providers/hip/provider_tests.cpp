@@ -5,10 +5,12 @@
  * device, so successful zero-device discovery is a required result rather
  * than being presented as hardware qualification.
  */
+#include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/gpu_provider.h>
 
 #include "fingerprint.hpp"
 #include "identity.hpp"
+#include "performance_variants.hpp"
 #include "result_validation.hpp"
 #include "ternary.hpp"
 
@@ -30,6 +32,9 @@ namespace {
 using ProviderQuery = keysearcher_gpu_status (*)(
     std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t,
     char*, std::size_t);
+using PerformanceProviderQuery = keysearcher_gpu_status (*)(
+    std::uint32_t, keysearcher_gpu_performance_provider_v1*, std::size_t,
+    char*, std::size_t);
 
 ProviderQuery load_query(void* library)
 {
@@ -42,6 +47,22 @@ ProviderQuery load_query(void* library)
     }
     static_assert(sizeof(symbol) == sizeof(ProviderQuery));
     ProviderQuery query = nullptr;
+    std::memcpy(&query, &symbol, sizeof(query));
+    return query;
+}
+
+PerformanceProviderQuery load_performance_query(void* library)
+{
+    dlerror();
+    void* symbol = dlsym(
+        library, "keysearcher_gpu_performance_provider_query");
+    const char* error = dlerror();
+    if (error != nullptr || symbol == nullptr) {
+        throw std::runtime_error(error == nullptr
+            ? "performance-provider query symbol is null" : error);
+    }
+    static_assert(sizeof(symbol) == sizeof(PerformanceProviderQuery));
+    PerformanceProviderQuery query = nullptr;
     std::memcpy(&query, &symbol, sizeof(query));
     return query;
 }
@@ -77,6 +98,35 @@ void test_fingerprint_policy()
     if (first.size() != 21U || first != repeat || first == changed) {
         throw std::runtime_error(
             "HIP bounded fingerprint is unstable or omits a field");
+    }
+}
+
+void test_performance_variant_policy()
+{
+    unsigned production_count = 0U;
+    for (std::size_t index = 0U;
+         index < keysearcher::hip_provider::kPerformanceVariants.size();
+         ++index) {
+        const keysearcher::hip_provider::PerformanceVariant& variant =
+            keysearcher::hip_provider::kPerformanceVariants[index];
+        if (variant.id.empty() || variant.display_name.empty() ||
+            variant.work_group_size == 0U ||
+            !keysearcher::hip_provider::find_performance_variant(variant.id)) {
+            throw std::runtime_error(
+                "HIP performance-variant metadata is incomplete");
+        }
+        production_count += variant.production ? 1U : 0U;
+        for (std::size_t earlier = 0U; earlier < index; ++earlier) {
+            if (keysearcher::hip_provider::kPerformanceVariants[earlier].id ==
+                variant.id) {
+                throw std::runtime_error(
+                    "HIP performance-variant IDs are not unique");
+            }
+        }
+    }
+    if (production_count != 1U) {
+        throw std::runtime_error(
+            "HIP must expose exactly one production performance variant");
     }
 }
 
@@ -184,6 +234,7 @@ int main(int argc, char** argv)
     try {
         test_identity_policy();
         test_fingerprint_policy();
+        test_performance_variant_policy();
         test_result_validation_policy();
     } catch (const std::exception& cause) {
         std::cerr << cause.what() << '\n';
@@ -198,6 +249,8 @@ int main(int argc, char** argv)
 
     try {
         const ProviderQuery query = load_query(library);
+        const PerformanceProviderQuery performance_query =
+            load_performance_query(library);
         std::array<char, 512U> error{};
         keysearcher_gpu_provider_v2 provider{};
         if (query(KEYSEARCHER_GPU_PROVIDER_ABI_V2 + 1U, &provider,
@@ -223,6 +276,21 @@ int main(int argc, char** argv)
             provider.benchmark == nullptr || provider.search == nullptr ||
             provider.telemetry == nullptr) {
             throw std::runtime_error("HIP provider returned an invalid ABI table");
+        }
+
+        keysearcher_gpu_performance_provider_v1 performance{};
+        error.fill('\0');
+        if (performance_query(
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                &performance, sizeof(performance), error.data(),
+                error.size()) != KEYSEARCHER_GPU_STATUS_OK ||
+            performance.struct_size < sizeof(performance) ||
+            performance.abi_version !=
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+            performance.enumerate_variant == nullptr ||
+            performance.create_variant_device == nullptr) {
+            throw std::runtime_error(
+                "HIP provider returned an invalid performance ABI table");
         }
 
         keysearcher_gpu_device_info_v1 invalid{};

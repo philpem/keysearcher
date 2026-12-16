@@ -10,6 +10,7 @@
 #include "executor_config.hpp"
 #include "field_diagnostic_runner.hpp"
 #include "gpu_provider_registry.hpp"
+#include "gpu_performance_capture.hpp"
 #include "operator_log.hpp"
 #include "worker_cli.hpp"
 #include "worker_diagnostics.hpp"
@@ -24,6 +25,7 @@ namespace {
 
 using keysearcher::worker::OfflineTestMode;
 using keysearcher::worker::Options;
+using keysearcher::worker::capture_gpu_performance;
 using keysearcher::worker::discover_gpu_providers;
 using keysearcher::worker::run_field_diagnostics;
 using keysearcher::worker::run_offline_self_tests;
@@ -97,6 +99,13 @@ int main(int argc, char** argv)
             keysearcher::resolve_executor_specs(
                 options.executor_selection, discovered_gpus, options.cpu_threads,
                 options.cpu_idle_priority);
+        if (!options.gpu_performance_log_path.empty()) {
+            return capture_gpu_performance(
+                       log, options.gpu_performance_log_path, executor_specs,
+                       discovered_gpus, gpu_providers)
+                       ? EXIT_SUCCESS
+                       : EXIT_FAILURE;
+        }
         if (options.offline_test != OfflineTestMode::none) {
             return run_offline_self_tests(
                        log, executor_specs, discovered_gpus, gpu_providers,

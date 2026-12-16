@@ -5,6 +5,7 @@
  * vendor dependency and intentionally exposes observable device, benchmark and
  * search behavior so loader tests cover more than symbol lookup.
  */
+#include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/gpu_provider.h>
 
 #include <algorithm>
@@ -27,6 +28,7 @@ bool copy_string(char* destination, size_t capacity, std::string_view value)
 
 struct MockDevice {
     uint32_t index;
+    bool experimental;
 };
 
 keysearcher_gpu_status enumerate_device(
@@ -56,7 +58,7 @@ keysearcher_gpu_status create_device(
     if (index != 9U || handle == nullptr) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *handle = new MockDevice{index};
+    *handle = new MockDevice{index, false};
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
@@ -68,8 +70,13 @@ void destroy_device(void* handle)
 keysearcher_gpu_status configuration_fingerprint(
     void* handle, char* output, size_t capacity, char*, size_t)
 {
-    if (handle == nullptr ||
-        !copy_string(output, capacity, "dynamic-mock-v1")) {
+    if (handle == nullptr) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    const auto* device = static_cast<const MockDevice*>(handle);
+    const std::string_view fingerprint = device->experimental
+        ? "dynamic-mock-v1-experimental" : "dynamic-mock-v1";
+    if (!copy_string(output, capacity, fingerprint)) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
     return KEYSEARCHER_GPU_STATUS_OK;
@@ -81,7 +88,8 @@ keysearcher_gpu_status benchmark(
     if (handle == nullptr || rate == nullptr) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *rate = UINT64_C(987654);
+    const auto* device = static_cast<const MockDevice*>(handle);
+    *rate = device->experimental ? UINT64_C(1234567) : UINT64_C(987654);
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
@@ -123,6 +131,44 @@ keysearcher_gpu_status telemetry(
     return KEYSEARCHER_GPU_STATUS_END;
 }
 
+keysearcher_gpu_status enumerate_performance_variant(
+    uint32_t index, uint32_t ordinal,
+    keysearcher_gpu_performance_variant_v1* variant, char*, size_t)
+{
+    if (index != 9U || variant == nullptr ||
+        variant->struct_size < sizeof(*variant)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    if (ordinal > 1U) {
+        return KEYSEARCHER_GPU_STATUS_END;
+    }
+    const bool production = ordinal == 0U;
+    variant->flags = production
+        ? KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION : 0U;
+    variant->work_group_size = production ? 128U : 64U;
+    if (!copy_string(variant->id, sizeof(variant->id),
+                     production ? "production" : "experimental") ||
+        !copy_string(variant->display_name, sizeof(variant->display_name),
+                     production ? "Production" : "Experimental")) {
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
+keysearcher_gpu_status create_performance_variant(
+    uint32_t index, const char* variant_id, void** handle, char*, size_t)
+{
+    if (index != 9U || variant_id == nullptr || handle == nullptr) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    const std::string_view id(variant_id);
+    if (id != "production" && id != "experimental") {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *handle = new MockDevice{index, id == "experimental"};
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
@@ -147,5 +193,21 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
     table.search = search;
     table.telemetry = telemetry;
     *provider = table;
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
+extern "C" keysearcher_gpu_status keysearcher_gpu_performance_provider_query(
+    uint32_t requested_abi,
+    keysearcher_gpu_performance_provider_v1* provider,
+    size_t table_size, char*, size_t)
+{
+    if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+        provider == nullptr || table_size < sizeof(*provider)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *provider = keysearcher_gpu_performance_provider_v1{
+        sizeof(*provider), KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+        enumerate_performance_variant, create_performance_variant,
+    };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

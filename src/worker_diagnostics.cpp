@@ -23,6 +23,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -142,7 +143,7 @@ keysearcher::GpuProviderRegistry discover_gpu_providers()
     builtin_providers.push_back(keysearcher::BuiltinGpuProvider{
         "cuda",
         keysearcher::GpuProviderInstance{
-            keysearcher::builtin_cuda_provider(), {}},
+            keysearcher::builtin_cuda_provider(), std::nullopt, {}},
     });
 #endif
 #ifdef KEYSEARCHER_HAVE_DYNAMIC_GPU_PROVIDERS
@@ -213,7 +214,8 @@ ExecutorPresentation describe_executor(
         if (device.reference == *executor.gpu_device) {
             return ExecutorPresentation{
                 device.stable_id, device.display_name,
-                public_hardware_model(device.display_name, "GPU accelerator")};
+                public_hardware_model(device.display_name, "GPU accelerator"),
+                device.compute_major, device.compute_minor};
         }
     }
     throw std::runtime_error("selected GPU is absent from discovery results");
@@ -526,7 +528,5 @@ bool run_offline_self_tests(
     }
     return passed;
 }
-
-
 
 }  // namespace keysearcher::worker

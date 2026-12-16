@@ -71,6 +71,63 @@ std::unique_ptr<SearchBackend> GpuProviderRegistry::make_backend(
     throw std::logic_error("discovered GPU refers to an unregistered provider");
 }
 
+std::vector<GpuPerformanceVariant> GpuProviderRegistry::performance_variants(
+    const GpuDeviceReference& device) const
+{
+    bool was_discovered = false;
+    for (const DiscoveredGpu& candidate : devices_) {
+        was_discovered = was_discovered || same_reference(candidate, device);
+    }
+    if (!was_discovered) {
+        throw std::invalid_argument(
+            "GPU device was not returned by provider discovery: " +
+            device.provider_name + ":" +
+            std::to_string(device.provider_device_index));
+    }
+    for (const ProviderRecord& provider : providers_) {
+        if (provider.name != device.provider_name) {
+            continue;
+        }
+        std::vector<GpuPerformanceVariant> variants =
+            discover_gpu_performance_variants(
+                provider.provider, device.provider_device_index);
+        if (variants.empty()) {
+            variants.push_back(GpuPerformanceVariant{
+                "production", "Production kernel", 0U, true});
+        }
+        return variants;
+    }
+    throw std::logic_error("discovered GPU refers to an unregistered provider");
+}
+
+std::unique_ptr<SearchBackend> GpuProviderRegistry::make_performance_backend(
+    const GpuDeviceReference& device, std::string_view variant_id) const
+{
+    const std::vector<GpuPerformanceVariant> variants =
+        performance_variants(device);
+    bool was_enumerated = false;
+    for (const GpuPerformanceVariant& variant : variants) {
+        was_enumerated = was_enumerated || variant.id == variant_id;
+    }
+    if (!was_enumerated) {
+        throw std::invalid_argument(
+            "GPU performance variant was not returned by its provider: " +
+            std::string(variant_id));
+    }
+    for (const ProviderRecord& provider : providers_) {
+        if (provider.name != device.provider_name) {
+            continue;
+        }
+        if (!provider.provider.performance) {
+            return make_provider_backend(
+                provider.provider, device.provider_device_index, 100U);
+        }
+        return make_provider_performance_backend(
+            provider.provider, device.provider_device_index, variant_id);
+    }
+    throw std::logic_error("discovered GPU refers to an unregistered provider");
+}
+
 void GpuProviderRegistry::add_provider(std::string expected_name,
                                        GpuProviderInstance provider,
                                        std::string source_description)

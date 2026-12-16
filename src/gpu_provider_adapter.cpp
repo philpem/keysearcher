@@ -29,6 +29,10 @@ namespace {
 
 constexpr std::size_t kErrorCapacity = 512U;
 constexpr std::uint32_t kMaximumProviderDevices = 256U;
+constexpr std::uint32_t kMaximumPerformanceVariants = 32U;
+
+using CreateVariantDevice = keysearcher_gpu_status (*)(
+    std::uint32_t, const char*, void**, char*, std::size_t);
 
 std::string bounded_string(const char* value, std::size_t capacity,
                            std::string_view field)
@@ -199,13 +203,19 @@ class ProviderBackend final : public SearchBackend {
 public:
     ProviderBackend(const keysearcher_gpu_provider_v2& provider,
                     unsigned device_index, unsigned duty_cycle_percent,
-                    std::shared_ptr<void> library_lifetime = {})
+                    std::shared_ptr<void> library_lifetime = {},
+                    CreateVariantDevice create_variant = nullptr,
+                    std::string variant_id = {})
         : library_lifetime_(std::move(library_lifetime)), provider_(provider),
           duty_cycle_percent_(duty_cycle_percent)
     {
         std::array<char, kErrorCapacity> error{};
-        const keysearcher_gpu_status status = provider_.create_device(
-            device_index, &handle_, error.data(), error.size());
+        const keysearcher_gpu_status status = create_variant == nullptr
+            ? provider_.create_device(
+                  device_index, &handle_, error.data(), error.size())
+            : create_variant(
+                  device_index, variant_id.c_str(), &handle_, error.data(),
+                  error.size());
         if (status != KEYSEARCHER_GPU_STATUS_OK || handle_ == nullptr) {
             throw std::runtime_error(
                 provider_error(error, "create GPU device", status));
@@ -465,6 +475,70 @@ ProviderDiscoveryResult discover_provider_devices(
     return discover_provider_devices(provider.table);
 }
 
+std::vector<GpuPerformanceVariant> discover_gpu_performance_variants(
+    const GpuProviderInstance& provider, unsigned device_index)
+{
+    if (!provider.performance) {
+        return {};
+    }
+    std::vector<GpuPerformanceVariant> variants;
+    unsigned production_count = 0U;
+    for (std::uint32_t ordinal = 0U; ordinal < kMaximumPerformanceVariants;
+         ++ordinal) {
+        keysearcher_gpu_performance_variant_v1 variant{};
+        variant.struct_size = sizeof(variant);
+        std::array<char, kErrorCapacity> error{};
+        const keysearcher_gpu_status status =
+            provider.performance->enumerate_variant(
+                device_index, ordinal, &variant, error.data(), error.size());
+        if (status == KEYSEARCHER_GPU_STATUS_END) {
+            break;
+        }
+        if (status != KEYSEARCHER_GPU_STATUS_OK) {
+            throw std::runtime_error(provider_error(
+                error, "enumerate GPU performance variant " +
+                           std::to_string(ordinal),
+                status));
+        }
+        constexpr std::uint32_t kKnownFlags =
+            KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION;
+        if (variant.struct_size < sizeof(variant) ||
+            (variant.flags & ~kKnownFlags) != 0U ||
+            variant.work_group_size == 0U) {
+            throw std::runtime_error(
+                "GPU provider returned invalid performance-variant metadata");
+        }
+        const std::string id = bounded_string(
+            variant.id, sizeof(variant.id), "performance variant ID");
+        const std::string display_name = bounded_string(
+            variant.display_name, sizeof(variant.display_name),
+            "performance variant display name");
+        bool duplicate = false;
+        for (const GpuPerformanceVariant& existing : variants) {
+            duplicate = duplicate || existing.id == id;
+        }
+        if (id.empty() || display_name.empty() || duplicate) {
+            throw std::runtime_error(
+                "GPU provider returned an empty or duplicate performance variant");
+        }
+        const bool production =
+            (variant.flags &
+             KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION) != 0U;
+        production_count += production ? 1U : 0U;
+        variants.push_back(GpuPerformanceVariant{
+            id, display_name, variant.work_group_size, production});
+    }
+    if (variants.size() == kMaximumPerformanceVariants) {
+        throw std::runtime_error(
+            "GPU provider reached the 32-variant enumeration safety limit");
+    }
+    if (variants.empty() || production_count != 1U) {
+        throw std::runtime_error(
+            "GPU provider must expose exactly one production performance variant");
+    }
+    return variants;
+}
+
 std::unique_ptr<SearchBackend> make_provider_backend(
     const keysearcher_gpu_provider_v2& provider, unsigned device_index,
     unsigned duty_cycle_percent)
@@ -484,6 +558,23 @@ std::unique_ptr<SearchBackend> make_provider_backend(
     auto backend = std::make_unique<ProviderBackend>(
         provider.table, device_index, duty_cycle_percent,
         provider.library_lifetime);
+    backend->set_identity();
+    return backend;
+}
+
+std::unique_ptr<SearchBackend> make_provider_performance_backend(
+    const GpuProviderInstance& provider, unsigned device_index,
+    std::string_view variant_id)
+{
+    validate_gpu_provider(provider.table);
+    if (!provider.performance || variant_id.empty()) {
+        throw std::invalid_argument(
+            "GPU provider has no selectable performance variant");
+    }
+    auto backend = std::make_unique<ProviderBackend>(
+        provider.table, device_index, 100U, provider.library_lifetime,
+        provider.performance->create_variant_device,
+        std::string(variant_id));
     backend->set_identity();
     return backend;
 }

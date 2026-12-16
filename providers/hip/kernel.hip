@@ -19,6 +19,8 @@
 namespace keysearcher::hip_provider {
 namespace {
 
+constexpr std::size_t kKeyPlaneCount = 56U;
+
 __device__ __constant__ std::uint8_t kRoundRotations[24] = {
     cmd05_round_key[0],  cmd05_round_key[1],  cmd05_round_key[2],
     cmd05_round_key[3],  cmd05_round_key[4],  cmd05_round_key[5],
@@ -58,7 +60,62 @@ __device__ __forceinline__ void record_match(
     }
 }
 
-__global__ void bitslice_search_kernel(
+class PlaneMajorKeyView {
+public:
+    __device__ PlaneMajorKeyView(
+        std::uint32_t* first_plane, std::size_t plane_stride)
+        : first_plane_(first_plane), plane_stride_(plane_stride)
+    {
+    }
+
+    __device__ std::uint32_t& operator[](std::size_t plane)
+    {
+        return first_plane_[plane * plane_stride_];
+    }
+
+    __device__ const std::uint32_t& operator[](std::size_t plane) const
+    {
+        return first_plane_[plane * plane_stride_];
+    }
+
+private:
+    std::uint32_t* first_plane_;
+    std::size_t plane_stride_;
+};
+
+template <typename KeyPlanes>
+__device__ __forceinline__ void evaluate_segment(
+    const gpu::FibreWork& item, const std::uint16_t* pair_choices,
+    const std::uint8_t* target, std::uint32_t first_local,
+    KeyPlanes key_planes, std::uint64_t* match_count,
+    gpu::FibreMatch* matches)
+{
+    std::uint32_t data[8][8];
+    std::uint32_t active = HipBitsliceCore::bitslice_load_fibre_group(
+        item, pair_choices, first_local, key_planes, data);
+    active = HipBitsliceCore::bitslice_finish_after_first_round(
+        key_planes, data, active, true, kRoundRotations, kRoundModes, target);
+
+    while (active != 0U) {
+        const unsigned lane = static_cast<unsigned>(__ffs(active) - 1);
+        std::uint8_t key[7];
+#pragma unroll
+        for (unsigned byte = 0U; byte < 7U; ++byte) {
+            std::uint8_t value = 0U;
+#pragma unroll
+            for (unsigned bit = 0U; bit < 8U; ++bit) {
+                value |= static_cast<std::uint8_t>(
+                    ((key_planes[byte * 8U + bit] >> lane) & 1U) << bit);
+            }
+            key[byte] = value;
+        }
+        record_match(item.group, item.first_candidate + first_local + lane,
+                     key, match_count, matches);
+        active &= active - 1U;
+    }
+}
+
+__global__ void production_row_major_kernel(
     const gpu::FibreWork* work, const std::uint16_t* pair_choices,
     const std::uint8_t* target, std::uint64_t* match_count,
     gpu::FibreMatch* matches)
@@ -76,30 +133,43 @@ __global__ void bitslice_search_kernel(
         return;
     }
 
-    std::uint32_t data[8][8];
-    std::uint32_t active = HipBitsliceCore::bitslice_load_fibre_group(
-        item, pair_choices, first_local, key_planes[threadIdx.x], data);
-    active = HipBitsliceCore::bitslice_finish_after_first_round(
-        key_planes[threadIdx.x], data, active, true, kRoundRotations,
-        kRoundModes, target);
+    evaluate_segment(
+        item, pair_choices, target, first_local, key_planes[threadIdx.x],
+        match_count, matches);
+}
 
-    while (active != 0U) {
-        const unsigned lane = static_cast<unsigned>(__ffs(active) - 1);
-        std::uint8_t key[7];
-#pragma unroll
-        for (unsigned byte = 0U; byte < 7U; ++byte) {
-            std::uint8_t value = 0U;
-#pragma unroll
-            for (unsigned bit = 0U; bit < 8U; ++bit) {
-                value |= static_cast<std::uint8_t>(
-                    ((key_planes[threadIdx.x][byte * 8U + bit] >> lane) & 1U)
-                    << bit);
-            }
-            key[byte] = value;
+/* Plane-major local data share (LDS) storage gives adjacent wavefront work
+ * items adjacent banks when they read the same key plane. Dynamic LDS and a
+ * runtime stride let one code object test several launch geometries without
+ * recompiling this large cipher kernel for every work-group size. Work-group
+ * 64 loops over two 32-candidate segments per work item; larger groups retain
+ * one-block-per-record scheduling and leave surplus work items inactive. */
+__global__ void plane_major_kernel(
+    const gpu::FibreWork* work, const std::uint16_t* pair_choices,
+    const std::uint8_t* target, std::uint64_t* match_count,
+    gpu::FibreMatch* matches)
+{
+    __shared__ gpu::FibreWork item;
+    extern __shared__ std::uint32_t key_planes[];
+
+    if (threadIdx.x == 0U) {
+        item = work[blockIdx.x];
+    }
+    __syncthreads();
+
+    PlaneMajorKeyView key(
+        &key_planes[threadIdx.x], blockDim.x);
+    constexpr std::uint32_t kMaximumSegments = 128U;
+    for (std::uint32_t segment = threadIdx.x;
+         segment < kMaximumSegments;
+         segment += blockDim.x) {
+        const std::uint32_t first_local = segment * 32U;
+        if (first_local >= item.candidate_count) {
+            break;
         }
-        record_match(item.group, item.first_candidate + first_local + lane,
-                     key, match_count, matches);
-        active &= active - 1U;
+        evaluate_segment(
+            item, pair_choices, target, first_local, key,
+            match_count, matches);
     }
 }
 
@@ -111,17 +181,40 @@ void launch_bitslice_search(const gpu::FibreWork* work,
                             const std::uint8_t* target,
                             std::uint64_t* match_count,
                             gpu::FibreMatch* matches,
-                            hipStream_t stream)
+                            hipStream_t stream,
+                            KernelVariant variant)
 {
     if (work_count == 0U ||
         work_count > std::numeric_limits<unsigned>::max()) {
         throw std::invalid_argument("HIP launch work count is out of range");
     }
     const unsigned blocks = static_cast<unsigned>(work_count);
-    hipLaunchKernelGGL(bitslice_search_kernel, dim3(blocks),
-                       dim3(gpu::kHipExecutionProfile.work_group_size),
-                       0U, stream, work, pair_choices, target, match_count,
-                       matches);
+    constexpr std::size_t kWordBytes = sizeof(std::uint32_t);
+    switch (variant) {
+    case KernelVariant::production_row_major_wg128:
+        hipLaunchKernelGGL(
+            production_row_major_kernel, dim3(blocks), dim3(128U), 0U, stream,
+            work, pair_choices, target, match_count, matches);
+        break;
+    case KernelVariant::plane_major_wg64:
+        hipLaunchKernelGGL(
+            plane_major_kernel, dim3(blocks), dim3(64U),
+            kKeyPlaneCount * 64U * kWordBytes, stream,
+            work, pair_choices, target, match_count, matches);
+        break;
+    case KernelVariant::plane_major_wg128:
+        hipLaunchKernelGGL(
+            plane_major_kernel, dim3(blocks), dim3(128U),
+            kKeyPlaneCount * 128U * kWordBytes, stream,
+            work, pair_choices, target, match_count, matches);
+        break;
+    case KernelVariant::plane_major_wg256:
+        hipLaunchKernelGGL(
+            plane_major_kernel, dim3(blocks), dim3(256U),
+            kKeyPlaneCount * 256U * kWordBytes, stream,
+            work, pair_choices, target, match_count, matches);
+        break;
+    }
 }
 
 }  // namespace keysearcher::hip_provider

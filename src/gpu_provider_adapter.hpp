@@ -9,10 +9,13 @@
 #define KEYSEARCHER_GPU_PROVIDER_ADAPTER_HPP
 
 #include <keysearcher/gpu_provider.h>
+#include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/search_backend.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace keysearcher {
@@ -30,12 +33,20 @@ struct ProviderDiscoveryResult {
     std::vector<std::string> warnings;
 };
 
+struct GpuPerformanceVariant {
+    std::string id;
+    std::string display_name;
+    unsigned work_group_size;
+    bool production;
+};
+
 /* A provider table does not own the code containing its function pointers.
  * Dynamic providers attach their shared-library lifetime here so backends may
  * safely outlive discovery and registry objects. Built-in providers leave the
  * lifetime empty. */
 struct GpuProviderInstance {
     keysearcher_gpu_provider_v2 table;
+    std::optional<keysearcher_gpu_performance_provider_v1> performance;
     std::shared_ptr<void> library_lifetime;
 };
 
@@ -46,12 +57,18 @@ ProviderDiscoveryResult discover_provider_devices(
 ProviderDiscoveryResult discover_provider_devices(
     const GpuProviderInstance& provider);
 
+std::vector<GpuPerformanceVariant> discover_gpu_performance_variants(
+    const GpuProviderInstance& provider, unsigned device_index);
+
 std::unique_ptr<SearchBackend> make_provider_backend(
     const keysearcher_gpu_provider_v2& provider, unsigned device_index,
     unsigned duty_cycle_percent = 100U);
 std::unique_ptr<SearchBackend> make_provider_backend(
     const GpuProviderInstance& provider, unsigned device_index,
     unsigned duty_cycle_percent = 100U);
+std::unique_ptr<SearchBackend> make_provider_performance_backend(
+    const GpuProviderInstance& provider, unsigned device_index,
+    std::string_view variant_id);
 
 }  // namespace keysearcher
 

@@ -67,9 +67,10 @@ private:
     /* Thirty-two-candidate word-bitsliced fibre search. */
 
 /* One device work item evaluates 32 fibre candidates at once. Each Word is
- * one bitplane: bit n belongs to candidate n. The caller owns the key planes;
- * this core keeps only the nonlinear-function state and data planes local to
- * the work item. */
+ * one bitplane: bit n belongs to candidate n. The caller owns the key-plane
+ * storage and may supply either a pointer or an indexable device-specific
+ * view. This core keeps only the nonlinear-function state and data planes
+ * local to the work item. */
 struct BitslicedNlfState {
     Word a[32];
     Word b[32];

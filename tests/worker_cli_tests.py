@@ -93,6 +93,7 @@ def expect_information_options(executable: str, expected_version: str) -> None:
         "--no-cpu",
         "--cpu-priority",
         "--gpu-duty-cycle",
+        "--gpu-performance-log",
         "--self-test",
     ):
         if expected not in help_result.stdout:
@@ -169,6 +170,36 @@ def main() -> int:
         executable,
         ["--no-cpu", "--no-gpus", "--self-test"],
         "executor selection produced no usable devices",
+    )
+    expect_rejected(
+        executable,
+        ["--gpu-performance-log", "result.log", "--no-gpus"],
+        "--gpu-performance-log cannot be combined with --no-gpus",
+    )
+    expect_rejected(
+        executable,
+        ["--hip-performance-log", "result.log", "--no-gpus"],
+        "--gpu-performance-log cannot be combined with --no-gpus",
+    )
+    expect_rejected(
+        executable,
+        [
+            "--gpu-performance-log",
+            "first.log",
+            "--hip-performance-log",
+            "second.log",
+        ],
+        "GPU performance log option was specified more than once",
+    )
+    expect_rejected(
+        executable,
+        [
+            "--gpu-performance-log",
+            "result.log",
+            "--gpu-duty-cycle",
+            "50",
+        ],
+        "--gpu-performance-log requires a 100% GPU duty cycle",
     )
     return 0
 
