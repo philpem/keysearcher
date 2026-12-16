@@ -68,6 +68,8 @@ struct ExecutorSpec {
 };
 
 struct ExecutorSelection {
+    /* require_cpu records an explicit CPU request, keeping it alongside an
+     * initialized accelerator as well as making admission failure fatal. */
     bool enable_cpu = true;
     bool enable_gpus = true;
     bool enable_fpgas = true;
@@ -97,6 +99,15 @@ std::vector<ExecutorSpec> resolve_executor_specs(
     const ExecutorSelection& selection,
     const std::vector<DiscoveredGpu>& discovered_gpus, unsigned cpu_threads,
     bool cpu_idle_priority);
+
+/* Apply the campaign's power policy after accelerator backends have been
+ * initialized. An optional CPU is the fallback when no accelerator initialized;
+ * an explicitly required CPU remains selected alongside accelerators.
+ * Accelerator candidates remain selected after an initialization failure so
+ * the normal executor recovery policy can retry them. */
+std::vector<ExecutorSpec> apply_accelerator_cpu_policy(
+    const std::vector<ExecutorSpec>& candidates,
+    const std::vector<std::string>& initialized_accelerator_names);
 
 }  // namespace keysearcher
 

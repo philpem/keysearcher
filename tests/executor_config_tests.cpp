@@ -84,6 +84,17 @@ int main()
         std::cerr << "executor selection did not produce stable instance specs\n";
         return EXIT_FAILURE;
     }
+    const std::vector<keysearcher::ExecutorSpec> unavailable_gpu_fallback =
+        keysearcher::apply_accelerator_cpu_policy(
+            keysearcher::resolve_executor_specs(
+                keysearcher::ExecutorSelection{}, {}, 2U, true),
+            {});
+    if (unavailable_gpu_fallback.size() != 1U ||
+        unavailable_gpu_fallback[0].backend_kind !=
+            keysearcher::BackendKind::cpu) {
+        std::cerr << "unavailable GPU incorrectly suppressed CPU fallback\n";
+        return EXIT_FAILURE;
+    }
     keysearcher::ExecutorSelection required_cpu = cpu_selection;
     required_cpu.require_cpu = true;
     required_cpu.minimum_cpu_rate = 12345U;
@@ -108,15 +119,53 @@ int main()
     keysearcher::ExecutorSelection gpu_selection;
     gpu_selection.gpu_ids.push_back("cuda-bbbb");
     gpu_selection.gpu_duty_cycle_percent = 65U;
-    const std::vector<keysearcher::ExecutorSpec> selected_gpu =
+    const std::vector<keysearcher::ExecutorSpec> gpu_candidates =
         keysearcher::resolve_executor_specs(gpu_selection, gpus, 4U, false);
-    if (selected_gpu.size() != 2U ||
-        selected_gpu[1].instance_name != "gpu-cuda-bbbb" ||
-        !selected_gpu[1].gpu_device ||
-        selected_gpu[1].gpu_device->provider_name != "cuda" ||
-        selected_gpu[1].gpu_device->provider_device_index != 2U ||
-        selected_gpu[1].gpu_duty_cycle_percent != 65U) {
-        std::cerr << "stable GPU selection did not preserve its provider index\n";
+    const std::vector<keysearcher::ExecutorSpec> selected_gpu =
+        keysearcher::apply_accelerator_cpu_policy(
+            gpu_candidates, {"gpu-cuda-bbbb"});
+    if (selected_gpu.size() != 1U ||
+        selected_gpu[0].instance_name != "gpu-cuda-bbbb" ||
+        !selected_gpu[0].gpu_device ||
+        selected_gpu[0].gpu_device->provider_name != "cuda" ||
+        selected_gpu[0].gpu_device->provider_device_index != 2U ||
+        selected_gpu[0].gpu_duty_cycle_percent != 65U) {
+        std::cerr << "selected GPU did not replace the automatic CPU fallback\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection unmatched_provider;
+    unmatched_provider.gpu_provider_names.push_back("cuda");
+    const std::vector<keysearcher::ExecutorSpec> cpu_fallback =
+        keysearcher::apply_accelerator_cpu_policy(
+            keysearcher::resolve_executor_specs(
+                unmatched_provider, {gpus[2]}, 3U, true),
+            {});
+    if (cpu_fallback.size() != 1U ||
+        cpu_fallback[0].backend_kind != keysearcher::BackendKind::cpu) {
+        std::cerr << "unselected GPU incorrectly suppressed CPU fallback\n";
+        return EXIT_FAILURE;
+    }
+    const std::vector<keysearcher::ExecutorSpec> unusable_gpu_fallback =
+        keysearcher::apply_accelerator_cpu_policy(gpu_candidates, {});
+    if (unusable_gpu_fallback.size() != 2U ||
+        unusable_gpu_fallback[0].backend_kind !=
+            keysearcher::BackendKind::cpu ||
+        unusable_gpu_fallback[1].backend_kind !=
+            keysearcher::BackendKind::gpu) {
+        std::cerr << "unusable GPU incorrectly suppressed CPU fallback\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection explicit_cpu_with_gpu = gpu_selection;
+    explicit_cpu_with_gpu.require_cpu = true;
+    const std::vector<keysearcher::ExecutorSpec> mixed_gpu =
+        keysearcher::apply_accelerator_cpu_policy(
+            keysearcher::resolve_executor_specs(
+                explicit_cpu_with_gpu, gpus, 4U, false),
+            {"gpu-cuda-bbbb"});
+    if (mixed_gpu.size() != 2U ||
+        mixed_gpu[0].backend_kind != keysearcher::BackendKind::cpu ||
+        mixed_gpu[1].backend_kind != keysearcher::BackendKind::gpu) {
+        std::cerr << "explicit CPU request did not override GPU preference\n";
         return EXIT_FAILURE;
     }
     keysearcher::ExecutorSelection cuda_only;
@@ -157,17 +206,32 @@ int main()
         keysearcher::parse_fpga_configuration(
             "fpga-a=uart:/dev/serial/by-id/example");
     keysearcher::ExecutorSelection fpga_selection;
-    fpga_selection.enable_cpu = false;
     fpga_selection.enable_gpus = false;
     fpga_selection.fpgas.push_back(parsed_fpga);
     const std::vector<keysearcher::ExecutorSpec> fpga_executors =
-        keysearcher::resolve_executor_specs(fpga_selection, {}, 1U, false);
+        keysearcher::apply_accelerator_cpu_policy(
+            keysearcher::resolve_executor_specs(
+                fpga_selection, {}, 1U, false),
+            {"fpga-fpga-a"});
     if (fpga_executors.size() != 1U ||
         fpga_executors[0].instance_name != "fpga-fpga-a" ||
         fpga_executors[0].backend_kind != keysearcher::BackendKind::fpga ||
         !fpga_executors[0].fpga ||
         fpga_executors[0].fpga->endpoint != "/dev/serial/by-id/example") {
         std::cerr << "FPGA configuration did not produce a stable executor\n";
+        return EXIT_FAILURE;
+    }
+    keysearcher::ExecutorSelection explicit_cpu_with_fpga = fpga_selection;
+    explicit_cpu_with_fpga.require_cpu = true;
+    const std::vector<keysearcher::ExecutorSpec> mixed_fpga =
+        keysearcher::apply_accelerator_cpu_policy(
+            keysearcher::resolve_executor_specs(
+                explicit_cpu_with_fpga, {}, 2U, true),
+            {"fpga-fpga-a"});
+    if (mixed_fpga.size() != 2U ||
+        mixed_fpga[0].backend_kind != keysearcher::BackendKind::cpu ||
+        mixed_fpga[1].backend_kind != keysearcher::BackendKind::fpga) {
+        std::cerr << "explicit CPU request did not override FPGA preference\n";
         return EXIT_FAILURE;
     }
     keysearcher::ExecutorSelection duplicate_fpga = fpga_selection;

@@ -295,17 +295,20 @@ available, it reserves one logical processor instead; a single-core system
 still receives one worker thread. Hybrid performance/economy cores are counted
 as physical cores and left to the operating-system scheduler rather than being
 pinned by the client. Explicit options always override this policy.
-A bounded startup benchmark admits an automatically selected CPU only
-when the aggregate rate across its configured threads is at least 50,000
-candidates/s. `--cpu-min-rate N` changes that aggregate threshold; zero disables
-it. This lets a many-core CPU with slower individual cores qualify on useful
-total throughput. Explicit CPU selection and CPU-specific options make the CPU
-required, so a below-threshold result is a clear startup error rather than a
-silent omission.
+A CPU executor is selected automatically only when no selected GPU or
+configured FPGA backend initializes successfully. Accelerator search typically
+dominates the same host's CPU throughput, so running both by default consumes
+additional power for little extra campaign progress. Any CPU-specific option
+explicitly keeps the CPU alongside accelerators. A bounded startup benchmark
+then requires an automatically selected CPU to sustain at least 50,000
+candidates/s across its configured threads. `--cpu-min-rate N` changes that
+aggregate threshold; zero disables it. Explicit CPU selection and CPU-specific
+options make the CPU required, so a below-threshold result is a clear startup
+error rather than a silent omission.
 
-To run CPU and every discovered GPU concurrently as executors belonging to the
-same node, use an owner-only state directory. One or more FPGAs can be added
-explicitly to the same invocation:
+To override the power-conscious default and run CPU and accelerators
+concurrently, supply a CPU-specific option and use an owner-only state
+directory. One or more FPGAs can be added explicitly to the same invocation:
 
 ```sh
 mkdir -m 700 "$HOME/.local/state/keysearcher/node"
@@ -320,14 +323,14 @@ mkdir -m 700 "$HOME/.local/state/keysearcher/node"
 The directory contains one fixed-format `node.identity` file and an independent
 SQLite database for each executor. This lets executors run concurrently and
 recover assignments independently without registering separate node UUIDs.
-GPU discovery is permissive: a missing runtime or a host with no supported GPU
-does not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
+GPU discovery and initialization are permissive: a missing runtime, an unusable
+device or a host with no supported GPU retains the CPU fallback. Use
+`--no-gpus` to disable discovery, repeated
 `--gpu STABLE-ID` options to select named devices (including stable IDs issued
 by HIP and SYCL providers), or `--require-gpu` to make an empty selection fatal.
-Use `--no-cpu` to run only the selected GPU and FPGA executors. CPU-specific
-options cannot be combined with `--no-cpu`; `--cpu-threads` remains a thread
-count in the range 1 through 256 rather than using zero as a second disable
-mechanism.
+Use `--no-cpu` to prohibit even the CPU fallback. CPU-specific options cannot
+be combined with `--no-cpu`; `--cpu-threads` remains a thread count in the range
+1 through 256 rather than using zero as a second disable mechanism.
 `--list-devices` prints a labelled table of provider kinds, stable IDs and
 device names without registering a node, and does not require server or state
 arguments. The legacy `--backend cuda`
