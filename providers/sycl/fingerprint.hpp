@@ -40,6 +40,8 @@ NonUniqueDeviceClass non_unique_device_class(
 std::array<std::uint8_t, 32> sha256(std::string_view input);
 std::string configuration_fingerprint(std::string_view driver_version,
                                       NonUniqueDeviceClass device_class,
-                                      std::uint32_t work_group_size);
+                                      std::uint32_t work_group_size,
+                                      std::string_view kernel_variant =
+                                          "production-private-wg128");
 
 }  // namespace keysearcher::sycl_provider

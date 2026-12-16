@@ -260,7 +260,42 @@ private:
     Value* pointer_;
 };
 
-class FibreSearchKernel;
+class PrivateFibreSearchKernel;
+template <std::uint32_t WorkGroupSize>
+class LocalFibreSearchKernel;
+
+constexpr std::array<PerformanceVariant, 4> kPerformanceVariants{{
+    {KernelVariant::production_private_128,
+     "production-private-wg128", "Private key planes, work-group 128",
+     128U, true},
+    {KernelVariant::slm_plane_major_64,
+     "slm-plane-major-wg64", "Plane-major local key planes, work-group 64",
+     64U, false},
+    {KernelVariant::slm_plane_major_128,
+     "slm-plane-major-wg128", "Plane-major local key planes, work-group 128",
+     128U, false},
+    {KernelVariant::slm_plane_major_256,
+     "slm-plane-major-wg256", "Plane-major local key planes, work-group 256",
+     256U, false},
+}};
+
+const PerformanceVariant& variant_configuration(KernelVariant variant)
+{
+    for (const PerformanceVariant& configuration : kPerformanceVariants) {
+        if (configuration.kernel == variant) {
+            return configuration;
+        }
+    }
+    throw std::invalid_argument("unknown SYCL kernel variant");
+}
+
+std::size_t required_local_memory(const PerformanceVariant& variant)
+{
+    if (variant.kernel == KernelVariant::production_private_128) {
+        return 0U;
+    }
+    return 56U * variant.work_group_size * sizeof(std::uint32_t);
+}
 
 /* Return the index of the least-significant set bit. The search kernel calls
  * this helper only while its active-lane mask is non-zero. */
@@ -273,7 +308,7 @@ std::uint32_t first_set_bit(std::uint32_t value)
     return bit;
 }
 
-struct FibreSearchOperation {
+struct FibreKernelInputs {
     const gpu::FibreWork* work;
     const std::uint16_t* pair_choices;
     const std::uint8_t* round_rotations;
@@ -281,6 +316,84 @@ struct FibreSearchOperation {
     const std::uint8_t* target;
     std::uint32_t* match_count;
     gpu::FibreMatch* matches;
+    std::size_t logical_work_items;
+};
+
+template <std::uint32_t WorkGroupSize>
+class LocalKeyPlanes {
+public:
+    LocalKeyPlanes(
+        sycl::local_accessor<std::uint32_t, 1> storage,
+        std::size_t local_index)
+        : storage_(storage), local_index_(local_index)
+    {
+    }
+
+    std::uint32_t& operator[](std::size_t plane) const
+    {
+        /* Plane-major layout gives adjacent work-items adjacent addresses for
+         * every key-plane access. No barrier is needed: a work-item owns one
+         * column for the complete kernel invocation. */
+        return storage_[plane * WorkGroupSize + local_index_];
+    }
+
+private:
+    sycl::local_accessor<std::uint32_t, 1> storage_;
+    std::size_t local_index_;
+};
+
+template <typename KeyPlanes>
+void search_fibre_segment(const FibreKernelInputs& inputs,
+                          std::size_t global_index,
+                          KeyPlanes key_planes)
+{
+    /* The complete search is shared by private and local-memory ownership
+     * policies. KeyPlanes deliberately requires only indexed read/write
+     * access, keeping storage policy out of the cryptographic implementation. */
+    if (global_index >= inputs.logical_work_items) {
+        return;
+    }
+    const std::size_t record_index = global_index / kWorkItemsPerRecord;
+    const std::uint32_t segment = static_cast<std::uint32_t>(
+        global_index % kWorkItemsPerRecord);
+    const gpu::FibreWork record = inputs.work[record_index];
+    const std::uint32_t first_local = segment * kCandidatesPerWorkItem;
+    if (first_local >= record.candidate_count) {
+        return;
+    }
+
+    std::uint32_t data[8][8];
+    std::uint32_t active = SyclBitsliceCore::bitslice_load_fibre_group(
+        record, inputs.pair_choices, first_local, key_planes, data);
+    active = SyclBitsliceCore::bitslice_finish_after_first_round(
+        key_planes, data, active, true, inputs.round_rotations,
+        inputs.round_modes, inputs.target);
+    while (active != 0U) {
+        const std::uint32_t lane = first_set_bit(active);
+        std::uint8_t key[7];
+        SyclBitsliceCore::bitslice_unpack_fibre_key(
+            record, inputs.pair_choices, first_local + lane, key);
+
+        sycl::atomic_ref<std::uint32_t,
+                         sycl::memory_order::relaxed,
+                         sycl::memory_scope::device,
+                         sycl::access::address_space::global_space>
+            counter(*inputs.match_count);
+        const std::uint32_t slot = counter.fetch_add(1U);
+        if (slot < static_cast<std::uint32_t>(gpu::kFibreMatchCapacity)) {
+            inputs.matches[slot].group = record.group;
+            inputs.matches[slot].candidate = record.first_candidate +
+                                             first_local + lane;
+            for (unsigned byte = 0U; byte < 7U; ++byte) {
+                inputs.matches[slot].key[byte] = key[byte];
+            }
+        }
+        active &= active - 1U;
+    }
+}
+
+struct PrivateFibreSearchOperation {
+    FibreKernelInputs inputs;
 
     /* One work-item owns one 32-candidate segment. A fixed group of 128
      * work-items therefore covers the scheduler's largest 4096-candidate
@@ -288,67 +401,89 @@ struct FibreSearchOperation {
     void operator()(sycl::nd_item<1> item) const
     {
         const std::size_t global_index = item.get_global_linear_id();
-        const std::size_t record_index = global_index / kWorkItemsPerRecord;
-        const std::uint32_t segment = static_cast<std::uint32_t>(
-            global_index % kWorkItemsPerRecord);
-        const gpu::FibreWork record = work[record_index];
-        const std::uint32_t first_local = segment * kCandidatesPerWorkItem;
-        if (first_local >= record.candidate_count) {
-            return;
-        }
-
         std::uint32_t key_planes[56];
-        std::uint32_t data[8][8];
-        std::uint32_t active = SyclBitsliceCore::bitslice_load_fibre_group(
-            record, pair_choices, first_local, key_planes, data);
-        active = SyclBitsliceCore::bitslice_finish_after_first_round(
-            key_planes, data, active, true, round_rotations, round_modes, target);
-        while (active != 0U) {
-            const std::uint32_t lane = first_set_bit(active);
-            std::uint8_t key[7];
-            SyclBitsliceCore::bitslice_unpack_fibre_key(
-                record, pair_choices, first_local + lane, key);
-
-            sycl::atomic_ref<std::uint32_t,
-                             sycl::memory_order::relaxed,
-                             sycl::memory_scope::device,
-                             sycl::access::address_space::global_space>
-                counter(*match_count);
-            const std::uint32_t slot = counter.fetch_add(1U);
-            if (slot < static_cast<std::uint32_t>(gpu::kFibreMatchCapacity)) {
-                matches[slot].group = record.group;
-                matches[slot].candidate = record.first_candidate +
-                                          first_local + lane;
-                for (unsigned byte = 0U; byte < 7U; ++byte) {
-                    matches[slot].key[byte] = key[byte];
-                }
-            }
-            active &= active - 1U;
-        }
+        search_fibre_segment(inputs, global_index, key_planes);
     }
 };
 
-class FibreCommandGroup {
+template <std::uint32_t WorkGroupSize>
+struct LocalFibreSearchOperation {
+    FibreKernelInputs inputs;
+    sycl::local_accessor<std::uint32_t, 1> key_plane_storage;
+
+    void operator()(sycl::nd_item<1> item) const
+    {
+        const std::size_t global_index = item.get_global_linear_id();
+        LocalKeyPlanes<WorkGroupSize> key_planes(
+            key_plane_storage, item.get_local_linear_id());
+        search_fibre_segment(inputs, global_index, key_planes);
+    }
+};
+
+class PrivateFibreCommandGroup {
 public:
-    FibreCommandGroup(FibreSearchOperation operation, std::size_t global_size)
-        : operation_(operation), global_size_(global_size)
+    PrivateFibreCommandGroup(FibreKernelInputs inputs, std::size_t global_size)
+        : inputs_(inputs), global_size_(global_size)
     {
     }
 
     void operator()(sycl::handler& handler) const
     {
-        handler.parallel_for<FibreSearchKernel>(
-            sycl::nd_range<1>(global_size_,
-                              gpu::kSyclExecutionProfile.work_group_size),
-            operation_);
+        handler.parallel_for<PrivateFibreSearchKernel>(
+            sycl::nd_range<1>(global_size_, 128U),
+            PrivateFibreSearchOperation{inputs_});
     }
 
 private:
-    FibreSearchOperation operation_;
+    FibreKernelInputs inputs_;
     std::size_t global_size_;
 };
 
+template <std::uint32_t WorkGroupSize>
+class LocalFibreCommandGroup {
+public:
+    LocalFibreCommandGroup(FibreKernelInputs inputs, std::size_t global_size)
+        : inputs_(inputs), global_size_(global_size)
+    {
+    }
+
+    void operator()(sycl::handler& handler) const
+    {
+        sycl::local_accessor<std::uint32_t, 1> key_plane_storage(
+            sycl::range<1>(56U * WorkGroupSize), handler);
+        handler.parallel_for<LocalFibreSearchKernel<WorkGroupSize>>(
+            sycl::nd_range<1>(global_size_, WorkGroupSize),
+            LocalFibreSearchOperation<WorkGroupSize>{
+                inputs_, key_plane_storage});
+    }
+
+private:
+    FibreKernelInputs inputs_;
+    std::size_t global_size_;
+};
+
+std::size_t round_up(std::size_t value, std::size_t alignment)
+{
+    return ((value + alignment - 1U) / alignment) * alignment;
+}
+
 }  // namespace
+
+const std::array<PerformanceVariant, 4>& performance_variants() noexcept
+{
+    return kPerformanceVariants;
+}
+
+const PerformanceVariant* find_performance_variant(
+    std::string_view id) noexcept
+{
+    for (const PerformanceVariant& variant : kPerformanceVariants) {
+        if (variant.id == id) {
+            return &variant;
+        }
+    }
+    return nullptr;
+}
 
 DiscoveryResult discover_devices()
 {
@@ -369,8 +504,9 @@ DiscoveryResult discover_devices()
 
 class SyclBackend::Implementation {
 public:
-    explicit Implementation(std::uint32_t provider_index)
+    Implementation(std::uint32_t provider_index, KernelVariant variant)
         : device_(select_device(provider_index)),
+          variant_(variant_configuration(variant)),
           asynchronous_errors_(std::make_shared<AsyncErrors>()),
           queue_(device_.device, AsyncHandler(asynchronous_errors_),
                  sycl::property_list{sycl::property::queue::in_order{}}),
@@ -381,14 +517,25 @@ public:
           fingerprint_(sycl_provider::configuration_fingerprint(
               device_.driver_version,
               non_unique_device_class(device_.identity),
-              gpu::kSyclExecutionProfile.work_group_size))
+              variant_.work_group_size,
+              variant_.id))
     {
         const std::size_t maximum_work_group =
             device_.device.get_info<sycl::info::device::max_work_group_size>();
-        if (maximum_work_group <
-            gpu::kSyclExecutionProfile.work_group_size) {
+        if (maximum_work_group < variant_.work_group_size) {
             throw std::runtime_error(
-                "Intel GPU maximum work-group size is below 128");
+                "Intel GPU maximum work-group size is below the selected "
+                "variant's requirement of " +
+                std::to_string(variant_.work_group_size));
+        }
+        const std::size_t available_local_memory =
+            device_.device.get_info<sycl::info::device::local_mem_size>();
+        const std::size_t variant_local_memory = required_local_memory(variant_);
+        if (available_local_memory < variant_local_memory) {
+            throw std::runtime_error(
+                "Intel GPU local memory is below the selected variant's "
+                "requirement of " + std::to_string(variant_local_memory) +
+                " bytes");
         }
         queue_.memcpy(pair_choices_.get(), domain_.pair_choices.data(),
                       domain_.pair_choices.size() * sizeof(std::uint16_t));
@@ -535,13 +682,15 @@ private:
             queue_.memcpy(device_work.get(), work.data(),
                           work.size() * sizeof(gpu::FibreWork));
             queue_.memcpy(device_match_count.get(), &zero, sizeof(zero));
-            const std::size_t global_size = work.size() * kWorkItemsPerRecord;
-            const FibreSearchOperation operation{
+            const std::size_t logical_work_items =
+                work.size() * kWorkItemsPerRecord;
+            const FibreKernelInputs inputs{
                 device_work.get(), pair_choices_.get(), round_rotations_.get(),
                 round_modes_.get(), device_target.get(),
                 device_match_count.get(), device_matches.get(),
+                logical_work_items,
             };
-            queue_.submit(FibreCommandGroup(operation, global_size));
+            submit_fibre_kernel(inputs);
             wait("execute SYCL fibre kernel");
 
             std::uint32_t match_count = 0U;
@@ -592,7 +741,28 @@ private:
         return SearchResult{candidates_tested, candidates_found};
     }
 
+    void submit_fibre_kernel(const FibreKernelInputs& inputs)
+    {
+        const std::size_t global_size = round_up(
+            inputs.logical_work_items, variant_.work_group_size);
+        switch (variant_.kernel) {
+        case KernelVariant::production_private_128:
+            queue_.submit(PrivateFibreCommandGroup(inputs, global_size));
+            break;
+        case KernelVariant::slm_plane_major_64:
+            queue_.submit(LocalFibreCommandGroup<64U>(inputs, global_size));
+            break;
+        case KernelVariant::slm_plane_major_128:
+            queue_.submit(LocalFibreCommandGroup<128U>(inputs, global_size));
+            break;
+        case KernelVariant::slm_plane_major_256:
+            queue_.submit(LocalFibreCommandGroup<256U>(inputs, global_size));
+            break;
+        }
+    }
+
     NativeDevice device_;
+    PerformanceVariant variant_;
     std::shared_ptr<AsyncErrors> asynchronous_errors_;
     sycl::queue queue_;
     gpu::FibreDomain domain_;
@@ -602,8 +772,9 @@ private:
     std::string fingerprint_;
 };
 
-SyclBackend::SyclBackend(std::uint32_t provider_index) try
-    : implementation_(std::make_unique<Implementation>(provider_index))
+SyclBackend::SyclBackend(std::uint32_t provider_index,
+                         KernelVariant variant) try
+    : implementation_(std::make_unique<Implementation>(provider_index, variant))
 {
 } catch (const sycl::exception& error) {
     throw std::runtime_error("create SYCL backend: " + sycl_error(error));

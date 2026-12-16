@@ -9,6 +9,7 @@
 
 #include <keysearcher/cmd05.hpp>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -39,6 +40,29 @@ struct SearchResult {
     std::uint64_t candidates_found;
 };
 
+/* Performance variants are diagnostic-only kernel configurations. Campaign
+ * work always constructs the production variant through the ordinary provider
+ * ABI; the optional performance sidecar may construct the alternatives for
+ * correctness qualification and measurement. */
+enum class KernelVariant : std::uint32_t {
+    production_private_128,
+    slm_plane_major_64,
+    slm_plane_major_128,
+    slm_plane_major_256,
+};
+
+struct PerformanceVariant {
+    KernelVariant kernel;
+    std::string_view id;
+    std::string_view display_name;
+    std::uint32_t work_group_size;
+    bool production;
+};
+
+const std::array<PerformanceVariant, 4>& performance_variants() noexcept;
+const PerformanceVariant* find_performance_variant(
+    std::string_view id) noexcept;
+
 using CandidateCallback = std::function<bool(const cmd05::Key&)>;
 using ProgressCallback = std::function<bool(std::uint64_t)>;
 using BatchCallback = std::function<bool()>;
@@ -55,7 +79,9 @@ DiscoveryResult discover_devices();
 
 class SyclBackend {
 public:
-    explicit SyclBackend(std::uint32_t provider_index);
+    explicit SyclBackend(
+        std::uint32_t provider_index,
+        KernelVariant variant = KernelVariant::production_private_128);
     ~SyclBackend();
     SyclBackend(const SyclBackend&) = delete;
     SyclBackend& operator=(const SyclBackend&) = delete;

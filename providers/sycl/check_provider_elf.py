@@ -22,7 +22,10 @@ def main() -> int:
     exported_names = {
         line.split()[-1] for line in exports.splitlines() if line.split()
     }
-    expected = {"keysearcher_gpu_provider_query"}
+    expected = {
+        "keysearcher_gpu_performance_provider_query",
+        "keysearcher_gpu_provider_query",
+    }
     if exported_names != expected:
         print(
             f"unexpected provider exports: {sorted(exported_names)}",
