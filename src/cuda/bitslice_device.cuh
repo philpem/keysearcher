@@ -12,6 +12,7 @@ namespace keysearcher::cuda {
 
 struct CudaBitslicePrimitive {
     using Word = std::uint32_t;
+    static constexpr bool kTernaryIsNative = true;
 
     template <std::uint8_t TruthTable>
     __device__ __forceinline__ static Word ternary(

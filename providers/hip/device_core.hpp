@@ -16,6 +16,7 @@ namespace keysearcher::hip_provider {
 
 struct HipBitslicePrimitive {
     using Word = std::uint32_t;
+    static constexpr bool kTernaryIsNative = false;
 
     template <std::uint8_t TruthTable>
     __device__ __forceinline__ static Word ternary(

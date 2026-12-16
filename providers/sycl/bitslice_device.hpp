@@ -13,6 +13,7 @@ namespace keysearcher::sycl_provider {
 
 struct SyclBitslicePrimitive {
     using Word = std::uint32_t;
+    static constexpr bool kTernaryIsNative = false;
 
     template <std::uint8_t TruthTable>
     static inline Word ternary(Word input2, Word input1, Word input0)

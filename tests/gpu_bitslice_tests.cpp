@@ -1,14 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Host compilation and fixed-vector check for the provider-neutral bitsliced
- * core. The simple ternary policy is intentionally independent of CUDA and
- * proves that the shared algorithm has no vendor-language dependency.
+ * Host compilation, generated-network truth-table checks and a fixed-vector
+ * check for the provider-neutral bitsliced core. The simple ternary policy is
+ * intentionally independent of CUDA and proves that the shared algorithm has
+ * no vendor-language dependency.
  */
 #include "gpu/fibre_schedule.hpp"
 
 #include <keysearcher/cmd05.hpp>
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -17,6 +19,7 @@ namespace {
 
 struct PortablePrimitive {
     using Word = std::uint32_t;
+    static constexpr bool kTernaryIsNative = false;
 
     template <std::uint8_t TruthTable>
     static inline Word ternary(Word input2, Word input1, Word input0)
@@ -34,6 +37,23 @@ struct PortablePrimitive {
     }
 };
 
+/* Compile the generated composite networks independently of BitsliceCore so
+ * their complete ten-input truth tables can be checked directly. */
+struct CompositeNetworkVerifier {
+    using Word = std::uint32_t;
+
+    template <std::uint8_t TruthTable>
+    static Word ternary(Word input2, Word input1, Word input0)
+    {
+        return PortablePrimitive::ternary<TruthTable>(
+            input2, input1, input0);
+    }
+
+#define KEYSEARCHER_GPU_DEVICE_INLINE inline
+#include "gpu/bitslice_composite_sbox_networks.inc"
+#undef KEYSEARCHER_GPU_DEVICE_INLINE
+};
+
 }  // namespace
 
 #define KEYSEARCHER_GPU_DEVICE_INLINE inline
@@ -46,7 +66,12 @@ struct PortablePrimitive {
 
 namespace {
 
-using PortableCore = keysearcher::gpu::BitsliceCore<PortablePrimitive>;
+/* Exercise both cost policies with the same portable primitive. CUDA selects
+ * the composite path; HIP and SYCL retain the explicit-select path. */
+using PortableCompositeCore =
+    keysearcher::gpu::BitsliceCore<PortablePrimitive, true>;
+using PortableExplicitSelectCore =
+    keysearcher::gpu::BitsliceCore<PortablePrimitive, false>;
 
 constexpr std::uint8_t kRoundRotations[24] = {
     1, 6, 2, 5, 1, 4, 0, 3, 6, 4, 0, 2,
@@ -58,7 +83,60 @@ constexpr std::uint8_t kRoundModes[24] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0xE1,
 };
 
-bool check_target(const keysearcher::cmd05::Output& target,
+bool composite_sbox_reference(std::uint64_t table, unsigned raw_input)
+{
+    std::array<unsigned, 10> bit{};
+    for (unsigned index = 0; index < bit.size(); ++index)
+        bit[index] = (raw_input >> index) & 1U;
+
+    const unsigned input1 = bit[1] != 0U ? bit[2] : bit[3];
+    const unsigned input4 = bit[6] != 0U ? bit[7] : bit[8];
+    const unsigned sbox_index = bit[0] | (input1 << 1U) |
+        (bit[4] << 2U) | (bit[5] << 3U) | (input4 << 4U) |
+        (bit[9] << 5U);
+    return ((table >> sbox_index) & 1U) != 0U;
+}
+
+using CompositeSbox = std::uint32_t (*)(
+    std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+    std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+    std::uint32_t, std::uint32_t);
+
+bool check_composite_sbox(const char* name, std::uint64_t table,
+                          CompositeSbox function)
+{
+    for (unsigned raw_input = 0; raw_input < 1024U; ++raw_input) {
+        std::array<std::uint32_t, 10> input{};
+        for (unsigned index = 0; index < input.size(); ++index) {
+            input[index] = 0U - ((raw_input >> index) & 1U);
+        }
+
+        const std::uint32_t actual = function(
+            input[0], input[1], input[2], input[3], input[4],
+            input[5], input[6], input[7], input[8], input[9]);
+        const bool expected = composite_sbox_reference(table, raw_input);
+        if (((actual & 1U) != 0U) != expected) {
+            std::cerr << name << " mismatch for raw input 0x" << std::hex
+                      << raw_input << ": expected " << expected
+                      << ", actual " << (actual & 1U) << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+bool check_composite_sboxes()
+{
+    return check_composite_sbox(
+               "composite S-box 1", UINT64_C(0xDE21F58480BF0B76),
+               CompositeNetworkVerifier::bitslice_composite_sbox1) &&
+        check_composite_sbox(
+               "composite S-box 2", UINT64_C(0x4E8D36B867946279),
+               CompositeNetworkVerifier::bitslice_composite_sbox2);
+}
+
+template <typename Core>
+bool check_target(const char* path, const keysearcher::cmd05::Output& target,
                   std::uint32_t expected_matches)
 {
     constexpr std::uint64_t kGroup = UINT64_C(0x12F684C26);
@@ -78,16 +156,16 @@ bool check_target(const keysearcher::cmd05::Output& target,
 
     std::uint32_t key_planes[56]{};
     std::uint32_t data[8][8]{};
-    const std::uint32_t valid = PortableCore::bitslice_load_fibre_group(
+    const std::uint32_t valid = Core::bitslice_load_fibre_group(
         work, domain.pair_choices.data(), 0, key_planes, data);
     const std::uint32_t matches =
-        PortableCore::bitslice_finish_after_first_round(
+        Core::bitslice_finish_after_first_round(
             key_planes, data, valid, true, kRoundRotations, kRoundModes,
             target.data());
     if (valid != UINT32_MAX || matches != expected_matches) {
-        std::cerr << "portable GPU lane result mismatch: expected 0x"
-                  << std::hex << expected_matches << ", actual 0x" << matches
-                  << '\n';
+        std::cerr << path << " portable GPU lane result mismatch: expected 0x"
+                  << std::hex << expected_matches << ", actual 0x"
+                  << matches << '\n';
         return false;
     }
     return true;
@@ -105,7 +183,13 @@ int main()
         keysearcher::cmd05::transform(key);
     keysearcher::cmd05::Output negative = positive;
     negative[0] ^= 1U;
-    return check_target(positive, 1U << kTargetLane) &&
-                   check_target(negative, 0U)
-        ? EXIT_SUCCESS : EXIT_FAILURE;
+    const bool success = check_composite_sboxes() &&
+        check_target<PortableCompositeCore>(
+            "composite", positive, 1U << kTargetLane) &&
+        check_target<PortableCompositeCore>("composite", negative, 0U) &&
+        check_target<PortableExplicitSelectCore>(
+            "explicit-select", positive, 1U << kTargetLane) &&
+        check_target<PortableExplicitSelectCore>(
+            "explicit-select", negative, 0U);
+    return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }
