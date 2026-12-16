@@ -78,6 +78,10 @@ struct ExecutorRun {
     std::shared_ptr<std::atomic<bool>> profile_link_claimed;
     bool register_only;
     bool once;
+    /* Accelerator initialization is completed before applying the automatic
+     * CPU fallback policy. The first attempt consumes that backend; retries
+     * construct a fresh instance through the normal provider path. */
+    std::unique_ptr<keysearcher::SearchBackend> initial_backend;
 };
 
 enum class ExecutorOutcome {
@@ -130,7 +134,7 @@ void report_shutdown_complete(keysearcher::OperatorLog& log)
     }
 }
 
-bool run_executor_attempt(const ExecutorRun& run,
+bool run_executor_attempt(ExecutorRun& run,
                           ExecutorFailurePolicy& failure_policy)
 {
     keysearcher::OperatorLog& log = *run.log;
@@ -140,7 +144,11 @@ bool run_executor_attempt(const ExecutorRun& run,
     {
         BackendOperationWatchdog diagnostic_watchdog(
             log, context, "Backend startup and diagnostics");
-        backend = make_backend(run.executor, *run.gpu_providers);
+        if (run.initial_backend) {
+            backend = std::move(run.initial_backend);
+        } else {
+            backend = make_backend(run.executor, *run.gpu_providers);
+        }
         report_fpga_telemetry(log, run.executor, run.presentation, *backend);
         report_gpu_policy_and_telemetry(
             log, run.executor, run.presentation, *backend);
@@ -322,7 +330,7 @@ ExecutorOutcome stopped_executor_outcome(ExecutorRecoveryAction recovery)
     throw std::logic_error("retry action does not stop an executor");
 }
 
-ExecutorOutcome run_executor(const ExecutorRun& run)
+ExecutorOutcome run_executor(ExecutorRun run)
 {
     ExecutorFailurePolicy failure_policy;
     for (;;) {
@@ -362,17 +370,97 @@ ExecutorOutcome run_executor(const ExecutorRun& run)
     }
 }
 
+struct PreparedCampaignExecutors {
+    std::vector<ExecutorSpec> specs;
+    std::vector<std::unique_ptr<keysearcher::SearchBackend>> initial_backends;
+};
+
+struct InitializedAccelerator {
+    std::string instance_name;
+    std::unique_ptr<keysearcher::SearchBackend> backend;
+};
+
+/* Initialize accelerator mechanisms before deciding whether automatic CPU
+ * search is needed. Successfully created backends are retained for their first
+ * executor attempt, avoiding a second device open and preserving the exact
+ * initialization result on which the selection decision was based. */
+PreparedCampaignExecutors prepare_campaign_executors(
+    keysearcher::OperatorLog& log, const std::vector<ExecutorSpec>& candidates,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers)
+{
+    std::vector<std::string> initialized_accelerators;
+    std::vector<InitializedAccelerator> initialized_backends;
+    initialized_backends.reserve(candidates.size());
+
+    for (const ExecutorSpec& candidate : candidates) {
+        if (candidate.backend_kind == BackendKind::cpu) {
+            continue;
+        }
+        try {
+            const ExecutorPresentation presentation =
+                describe_executor(candidate, discovered_gpus);
+            log.status(presentation.display_name, "Initializing accelerator...");
+            initialized_backends.push_back(InitializedAccelerator{
+                candidate.instance_name,
+                make_backend(candidate, gpu_providers),
+            });
+            initialized_accelerators.push_back(candidate.instance_name);
+        } catch (const std::exception& error) {
+            const ExecutorPresentation presentation =
+                describe_executor(candidate, discovered_gpus);
+            log.warning(
+                presentation.display_name,
+                "Accelerator initialization failed; the CPU fallback remains "
+                "eligible when configured, and this executor will retry "
+                "under the normal recovery policy. Details: " +
+                    std::string(error.what()));
+        }
+    }
+
+    PreparedCampaignExecutors prepared;
+    prepared.specs = keysearcher::apply_accelerator_cpu_policy(
+        candidates, initialized_accelerators);
+    prepared.initial_backends.reserve(prepared.specs.size());
+    for (const ExecutorSpec& selected : prepared.specs) {
+        std::unique_ptr<keysearcher::SearchBackend> backend;
+        for (InitializedAccelerator& initialized : initialized_backends) {
+            if (initialized.instance_name == selected.instance_name) {
+                backend = std::move(initialized.backend);
+                break;
+            }
+        }
+        prepared.initial_backends.push_back(std::move(backend));
+    }
+    return prepared;
+}
+
 void report_campaign_configuration(keysearcher::OperatorLog& log,
                                    const Options& options,
-                                   std::size_t executor_count)
+                                   const std::vector<ExecutorSpec>& executors)
 {
     log.status("Server: " + options.server);
     const std::filesystem::path& state_location = options.state_path.empty()
         ? options.state_directory
         : options.state_path;
     log.status("State: " + state_location.string());
-    log.status("Selected " + std::to_string(executor_count) + " executor" +
-               (executor_count == 1U ? "." : "s."));
+    log.status("Selected " + std::to_string(executors.size()) + " executor" +
+               (executors.size() == 1U ? "." : "s."));
+
+    bool cpu_selected = false;
+    bool accelerator_selected = false;
+    for (const ExecutorSpec& executor : executors) {
+        cpu_selected = cpu_selected ||
+            executor.backend_kind == BackendKind::cpu;
+        accelerator_selected = accelerator_selected ||
+            executor.backend_kind != BackendKind::cpu;
+    }
+    if (options.executor_selection.enable_cpu && !cpu_selected &&
+        accelerator_selected) {
+        log.status(
+            "Host CPU omitted because an accelerator initialized. Supply a "
+            "CPU-specific option to run both.");
+    }
 }
 
 
@@ -384,14 +472,15 @@ bool run_campaign(
     const std::vector<DiscoveredGpu>& discovered_gpus,
     const GpuProviderRegistry& gpu_providers)
 {
-    if (!options.state_path.empty() && executor_specs.size() != 1U) {
+    const CurlRuntime curl_runtime;
+    keysearcher::platform::install_shutdown_handlers();
+    PreparedCampaignExecutors prepared = prepare_campaign_executors(
+        log, executor_specs, discovered_gpus, gpu_providers);
+    if (!options.state_path.empty() && prepared.specs.size() != 1U) {
         throw std::invalid_argument(
             "multiple executors require --state-dir instead of --state");
     }
-
-    const CurlRuntime curl_runtime;
-    keysearcher::platform::install_shutdown_handlers();
-    report_campaign_configuration(log, options, executor_specs.size());
+    report_campaign_configuration(log, options, prepared.specs);
     const auto profile_link_claimed =
         std::make_shared<std::atomic<bool>>(false);
 
@@ -399,14 +488,15 @@ bool run_campaign(
         const ExecutorOutcome outcome = run_executor(ExecutorRun{
             options.server,
             options.state_path,
-            executor_specs.front(),
-            describe_executor(executor_specs.front(), discovered_gpus),
+            prepared.specs.front(),
+            describe_executor(prepared.specs.front(), discovered_gpus),
             &gpu_providers,
             &log,
             std::nullopt,
             profile_link_claimed,
             options.register_only,
             options.once,
+            std::move(prepared.initial_backends.front()),
         });
         report_shutdown_complete(log);
         return outcome == ExecutorOutcome::admitted;
@@ -419,9 +509,10 @@ bool run_campaign(
     log.status("Node UUID: " + node.node_id + ".");
 
     std::vector<std::future<ExecutorOutcome>> executors;
-    executors.reserve(executor_specs.size());
-    for (const keysearcher::ExecutorSpec& executor : executor_specs) {
-        const ExecutorRun run{
+    executors.reserve(prepared.specs.size());
+    for (std::size_t index = 0; index < prepared.specs.size(); ++index) {
+        const keysearcher::ExecutorSpec& executor = prepared.specs[index];
+        ExecutorRun run{
             options.server,
             options.state_directory /
                 ("executor-" + executor.instance_name + ".db"),
@@ -433,8 +524,10 @@ bool run_campaign(
             profile_link_claimed,
             options.register_only,
             options.once,
+            std::move(prepared.initial_backends[index]),
         };
-        executors.push_back(std::async(std::launch::async, run_executor, run));
+        executors.push_back(
+            std::async(std::launch::async, run_executor, std::move(run)));
     }
 
     bool failed = false;
@@ -449,7 +542,7 @@ bool run_campaign(
             }
         } catch (const std::exception& error) {
             failed = true;
-            log.error(executor_specs[index].instance_name, error.what());
+            log.error(prepared.specs[index].instance_name, error.what());
         }
     }
     if (!failed && admitted == 0U) {

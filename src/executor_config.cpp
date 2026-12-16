@@ -155,6 +155,18 @@ void validate_stable_id(std::string_view stable_id)
     validate_filename_component(stable_id, "discovered GPU stable ID");
 }
 
+bool contains_accelerator(
+    const std::vector<ExecutorSpec>& candidates, std::string_view name)
+{
+    for (const ExecutorSpec& candidate : candidates) {
+        if (candidate.backend_kind != BackendKind::cpu &&
+            candidate.instance_name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 std::vector<ExecutorSpec> resolve_executor_specs(
@@ -252,6 +264,44 @@ std::vector<ExecutorSpec> resolve_executor_specs(
         throw std::invalid_argument("executor selection produced no usable devices");
     }
     return executors;
+}
+
+std::vector<ExecutorSpec> apply_accelerator_cpu_policy(
+    const std::vector<ExecutorSpec>& candidates,
+    const std::vector<std::string>& initialized_accelerator_names)
+{
+    for (std::size_t index = 0; index < initialized_accelerator_names.size();
+         ++index) {
+        const std::string& name = initialized_accelerator_names[index];
+        if (!contains_accelerator(candidates, name)) {
+            throw std::invalid_argument(
+                "initialized accelerator is not an executor candidate: " + name);
+        }
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            if (initialized_accelerator_names[previous] == name) {
+                throw std::invalid_argument(
+                    "initialized accelerator list contains a duplicate: " +
+                    name);
+            }
+        }
+    }
+
+    const bool accelerator_initialized =
+        !initialized_accelerator_names.empty();
+    std::vector<ExecutorSpec> selected;
+    for (const ExecutorSpec& candidate : candidates) {
+        if (candidate.backend_kind == BackendKind::cpu) {
+            if (candidate.required || !accelerator_initialized) {
+                selected.push_back(candidate);
+            }
+            continue;
+        }
+        selected.push_back(candidate);
+    }
+    if (selected.empty()) {
+        throw std::invalid_argument("executor selection produced no usable devices");
+    }
+    return selected;
 }
 
 }  // namespace keysearcher
