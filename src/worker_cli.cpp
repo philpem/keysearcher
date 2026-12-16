@@ -73,6 +73,11 @@ void configure_qualification_selection(Options& options)
         throw std::invalid_argument(
             "--qualification-cpu-implementation requires CPU qualification");
     }
+    if (options.cpu_disabled_explicitly &&
+        options.qualification_backend == "cpu") {
+        throw std::invalid_argument(
+            "CPU qualification cannot be combined with --no-cpu");
+    }
 }
 
 void select_offline_test(Options& options, OfflineTestMode mode,
@@ -93,7 +98,8 @@ unsigned parse_cpu_thread_count(std::string_view value)
     if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
         count == 0U || count > keysearcher::kMaximumCpuThreads) {
         throw std::invalid_argument(
-            "--cpu-threads must be an integer between 1 and 256");
+            "--cpu-threads must be an integer between 1 and 256; use "
+            "--no-cpu to disable CPU execution");
     }
     return count;
 }
@@ -244,6 +250,10 @@ Options parse_options(int argc, char** argv)
             }
             options.executor_selection.enable_gpus = false;
             options.gpu_option_mode = GpuOptionMode::disabled;
+        } else if (argument == "--no-cpu") {
+            options.executor_selection.enable_cpu = false;
+            options.executor_selection.require_cpu = false;
+            options.cpu_disabled_explicitly = true;
         } else if (argument == "--require-gpu") {
             if (options.gpu_option_mode == GpuOptionMode::disabled) {
                 throw std::invalid_argument(
@@ -353,6 +363,10 @@ Options parse_options(int argc, char** argv)
             throw std::invalid_argument(
                 "--backend includes cuda but --no-gpus disables GPU execution");
         }
+        if (has_cpu && options.cpu_disabled_explicitly) {
+            throw std::invalid_argument(
+                "--backend includes cpu but --no-cpu disables CPU execution");
+        }
         options.executor_selection.enable_cpu = has_cpu;
         options.executor_selection.require_cpu = has_cpu;
         options.executor_selection.enable_gpus = has_cuda;
@@ -375,9 +389,14 @@ Options parse_options(int argc, char** argv)
         // multi-device discovery requires the independently recoverable state
         // files provided by --state-dir.
         options.executor_selection.enable_gpus = false;
-        options.executor_selection.require_cpu = true;
+        options.executor_selection.require_cpu =
+            options.executor_selection.enable_cpu;
     }
     if (!options.executor_selection.enable_cpu && options.cpu_options_set) {
+        if (options.cpu_disabled_explicitly) {
+            throw std::invalid_argument(
+                "CPU configuration options cannot be combined with --no-cpu");
+        }
         throw std::invalid_argument(
             "CPU configuration options require the CPU backend");
     }
@@ -421,6 +440,7 @@ void print_help(std::ostream& output)
         "\n"
         "Executor selection:\n"
         "  --backend cpu,cuda,fpga        Explicit legacy backend selection\n"
+        "  --no-cpu                       Disable the CPU executor\n"
         "  --no-gpus                      Disable GPU discovery\n"
         "  --gpus auto                    Use every compatible GPU\n"
         "  --gpu STABLE-ID                Require one named GPU; repeatable\n"

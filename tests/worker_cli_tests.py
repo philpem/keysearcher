@@ -90,6 +90,7 @@ def expect_information_options(executable: str, expected_version: str) -> None:
         )
     for expected in (
         "Usage: keysearcher_worker",
+        "--no-cpu",
         "--cpu-priority",
         "--gpu-duty-cycle",
         "--self-test",
@@ -148,6 +149,26 @@ def main() -> int:
         executable,
         ["--gpu-duty-cycle", "50", "--no-gpus", "--list-devices"],
         "--no-gpus cannot be combined with GPU selection options",
+    )
+    expect_rejected(
+        executable,
+        ["--cpu-threads", "0", "--list-devices"],
+        "use --no-cpu to disable CPU execution",
+    )
+    expect_rejected(
+        executable,
+        ["--no-cpu", "--cpu-threads", "1", "--self-test"],
+        "CPU configuration options cannot be combined with --no-cpu",
+    )
+    expect_rejected(
+        executable,
+        ["--backend", "cpu", "--no-cpu", "--self-test"],
+        "--backend includes cpu but --no-cpu disables CPU execution",
+    )
+    expect_rejected(
+        executable,
+        ["--no-cpu", "--no-gpus", "--self-test"],
+        "executor selection produced no usable devices",
     )
     return 0
 

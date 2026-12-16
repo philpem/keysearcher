@@ -295,6 +295,10 @@ GPU discovery is permissive: a missing runtime or a host with no supported GPU
 does not stop the CPU executor. Use `--no-gpus` to disable discovery, repeated
 `--gpu STABLE-ID` options to select named devices (including stable IDs issued
 by HIP and SYCL providers), or `--require-gpu` to make an empty selection fatal.
+Use `--no-cpu` to run only the selected GPU and FPGA executors. CPU-specific
+options cannot be combined with `--no-cpu`; `--cpu-threads` remains a thread
+count in the range 1 through 256 rather than using zero as a second disable
+mechanism.
 `--list-devices` prints a labelled table of provider kinds, stable IDs and
 device names without registering a node, and does not require server or state
 arguments. The legacy `--backend cuda`

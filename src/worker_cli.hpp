@@ -47,6 +47,8 @@ struct Options {
     unsigned cpu_threads = 1U;
     bool cpu_idle_priority = true;
     bool cpu_options_set = false;
+    // Preserve explicit disable intent for order-independent conflict checks.
+    bool cpu_disabled_explicitly = false;
     bool backend_option_set = false;
     GpuOptionMode gpu_option_mode = GpuOptionMode::unspecified;
     bool list_devices = false;
