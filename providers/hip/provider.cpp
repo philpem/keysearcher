@@ -11,6 +11,7 @@
  * changing work-record or result semantics.
  */
 #include <keysearcher/cmd05.hpp>
+#include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/gpu_provider.h>
 
 #include "../../src/gpu/fibre_schedule.hpp"
@@ -21,6 +22,7 @@
 #include "fingerprint.hpp"
 #include "identity.hpp"
 #include "kernel.hpp"
+#include "performance_variants.hpp"
 #include "result_validation.hpp"
 
 #include <hip/hip_runtime_api.h>
@@ -212,11 +214,15 @@ public:
 
 class HipDevice {
 public:
-    explicit HipDevice(const DeviceDescription& description)
+    explicit HipDevice(
+        const DeviceDescription& description,
+        KernelVariant kernel_variant = kProductionKernel,
+        std::string_view variant_id = {})
         : runtime_index_(description.runtime_index),
           properties_(description.properties),
           stable_id_(description.stable_id),
-          domain_(gpu::build_fibre_domain(gpu::full_byte_positions()))
+          domain_(gpu::build_fibre_domain(gpu::full_byte_positions())),
+          kernel_variant_(kernel_variant), variant_id_(variant_id)
     {
         select();
         stream_ = std::make_unique<HipStream>();
@@ -229,8 +235,13 @@ public:
                   "read HIP runtime version");
         /* Hash all variable-length configuration fields into a versioned,
          * fixed-size value which always fits the node-visible ABI field. */
+        std::string build_identity(provider_build_id());
+        if (!variant_id_.empty()) {
+            build_identity += ".variant-";
+            build_identity += variant_id_;
+        }
         const std::string fingerprint = configuration_fingerprint(
-            kProviderVersion, provider_build_id(),
+            kProviderVersion, build_identity,
             static_cast<std::uint32_t>(runtime_version),
             properties_.gcnArchName, 128U);
         if (fingerprint.size() >= KEYSEARCHER_GPU_VERSION_CAPACITY) {
@@ -354,7 +365,7 @@ public:
             launch_bitslice_search(
                 device_work.get(), work.size(), device_pairs.get(),
                 device_target.get(), device_match_count.get(),
-                device_matches.get(), stream_->get());
+                device_matches.get(), stream_->get(), kernel_variant_);
             check_hip(hipGetLastError(), "launch HIP bitslice search");
 
             std::uint64_t match_count = 0U;
@@ -453,6 +464,8 @@ private:
     hipDeviceProp_t properties_{};
     std::string stable_id_;
     gpu::FibreDomain domain_;
+    KernelVariant kernel_variant_;
+    std::string variant_id_;
     std::unique_ptr<HipStream> stream_;
 };
 
@@ -522,6 +535,76 @@ keysearcher_gpu_status create_device(
     try {
         *output = new HipDevice(selected_device(runtime_index));
         return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status enumerate_performance_variant(
+    std::uint32_t runtime_index, std::uint32_t ordinal,
+    keysearcher_gpu_performance_variant_v1* output,
+    char* error, std::size_t error_capacity)
+{
+    if (output == nullptr || output->struct_size < sizeof(*output)) {
+        write_error(error, error_capacity,
+                    "invalid HIP performance-variant output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        (void)selected_device(runtime_index);
+        if (ordinal >= kPerformanceVariants.size()) {
+            return KEYSEARCHER_GPU_STATUS_END;
+        }
+        const PerformanceVariant& variant = kPerformanceVariants[ordinal];
+        if (!copy_output(output->id, sizeof(output->id), variant.id) ||
+            !copy_output(output->display_name, sizeof(output->display_name),
+                         variant.display_name)) {
+            throw std::runtime_error(
+                "HIP performance-variant identity exceeds ABI capacity");
+        }
+        output->flags = variant.production
+            ? KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION : 0U;
+        output->work_group_size = variant.work_group_size;
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::out_of_range& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status create_performance_variant_device(
+    std::uint32_t runtime_index, const char* variant_id, void** output,
+    char* error, std::size_t error_capacity)
+{
+    if (variant_id == nullptr || output == nullptr) {
+        write_error(error, error_capacity,
+                    "invalid HIP performance-variant device request");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *output = nullptr;
+    try {
+        const std::optional<PerformanceVariant> variant =
+            find_performance_variant(variant_id);
+        if (!variant) {
+            throw std::invalid_argument(
+                "unknown HIP performance-variant ID");
+        }
+        const std::string_view fingerprint_variant = variant->production
+            ? std::string_view{} : variant->id;
+        *output = new HipDevice(
+            selected_device(runtime_index), variant->kernel,
+            fingerprint_variant);
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::invalid_argument& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::out_of_range& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     } catch (const std::exception& cause) {
         write_error(error, error_capacity, cause.what());
         return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
@@ -668,6 +751,26 @@ keysearcher_gpu_provider_query(
         kProviderName.data(), kProviderVersion.data(), enumerate_device,
         create_device, destroy_device, configuration_fingerprint,
         benchmark_device, search_device, telemetry_device,
+    };
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
+extern "C" __attribute__((visibility("default"))) keysearcher_gpu_status
+keysearcher_gpu_performance_provider_query(
+    std::uint32_t requested_abi,
+    keysearcher_gpu_performance_provider_v1* provider,
+    std::size_t table_size, char* error, std::size_t error_capacity)
+{
+    using namespace keysearcher::hip_provider;
+    if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+        provider == nullptr || table_size < sizeof(*provider)) {
+        write_error(error, error_capacity,
+                    "HIP provider does not support requested performance ABI");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    *provider = keysearcher_gpu_performance_provider_v1{
+        sizeof(*provider), KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+        enumerate_performance_variant, create_performance_variant_device,
     };
     return KEYSEARCHER_GPU_STATUS_OK;
 }

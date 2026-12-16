@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../../src/gpu/fibre_work.hpp"
+#include "performance_variants.hpp"
 
 #include <hip/hip_runtime_api.h>
 
@@ -21,6 +22,7 @@ void launch_bitslice_search(const gpu::FibreWork* work,
                             const std::uint8_t* target,
                             std::uint64_t* match_count,
                             gpu::FibreMatch* matches,
-                            hipStream_t stream);
+                            hipStream_t stream,
+                            KernelVariant variant = kProductionKernel);
 
 }  // namespace keysearcher::hip_provider

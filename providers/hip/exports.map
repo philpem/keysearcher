@@ -1,6 +1,7 @@
 {
     global:
         keysearcher_gpu_provider_query;
+        keysearcher_gpu_performance_provider_query;
     local:
         *;
 };

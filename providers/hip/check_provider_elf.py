@@ -16,7 +16,10 @@ ALLOWED_DEPENDENCIES = {
     "libm.so.6",
     "libstdc++.so.6",
 }
-EXPECTED_EXPORT = "keysearcher_gpu_provider_query"
+EXPECTED_EXPORTS = {
+    "keysearcher_gpu_provider_query",
+    "keysearcher_gpu_performance_provider_query",
+}
 
 
 def command(*arguments: str) -> str:
@@ -38,7 +41,7 @@ def main() -> int:
         for line in symbols.splitlines()
         if len(fields := line.split()) >= 3
     }
-    if exported != {EXPECTED_EXPORT}:
+    if exported != EXPECTED_EXPORTS:
         raise SystemExit(f"unexpected exported symbols: {sorted(exported)}")
 
     dynamic = command("readelf", "-d", str(provider))
