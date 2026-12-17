@@ -772,6 +772,22 @@ if(BUILD_TESTING)
     add_test(NAME keysearcher_gpu_fibre_schedule
              COMMAND keysearcher_gpu_fibre_schedule_tests)
 
+    if(KEYSEARCHER_BUILD_METAL)
+        add_executable(keysearcher_metal_kernel_tests
+            tests/metal_kernel_tests.cpp
+        )
+        target_compile_features(keysearcher_metal_kernel_tests PRIVATE cxx_std_17)
+        target_include_directories(keysearcher_metal_kernel_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_metal_kernel_tests PRIVATE
+            keysearcher_metal
+        )
+        keysearcher_enable_warnings(keysearcher_metal_kernel_tests)
+        add_test(NAME keysearcher_metal_kernel
+                 COMMAND keysearcher_metal_kernel_tests)
+    endif()
+
     add_executable(keysearcher_reference_tests tests/reference_tests.cpp)
     target_link_libraries(keysearcher_reference_tests PRIVATE
         keysearcher::reference_shared
