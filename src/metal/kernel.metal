@@ -25,7 +25,7 @@ namespace metal_backend {
 
 struct MetalBitslicePrimitive {
     using Word = uint;
-    static constexpr bool kTernaryIsNative = false;
+    enum { kTernaryIsNative = false };
 
     template <gpu::FixedUInt8 TruthTable>
     static inline Word ternary(Word input2, Word input1, Word input0)

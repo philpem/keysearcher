@@ -21,6 +21,15 @@
 #error "define KEYSEARCHER_GPU_NO_UNROLL before including bitslice_core.hpp"
 #endif
 
+/* Metal requires an address-space qualifier on every pointer and reference.
+ * All explicitly qualified storage in this core belongs to the calling
+ * thread; CUDA and ordinary C++ express the same ownership implicitly. */
+#if defined(__METAL_VERSION__)
+#define KEYSEARCHER_GPU_PRIVATE thread
+#else
+#define KEYSEARCHER_GPU_PRIVATE
+#endif
+
 #include "fibre_work.hpp"
 
 #if !defined(__METAL_VERSION__)
@@ -45,10 +54,12 @@ public:
 #endif
 
 private:
-    static constexpr FixedUInt32 kGaloisA = 0x8806A731U;
-    static constexpr FixedUInt32 kGaloisB = 0x82608EDBU;
-    static constexpr FixedUInt32 kGaloisAlternative = 0x87E117C3U;
-    static constexpr int kClocksPerOutputBit = 62;
+    enum : FixedUInt32 {
+        kGaloisA = 0x8806A731U,
+        kGaloisB = 0x82608EDBU,
+        kGaloisAlternative = 0x87E117C3U,
+    };
+    enum : int { kClocksPerOutputBit = 62 };
 
     template <FixedUInt8 TruthTable>
     KEYSEARCHER_GPU_DEVICE_INLINE static Word ternary(
@@ -70,7 +81,8 @@ private:
     }
 
     KEYSEARCHER_GPU_DEVICE_INLINE static void unpack_pair(
-        FixedUInt16 pair, FixedUInt8* low, FixedUInt8* high)
+        FixedUInt16 pair, KEYSEARCHER_GPU_PRIVATE FixedUInt8* low,
+        KEYSEARCHER_GPU_PRIVATE FixedUInt8* high)
     {
         *low = static_cast<FixedUInt8>(pair);
         *high = static_cast<FixedUInt8>(pair >> 8U);
@@ -154,7 +166,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox2_with_selects(
  */
 template <unsigned Head, bool UpdatePolynomial>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_clock_circular(
-        BitslicedNlfState *state)
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
     static_assert(Head < 32, "circular LFSR head must select one bitplane");
 
@@ -242,7 +254,8 @@ KEYSEARCHER_GPU_UNROLL
  * eight-clock circular block. Each plane moves once; the former shift-based
  * implementation moved almost every plane on every clock.
  */
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_eight(Word value[32])
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_eight(
+        KEYSEARCHER_GPU_PRIVATE Word value[32])
 {
     Word saved = value[0];
     value[0] = value[8];
@@ -294,7 +307,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_eight(Word value[
 }
 
 /* Restore the canonical representation after the final six clocks. */
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(Word value[32])
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(
+        KEYSEARCHER_GPU_PRIVATE Word value[32])
 {
     Word saved = value[0];
     value[0] = value[6];
@@ -334,7 +348,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(Word value[32
 }
 
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
-        BitslicedNlfState *state)
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
     bitslice_nlf_clock_circular<0, true>(state);
     bitslice_nlf_clock_circular<1, false>(state);
@@ -352,7 +366,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
  * after the fifth clock. The sixth clock and state rotation are needed only
  * when another output period follows. */
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_output_period_tail(
-        BitslicedNlfState *state, bool retain_sample, bool has_next_period)
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state,
+        bool retain_sample, bool has_next_period)
 {
     bitslice_nlf_clock_circular<0, true>(state);
     bitslice_nlf_clock_circular<1, false>(state);
@@ -373,8 +388,8 @@ KEYSEARCHER_GPU_UNROLL
     bitslice_rotate_left_six(state->b);
 }
 
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(BitslicedNlfState *state,
-                                                  int clocks)
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
 {
     const int output_bits = clocks / kClocksPerOutputBit;
     const int first_retained_output = output_bits - 8;
@@ -392,7 +407,7 @@ KEYSEARCHER_GPU_NO_UNROLL
 
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
                                                         Word right,
-                                                        Word *carry)
+        KEYSEARCHER_GPU_PRIVATE Word *carry)
 {
     Word result = ternary<0x96>(left, right, *carry);
     *carry = ternary<0xE8>(left, right, *carry);
@@ -401,7 +416,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
 
 template <unsigned Rotation, typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_cmd05_round(
-        KeyPlanes key, Word data[8][8], int clocks)
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], int clocks)
 {
     static_assert(Rotation < 7, "round rotation must select a staging byte");
 
@@ -458,7 +473,7 @@ KEYSEARCHER_GPU_UNROLL
 
 template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
-        KeyPlanes key, Word data[8][8], unsigned rotation,
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], unsigned rotation,
         int clocks)
 {
     switch (rotation) {
@@ -473,7 +488,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
 }
 
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(
-        const Word value[8], FixedUInt8 expected_value)
+        KEYSEARCHER_GPU_PRIVATE const Word value[8],
+        FixedUInt8 expected_value)
 {
     Word matches = 0xFFFFFFFFu;
 KEYSEARCHER_GPU_UNROLL
@@ -489,8 +505,9 @@ public:
  * record. The caller must keep local within item.candidate_count. */
 template <typename PairChoices>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
-        const FibreWork &item, PairChoices pair_choices,
-        Word local, FixedUInt8 key[7])
+        KEYSEARCHER_GPU_PRIVATE const FibreWork &item,
+        PairChoices pair_choices, Word local,
+        KEYSEARCHER_GPU_PRIVATE FixedUInt8 key[7])
 {
     Word ordinal = item.first_candidate + local;
     Word pair_index0 = ordinal % item.pair_count[0];
@@ -512,8 +529,9 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
  * Returns a bit mask identifying the valid lanes in the final partial group. */
 template <typename PairChoices, typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_load_fibre_group(
-        const FibreWork &item, PairChoices pair_choices,
-        Word first_local, KeyPlanes key_planes, Word data[8][8])
+        KEYSEARCHER_GPU_PRIVATE const FibreWork &item,
+        PairChoices pair_choices, Word first_local, KeyPlanes key_planes,
+        KEYSEARCHER_GPU_PRIVATE Word data[8][8])
 {
 KEYSEARCHER_GPU_UNROLL
     for (unsigned plane = 0; plane < 56; plane++)
@@ -553,9 +571,11 @@ KEYSEARCHER_GPU_UNROLL
  * return the lanes whose eight output bytes match target. */
 template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
-        KeyPlanes key, Word data[8][8], Word active,
-        bool reject_early, const FixedUInt8* round_rotations,
-        const FixedUInt8* round_modes, const FixedUInt8* target)
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,
+        bool reject_early,
+        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_rotations,
+        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_modes,
+        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* target)
 {
     for (int round = 22; round >= 8; round--) {
         bitslice_round_dispatch(key, data, round_rotations[round],
@@ -576,3 +596,5 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
 
 }  // namespace gpu
 }  // namespace keysearcher
+
+#undef KEYSEARCHER_GPU_PRIVATE

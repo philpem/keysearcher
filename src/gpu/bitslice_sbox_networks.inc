@@ -89,7 +89,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox4(
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_sbox5(
         Word input0, Word input1, Word input2,
         Word input3, Word input4, Word input5,
-        Word *output, Word *feedback)
+        KEYSEARCHER_GPU_PRIVATE Word *output,
+        KEYSEARCHER_GPU_PRIVATE Word *feedback)
 {
     Word output_node0 = ternary<0x0E>(input5, input2, input0);
     Word output_node1 = ternary<0xA8>(output_node0, input3, input0);

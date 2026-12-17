@@ -59,7 +59,10 @@ static_assert(std::is_standard_layout_v<FibreMatch> &&
               "FibreMatch must be copied directly from device memory");
 #endif
 
-static constexpr FixedUInt64 kFibreMatchCapacity = 4096;
+/* An enum constant has no storage. This keeps the capacity usable as a
+ * compile-time value in Metal, whose program-scope variables require an
+ * explicit address space, without changing the host/device data contract. */
+enum : FixedUInt64 { kFibreMatchCapacity = 4096 };
 
 }  // namespace gpu
 }  // namespace keysearcher
