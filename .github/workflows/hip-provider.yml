@@ -15,6 +15,7 @@ on:
       - 'src/gpu/**'
       - 'src/nlf.cpp'
       - 'src/nlf.hpp'
+      - 'tests/gpu_kernel_smoke.*'
   pull_request:
     paths:
       - '.github/workflows/hip-provider.yml'
@@ -27,6 +28,7 @@ on:
       - 'src/gpu/**'
       - 'src/nlf.cpp'
       - 'src/nlf.hpp'
+      - 'tests/gpu_kernel_smoke.*'
 
 permissions:
   contents: read
@@ -59,3 +61,28 @@ jobs:
       - name: Record compile-only qualification boundary
         run: >-
           echo 'HIP provider compile-tested; AMD hardware qualification pending.'
+
+  kernel-smoke:
+    name: RDNA 3 simulated kernel smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install simulated RX 7900 XTX and ROCm 7.2
+        uses: pantheongpu/pantheonsim@e8b5c809a7f925f39ed17cc79058f8a6438e6a80
+        with:
+          gpu: amd/rx7900xtx
+          rocm: '7.2'
+          build-tests: 'false'
+      - name: Configure provider for the simulated RDNA 3 target
+        run: >-
+          cmake -S providers/hip -B build-hip-smoke -G Ninja
+          -DKEYSEARCHER_SOURCE_DIR="$GITHUB_WORKSPACE"
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_HIP_ARCHITECTURES=gfx1100
+      - name: Build provider and smoke test
+        run: cmake --build build-hip-smoke --parallel
+      - name: Execute positive and negative kernel vectors
+        run: >-
+          ctest --test-dir build-hip-smoke --output-on-failure
+          --tests-regex '^keysearcher_hip_provider$'

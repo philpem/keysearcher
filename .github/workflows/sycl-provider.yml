@@ -15,6 +15,7 @@ on:
       - 'include/keysearcher/cmd05.hpp'
       - 'include/keysearcher/gpu_provider.h'
       - 'include/keysearcher/gpu_performance_provider.h'
+      - 'tests/gpu_kernel_smoke.*'
   pull_request:
     paths:
       - '.github/workflows/sycl-provider.yml'
@@ -27,13 +28,14 @@ on:
       - 'include/keysearcher/cmd05.hpp'
       - 'include/keysearcher/gpu_provider.h'
       - 'include/keysearcher/gpu_performance_provider.h'
+      - 'tests/gpu_kernel_smoke.*'
 
 permissions:
   contents: read
 
 jobs:
   compile-and-test:
-    name: Compile-tested; Intel hardware qualification pending
+    name: Compile and CPU-kernel smoke; Intel hardware qualification pending
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -51,7 +53,7 @@ jobs:
             echo "Focused IntelLLVM image is unexpectedly large: ${image_size} bytes" >&2
             exit 1
           fi
-      - name: Compile and run device-independent tests
+      - name: Compile and run provider and CPU-kernel tests
         shell: bash
         run: |
           docker run --rm \
@@ -64,5 +66,6 @@ jobs:
                 -DKEYSEARCHER_SOURCE_DIR=/workspace \
                 -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
               && cmake --build build-sycl --parallel \
-              && ctest --test-dir build-sycl --output-on-failure
+              && ONEAPI_DEVICE_SELECTOR=opencl:cpu \
+                ctest --test-dir build-sycl --output-on-failure
             '

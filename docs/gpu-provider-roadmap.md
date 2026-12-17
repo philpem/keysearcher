@@ -5,8 +5,10 @@ runtimes, and the remaining work needed for AMD HIP and Intel providers. The
 current implementation provides the versioned provider ABI, its C++ adapter, a
 safe Linux shared-library loader, the worker's provider registry and initial
 HIP and SYCL providers. Both providers are compile-tested in pinned toolchains
-and included with private runtime closures in the beta MultiGPU AppImage. AMD
-and Intel hardware qualification remains pending.
+and receive small production-kernel correctness tests through an AMD instruction
+simulator and oneAPI's CPU OpenCL runtime. They are included with private runtime
+closures in the beta MultiGPU AppImage; AMD and Intel hardware qualification
+remains a separate gate.
 
 ## Installation and failure isolation
 

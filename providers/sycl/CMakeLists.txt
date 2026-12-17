@@ -146,6 +146,23 @@ if(BUILD_TESTING)
         keysearcher_sycl_support)
     keysearcher_sycl_warnings(keysearcher_sycl_performance_variant_tests)
 
+    add_executable(keysearcher_sycl_kernel_smoke_tests
+        tests/kernel_smoke_tests.cpp
+        "${KEYSEARCHER_SOURCE_DIR}/tests/gpu_kernel_smoke.cpp"
+    )
+    target_compile_features(keysearcher_sycl_kernel_smoke_tests PRIVATE
+        cxx_std_17)
+    target_include_directories(keysearcher_sycl_kernel_smoke_tests PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}"
+        "${KEYSEARCHER_SOURCE_DIR}/include"
+        "${KEYSEARCHER_SOURCE_DIR}/tests"
+    )
+    target_compile_options(keysearcher_sycl_kernel_smoke_tests PRIVATE -fsycl)
+    target_link_options(keysearcher_sycl_kernel_smoke_tests PRIVATE -fsycl)
+    target_link_libraries(keysearcher_sycl_kernel_smoke_tests PRIVATE
+        keysearcher_sycl_support)
+    keysearcher_sycl_warnings(keysearcher_sycl_kernel_smoke_tests)
+
     add_test(NAME keysearcher_sycl_fingerprint
         COMMAND keysearcher_sycl_fingerprint_tests
                 "${KEYSEARCHER_SYCL_BUILD_ID}")
@@ -156,6 +173,10 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:keysearcher_gpu_sycl>")
     add_test(NAME keysearcher_sycl_performance_variants
         COMMAND keysearcher_sycl_performance_variant_tests)
+    add_test(NAME keysearcher_sycl_kernel_smoke
+        COMMAND keysearcher_sycl_kernel_smoke_tests)
+    set_tests_properties(keysearcher_sycl_kernel_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
     add_test(NAME keysearcher_sycl_provider_elf
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/check_provider_elf.py"

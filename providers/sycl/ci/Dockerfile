@@ -38,6 +38,26 @@ RUN curl -fsSL \
     && rm -f /tmp/intel-oneapi-key.asc \
     && rm -rf /var/lib/apt/lists/*
 
+# The production provider discovers only Intel Level Zero GPUs. Kernel smoke
+# tests deliberately select this official CPU OpenCL runtime instead, allowing
+# the same SYCL command groups to execute on hosted runners without GPU access.
+# Pin every indirectly versioned runtime package: Intel's meta-package depends
+# on minimum versions and would otherwise mix the pinned compiler with the
+# newest repository runtime.
+ARG OPENCL_RUNTIME_VERSION=2026.2.1-990
+ARG TBB_RUNTIME_VERSION=2023.2.0-492
+ARG TCM_RUNTIME_VERSION=1.6.0-178
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        "intel-oneapi-runtime-opencl=${OPENCL_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-dpcpp-sycl-opencl-cpu=${OPENCL_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-compilers=${OPENCL_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-compilers-common=${OPENCL_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-openmp=${OPENCL_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-tbb=${TBB_RUNTIME_VERSION}" \
+        "intel-oneapi-runtime-tcm=${TCM_RUNTIME_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV ONEAPI_ROOT=/opt/intel/oneapi
 ENV PATH=/opt/intel/oneapi/compiler/2026.2/bin:${PATH}
 ENV LD_LIBRARY_PATH=/opt/intel/oneapi/compiler/2026.2/lib

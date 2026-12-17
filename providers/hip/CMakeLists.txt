@@ -109,12 +109,16 @@ if(BUILD_TESTING)
 
     add_executable(keysearcher_hip_provider_tests
         provider_tests.cpp
+        "${KEYSEARCHER_SOURCE_DIR}/tests/gpu_kernel_smoke.cpp"
         "${KEYSEARCHER_SOURCE_DIR}/src/gpu/fibre_schedule.cpp"
+        "${KEYSEARCHER_SOURCE_DIR}/src/cmd05.cpp"
+        "${KEYSEARCHER_SOURCE_DIR}/src/nlf.cpp"
     )
     target_compile_features(keysearcher_hip_provider_tests PRIVATE cxx_std_17)
     target_include_directories(keysearcher_hip_provider_tests PRIVATE
         "${KEYSEARCHER_SOURCE_DIR}/include"
         "${KEYSEARCHER_SOURCE_DIR}/src"
+        "${KEYSEARCHER_SOURCE_DIR}/tests"
     )
     target_compile_options(keysearcher_hip_provider_tests PRIVATE
         -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror

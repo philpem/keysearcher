@@ -94,7 +94,17 @@ public:
                         const ProgressCallback& progress_callback,
                         const BatchCallback& batch_callback);
 
+    /* Construct the production kernel engine on the SYCL device selected by
+     * the process environment. This bypasses Intel Level Zero discovery only
+     * for provider-private kernel tests, allowing the same kernels to execute
+     * through the oneAPI CPU OpenCL runtime. */
+    static std::unique_ptr<SyclBackend> create_for_kernel_test(
+        KernelVariant variant = KernelVariant::production_private_128);
+
 private:
+    struct KernelTestDevice {};
+    SyclBackend(KernelTestDevice, KernelVariant variant);
+
     class Implementation;
     std::unique_ptr<Implementation> implementation_;
 };

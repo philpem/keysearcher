@@ -98,19 +98,16 @@ __device__ __forceinline__ void evaluate_segment(
 
     while (active != 0U) {
         const unsigned lane = static_cast<unsigned>(__ffs(active) - 1);
-        std::uint8_t key[7];
-#pragma unroll
-        for (unsigned byte = 0U; byte < 7U; ++byte) {
-            std::uint8_t value = 0U;
-#pragma unroll
-            for (unsigned bit = 0U; bit < 8U; ++bit) {
-                value |= static_cast<std::uint8_t>(
-                    ((key_planes[byte * 8U + bit] >> lane) & 1U) << bit);
-            }
-            key[byte] = value;
-        }
-        record_match(item.group, item.first_candidate + first_local + lane,
-                     key, match_count, matches);
+        const std::uint32_t local_candidate = first_local + lane;
+        std::uint8_t match_key[7];
+        /* Matches are rare, so reconstruct the reported key directly from
+         * the work record. This keeps its bytes and candidate ordinal tied to
+         * the same canonical source and avoids depending on the key-plane
+         * storage policy when crossing the device/host boundary. */
+        HipBitsliceCore::bitslice_unpack_fibre_key(
+            item, pair_choices, local_candidate, match_key);
+        record_match(item.group, item.first_candidate + local_candidate,
+                     match_key, match_count, matches);
         active &= active - 1U;
     }
 }

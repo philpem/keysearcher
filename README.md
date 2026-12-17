@@ -114,8 +114,9 @@ through the same provider registry as optional shared libraries. On Linux the
 registry checks only adjacent `keysearcher-providers/libkeysearcher_gpu_hip.so`
 and `keysearcher-providers/libkeysearcher_gpu_sycl.so` files. Missing files are
 silent; rejected providers produce a warning without preventing CPU, FPGA or
-another GPU provider from starting. The HIP and SYCL providers are
-compile-tested but not yet hardware-qualified.
+another GPU provider from starting. The HIP and SYCL providers are compiled and
+their production kernels receive small CPU/simulator correctness tests, but
+neither test substitutes for physical-hardware qualification.
 
 The Intel provider is built separately with the pinned oneAPI toolchain:
 
@@ -130,8 +131,9 @@ ctest --test-dir build-sycl --output-on-failure
 This produces `libkeysearcher_gpu_sycl.so`; installing it in the adjacent
 `keysearcher-providers/` directory makes it discoverable by the ordinary
 worker. Beta MultiGPU AppImages bundle its private runtime closure and licence
-notices. The implementation is compile-tested, but Intel hardware qualification
-remains pending. The exact gates are documented in
+notices. The production kernel is smoke-tested through oneAPI's CPU OpenCL
+runtime, but Intel Level Zero hardware qualification remains pending. The exact
+gates are documented in
 [`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md).
 
 Use the same build's durable network worker with a state directory. It discovers
@@ -217,8 +219,9 @@ chmod +x keysearcher-multigpu-x86_64.AppImage
 
 AMD and Intel support in this package is beta. Both providers run the common
 fixed and random positive/negative self-tests before campaign work. AMD has
-initial RX 7800 XT field qualification; Intel remains compile-tested pending
-hardware evidence. An explicit offline diagnostic bundle can capture bounded
+initial RX 7800 XT field qualification; Intel's production SYCL kernel has CPU
+OpenCL smoke coverage but still awaits Level Zero hardware evidence. An explicit
+offline diagnostic bundle can capture bounded
 failure evidence without stable GPU identifiers or campaign material.
 
 Developers and release engineers can build the same package without installing

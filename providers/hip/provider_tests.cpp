@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Device-independent ABI test for the real HIP shared library. CI has no AMD
- * device, so successful zero-device discovery is a required result rather
- * than being presented as hardware qualification.
+ * ABI and kernel smoke tests for the real HIP shared library. Device-free
+ * builds still require normal zero-device discovery; when CI supplies a real
+ * or simulated AMD device, deterministic positive and negative searches run
+ * through the production provider and kernel paths.
  */
 #include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/gpu_provider.h>
@@ -13,6 +14,7 @@
 #include "performance_variants.hpp"
 #include "result_validation.hpp"
 #include "ternary.hpp"
+#include "gpu_kernel_smoke.hpp"
 
 #include <dlfcn.h>
 
@@ -35,6 +37,99 @@ using ProviderQuery = keysearcher_gpu_status (*)(
 using PerformanceProviderQuery = keysearcher_gpu_status (*)(
     std::uint32_t, keysearcher_gpu_performance_provider_v1*, std::size_t,
     char*, std::size_t);
+
+class HipKernelSmokeRunner final
+    : public keysearcher::test::GpuKernelSearchRunner {
+public:
+    HipKernelSmokeRunner(const keysearcher_gpu_provider_v2& provider,
+                         std::uint32_t device_index)
+        : provider_(provider)
+    {
+        std::array<char, 512U> error{};
+        const keysearcher_gpu_status status = provider_.create_device(
+            device_index, &device_, error.data(), error.size());
+        if (status != KEYSEARCHER_GPU_STATUS_OK || device_ == nullptr) {
+            throw std::runtime_error(
+                "create HIP smoke-test device failed: " +
+                std::string(error.data()));
+        }
+    }
+
+    ~HipKernelSmokeRunner() override
+    {
+        provider_.destroy_device(device_);
+    }
+
+    HipKernelSmokeRunner(const HipKernelSmokeRunner&) = delete;
+    HipKernelSmokeRunner& operator=(const HipKernelSmokeRunner&) = delete;
+
+    keysearcher::test::GpuKernelSearchEvidence search(
+        std::uint64_t first_group, std::uint64_t end_group,
+        const keysearcher::cmd05::Output& target) override
+    {
+        keysearcher::test::GpuKernelSearchEvidence evidence;
+        keysearcher_gpu_search_request_v1 request{};
+        request.struct_size = sizeof(request);
+        request.first_group = first_group;
+        request.end_group = end_group;
+        std::copy(target.begin(), target.end(), std::begin(request.target));
+        const keysearcher_gpu_callbacks_v2 callbacks{
+            sizeof(keysearcher_gpu_callbacks_v2), &evidence,
+            collect_candidate, collect_progress, batch_complete,
+        };
+        keysearcher_gpu_search_result_v1 result{};
+        result.struct_size = sizeof(result);
+        std::array<char, 512U> error{};
+        const keysearcher_gpu_status status = provider_.search(
+            device_, &request, &callbacks, &result,
+            error.data(), error.size());
+        if (status != KEYSEARCHER_GPU_STATUS_OK) {
+            throw std::runtime_error(
+                "HIP smoke-test search failed: " +
+                std::string(error.data()));
+        }
+        evidence.candidates_tested = result.candidates_tested;
+        evidence.candidates_found = result.candidates_found;
+        return evidence;
+    }
+
+private:
+    static keysearcher_gpu_status collect_candidate(
+        void* context, const std::uint8_t candidate[7])
+    {
+        try {
+            auto& evidence = *static_cast<
+                keysearcher::test::GpuKernelSearchEvidence*>(context);
+            keysearcher::cmd05::Key key{};
+            std::copy_n(candidate, key.size(), key.begin());
+            evidence.candidates.push_back(key);
+            return KEYSEARCHER_GPU_STATUS_OK;
+        } catch (...) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+    }
+
+    static keysearcher_gpu_status collect_progress(
+        void* context, std::uint64_t groups_completed)
+    {
+        try {
+            auto& evidence = *static_cast<
+                keysearcher::test::GpuKernelSearchEvidence*>(context);
+            evidence.progress.push_back(groups_completed);
+            return KEYSEARCHER_GPU_STATUS_OK;
+        } catch (...) {
+            return KEYSEARCHER_GPU_STATUS_CALLBACK_ERROR;
+        }
+    }
+
+    static keysearcher_gpu_status batch_complete(void*)
+    {
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+
+    keysearcher_gpu_provider_v2 provider_;
+    void* device_ = nullptr;
+};
 
 ProviderQuery load_query(void* library)
 {
@@ -305,9 +400,12 @@ int main(int argc, char** argv)
         error.fill('\0');
         const keysearcher_gpu_status discovery = provider.enumerate_device(
             0U, &device, error.data(), error.size());
-        if (discovery != KEYSEARCHER_GPU_STATUS_END) {
+        if (discovery == KEYSEARCHER_GPU_STATUS_OK) {
+            HipKernelSmokeRunner runner(provider, device.provider_device_index);
+            keysearcher::test::run_gpu_kernel_smoke(runner, "HIP");
+        } else if (discovery != KEYSEARCHER_GPU_STATUS_END) {
             throw std::runtime_error(
-                "device-free CI did not produce normal empty HIP discovery: " +
+                "HIP device discovery failed: " +
                 std::string(error.data()));
         }
     } catch (const std::exception& cause) {
@@ -317,6 +415,7 @@ int main(int argc, char** argv)
     }
 
     (void)dlclose(library);
-    std::cout << "HIP provider ABI and zero-device tests passed\n";
+    std::cout << "HIP provider ABI tests passed";
+    std::cout << " (kernel smoke ran when a device was available)\n";
     return EXIT_SUCCESS;
 }

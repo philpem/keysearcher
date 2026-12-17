@@ -5,6 +5,9 @@ the following terms precisely:
 
 - **compile-tested**: the source compiled and its device-independent tests
   passed. No accelerator execution is implied.
+- **kernel-smoke-tested**: small positive and negative searches passed through
+  the production kernel using a CPU runtime or instruction simulator. Driver,
+  target-specific and physical-hardware qualification is not implied.
 - **startup-smoke-tested**: the packaged worker passed its immutable positive,
   negative and repeated-positive startup vectors on the selected backend.
 - **hardware-conformance-tested**: the packaged worker also passed canonical
@@ -13,9 +16,9 @@ the following terms precisely:
 - **hardware-qualified release**: the trusted release engineer completed the
   required CPU, CUDA and FPGA checks on one downloaded release candidate.
 
-HIP and SYCL builds remain **compile-tested; hardware qualification pending**
-until a tester returns a passing report from physical hardware. An ordinary CI
-skip caused by absent hardware is not qualification evidence.
+HIP and SYCL builds can be **kernel-smoke-tested; hardware qualification
+pending** until a tester returns a passing report from physical hardware. An
+ordinary CI skip caused by absent hardware is not qualification evidence.
 
 ## Artifact contract
 

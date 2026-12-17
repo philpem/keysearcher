@@ -505,7 +505,17 @@ DiscoveryResult discover_devices()
 class SyclBackend::Implementation {
 public:
     Implementation(std::uint32_t provider_index, KernelVariant variant)
-        : device_(select_device(provider_index)),
+        : Implementation(select_device(provider_index), variant)
+    {
+    }
+
+    explicit Implementation(KernelVariant variant)
+        : Implementation(select_kernel_test_device(), variant)
+    {
+    }
+
+    Implementation(NativeDevice device, KernelVariant variant)
+        : device_(std::move(device)),
           variant_(variant_configuration(variant)),
           asynchronous_errors_(std::make_shared<AsyncErrors>()),
           queue_(device_.device, AsyncHandler(asynchronous_errors_),
@@ -598,6 +608,21 @@ public:
     }
 
 private:
+    static NativeDevice select_kernel_test_device()
+    {
+        const sycl::device device{sycl::default_selector_v};
+        LocalDeviceIdentity identity{};
+        identity.vendor_id =
+            device.get_info<sycl::info::device::vendor_id>();
+        return NativeDevice{
+            device,
+            identity,
+            "sycl-kernel-test-device",
+            device.get_info<sycl::info::device::name>(),
+            device.get_info<sycl::info::device::driver_version>(),
+        };
+    }
+
     static NativeDevice select_device(std::uint32_t provider_index)
     {
         const DiscoverySnapshot& snapshot = discovery_snapshot();
@@ -780,7 +805,22 @@ SyclBackend::SyclBackend(std::uint32_t provider_index,
     throw std::runtime_error("create SYCL backend: " + sycl_error(error));
 }
 
+SyclBackend::SyclBackend(KernelTestDevice, KernelVariant variant) try
+    : implementation_(std::make_unique<Implementation>(variant))
+{
+} catch (const sycl::exception& error) {
+    throw std::runtime_error("create SYCL kernel-test backend: " +
+                             sycl_error(error));
+}
+
 SyclBackend::~SyclBackend() = default;
+
+std::unique_ptr<SyclBackend> SyclBackend::create_for_kernel_test(
+    KernelVariant variant)
+{
+    return std::unique_ptr<SyclBackend>(
+        new SyclBackend(KernelTestDevice{}, variant));
+}
 
 std::string_view SyclBackend::configuration_fingerprint() const noexcept
 {

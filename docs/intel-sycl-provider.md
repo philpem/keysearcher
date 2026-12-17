@@ -4,10 +4,11 @@
 
 This document defines the first production implementation of the Intel GPU
 provider. The implementation is now present under `providers/sycl` and the
-pinned IntelLLVM 2026.2.1 container compiles its real device kernel. The
-development host still has no Intel GPU, so the Level Zero execution path has
-not been exercised on hardware. Its current status is therefore
-**compile-tested; Intel hardware qualification pending**.
+pinned IntelLLVM 2026.2.1 container compiles its real device kernel. CI also
+executes the production command group through the pinned oneAPI CPU OpenCL
+runtime using small positive and negative fibre searches. The development host
+still has no Intel GPU, so Level Zero execution remains
+**hardware qualification pending**.
 
 The provider is a dynamically loaded Linux shared library. It:
 
@@ -299,14 +300,18 @@ performs:
 2. an exported-symbol check;
 3. ABI query, diagnostic-buffer, invalid-input, and zero-device tests against
    the real shared library;
-4. fingerprint vectors and hostile device-result validation tests; and
-5. an ELF dependency, device-image, and RPATH inspection.
+4. deterministic non-zero positive and proven-negative searches through the
+   production kernel on oneAPI's CPU OpenCL runtime;
+5. fingerprint vectors and hostile device-result validation tests; and
+6. an ELF dependency, device-image, and RPATH inspection.
 
 The current Intel DPC++ compiler and Linux container are documented in Intel's
 [DPC++ getting-started guide](https://intel.github.io/llvm/GetStartedGuide.html)
 and [2026 compiler release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-dpcpp/2026.html).
-Container compilation is not hardware qualification and CI output must not call
-it that.
+CPU OpenCL execution checks the SYCL kernel source, command groups, memory
+ownership and host-side validation. It does not exercise the Level Zero backend,
+Intel GPU code generation or Xe hardware, and CI output must not call it hardware
+qualification.
 
 The AppImage places the provider and its reviewed redistributable runtime
 closure under an application-owned directory, for example:
