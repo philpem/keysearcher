@@ -11,6 +11,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
 WORKDIR /source
 COPY include/ ./include/
 COPY src/ ./src/
+COPY tests/gpu_kernel_smoke.* ./tests/
 COPY providers/hip/ ./providers/hip/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
 
