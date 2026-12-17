@@ -98,6 +98,8 @@ if(KEYSEARCHER_BUILD_CUDA)
 endif()
 
 if(KEYSEARCHER_BUILD_METAL)
+    enable_language(OBJCXX)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     find_program(KEYSEARCHER_XCRUN_EXECUTABLE xcrun REQUIRED)
     if(CMAKE_OSX_DEPLOYMENT_TARGET)
         set(KEYSEARCHER_METAL_DEPLOYMENT_TARGET
@@ -111,6 +113,8 @@ if(KEYSEARCHER_BUILD_METAL)
         "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.air")
     set(KEYSEARCHER_METAL_LIBRARY
         "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.metallib")
+    set(KEYSEARCHER_METAL_EMBEDDED_SOURCE
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/embedded_library.cpp")
 
     # Compile the shared bitsliced core through Apple's offline toolchain. The
     # provider embeds this library later; keeping shader compilation as an
@@ -141,8 +145,19 @@ if(KEYSEARCHER_BUILD_METAL)
         DEPENDS "${KEYSEARCHER_METAL_AIR}"
         VERBATIM
     )
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.py"
+                "${KEYSEARCHER_METAL_LIBRARY}"
+                "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+        DEPENDS
+            "${KEYSEARCHER_METAL_LIBRARY}"
+            cmake/embed_binary.py
+        VERBATIM
+    )
     add_custom_target(keysearcher_metal_library ALL
-        DEPENDS "${KEYSEARCHER_METAL_LIBRARY}")
+        DEPENDS "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}")
 endif()
 
 function(keysearcher_enable_warnings target)
@@ -308,6 +323,33 @@ target_include_directories(keysearcher_gpu_core PUBLIC
 )
 target_link_libraries(keysearcher_gpu_core PUBLIC keysearcher::reference)
 keysearcher_enable_warnings(keysearcher_gpu_core)
+
+if(KEYSEARCHER_BUILD_METAL)
+    add_library(keysearcher_metal STATIC
+        src/metal/engine.mm
+        src/metal/provider.cpp
+        "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+    )
+    add_dependencies(keysearcher_metal keysearcher_metal_library)
+    target_compile_features(keysearcher_metal PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_metal
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(keysearcher_metal PRIVATE
+        "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
+    )
+    target_link_libraries(keysearcher_metal PUBLIC
+        keysearcher::reference
+        keysearcher_gpu_core
+    )
+    target_link_libraries(keysearcher_metal PRIVATE
+        "-framework Foundation"
+        "-framework Metal"
+    )
+    keysearcher_enable_warnings(keysearcher_metal)
+endif()
+
 # Optional vendor GPU implementations are shared objects loaded only on Linux.
 # Keeping the loader separate means the core worker has no CUDA, HIP or SYCL
 # runtime dependency when the corresponding provider is not installed.
@@ -642,6 +684,12 @@ if(KEYSEARCHER_BUILD_WORKER)
         target_link_libraries(keysearcher_worker PRIVATE keysearcher_cuda)
         target_compile_definitions(keysearcher_worker PRIVATE
             KEYSEARCHER_HAVE_CUDA_BACKEND=1
+        )
+    endif()
+    if(KEYSEARCHER_BUILD_METAL)
+        target_link_libraries(keysearcher_worker PRIVATE keysearcher_metal)
+        target_compile_definitions(keysearcher_worker PRIVATE
+            KEYSEARCHER_HAVE_METAL_BACKEND=1
         )
     endif()
     keysearcher_enable_warnings(keysearcher_worker)
