@@ -18,6 +18,8 @@ jobs:
             worker: ON
           - os: windows-2025
             worker: ON
+          - os: macos-15
+            worker: ON
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,6 +28,9 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install --yes
           libcurl4-openssl-dev libsqlite3-dev
+      - name: Install macOS worker dependencies
+        if: runner.os == 'macOS'
+        run: brew install curl sqlite3
       - name: Configure portable reference CPU
         if: runner.os == 'Linux'
         run: >-
@@ -93,6 +98,16 @@ jobs:
           -DKEYSEARCHER_BUILD_FPGA=OFF
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows-static
+      - name: Configure macOS arm64
+        if: runner.os == 'macOS'
+        run: >-
+          cmake -S . -B build
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+          -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }}
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+          -DCMAKE_PREFIX_PATH="$(brew --prefix curl);$(brew --prefix sqlite3)"
       - name: Build
         run: cmake --build build --config Release
       - name: Test
@@ -100,6 +115,11 @@ jobs:
       - name: Smoke-test Windows worker entry point
         if: runner.os == 'Windows'
         run: .\build\Release\keysearcher_worker.exe --list-devices
+      - name: Smoke-test macOS worker entry point
+        if: runner.os == 'macOS'
+        run: |
+          file build/keysearcher_worker
+          build/keysearcher_worker --list-devices
       - name: Locate MSVC dependency inspector
         if: runner.os == 'Windows'
         shell: pwsh

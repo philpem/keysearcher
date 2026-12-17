@@ -1,13 +1,16 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CPU search contract and x86 runtime-dispatch regression tests. The direct
- * SIMD checks force both AVX2 and baseline SSE2 over the same known candidate;
- * the fibre-recovery check covers ordinal partitioning and ordered collection.
+ * CPU search contract and optional x86 runtime-dispatch regression tests.
+ * Every platform covers portable search, ordinal partitioning and ordered
+ * collection. x86 builds additionally force AVX2 and baseline SSE2 over the
+ * same known candidate.
  */
 #include <keysearcher/cpu_search.hpp>
 
+#ifdef KEYSEARCHER_TEST_X86_BITSLICE
 #include "cpu_cmd05_bitslice.h"
+#endif
 #include "platform.hpp"
 
 #include <algorithm>
@@ -28,6 +31,7 @@ void ignore_candidate(const keysearcher::cmd05::Key&)
 std::vector<keysearcher::cmd05::Key> recorded_candidates;
 std::uint64_t recorded_groups = 0;
 
+#ifdef KEYSEARCHER_TEST_X86_BITSLICE
 constexpr std::uint64_t kKnownGroup = 0x12F684C26ULL;
 constexpr keysearcher::cmd05::Key kKnownKey = {
     0x23U, 0x24U, 0x25U, 0x26U, 0x27U, 0x28U, 0x29U,
@@ -38,9 +42,7 @@ constexpr keysearcher::cmd05::Output kKnownTarget = {
 constexpr keysearcher::cmd05::Key kThreadedKey = {
     0x01U, 0x01U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U,
 };
-
-using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
-                               unsigned, std::uint8_t, const std::uint8_t*);
+#endif
 
 void record_candidate(const keysearcher::cmd05::Key& key)
 {
@@ -50,6 +52,24 @@ void record_candidate(const keysearcher::cmd05::Key& key)
 void record_progress(std::uint64_t groups)
 {
     recorded_groups = groups;
+}
+
+#ifdef KEYSEARCHER_TEST_X86_BITSLICE
+using BitsliceVerify = int (*)(const std::uint8_t (*)[CMD05_KEY_BYTES],
+                               unsigned, std::uint8_t, const std::uint8_t*);
+
+bool test_parallel_fibre_recovery()
+{
+    recorded_candidates.clear();
+    const keysearcher::SearchResult result = keysearcher::search_fibre_cpu(
+        kKnownGroup, kKnownTarget, record_candidate, 2U);
+    if (result.candidates_tested != keysearcher::cmd05::fibre_size(kKnownGroup) ||
+        result.candidates_found != 1U || recorded_candidates.size() != 1U ||
+        recorded_candidates.front() != kKnownKey) {
+        std::cerr << "parallel fibre recovery did not return the known key\n";
+        return false;
+    }
+    return true;
 }
 
 bool test_bitslice_known_candidate(BitsliceVerify verify,
@@ -83,20 +103,6 @@ bool test_bitslice_known_candidate(BitsliceVerify verify,
     if (match != expected_match) {
         std::cerr << implementation
                   << " runtime-target search did not recover the known key\n";
-        return false;
-    }
-    return true;
-}
-
-bool test_parallel_fibre_recovery()
-{
-    recorded_candidates.clear();
-    const keysearcher::SearchResult result = keysearcher::search_fibre_cpu(
-        kKnownGroup, kKnownTarget, record_candidate, 2U);
-    if (result.candidates_tested != keysearcher::cmd05::fibre_size(kKnownGroup) ||
-        result.candidates_found != 1U || recorded_candidates.size() != 1U ||
-        recorded_candidates.front() != kKnownKey) {
-        std::cerr << "parallel fibre recovery did not return the known key\n";
         return false;
     }
     return true;
@@ -194,6 +200,7 @@ bool test_explicit_qualification_implementations()
            test_explicit_backend(keysearcher::CpuImplementation::avx2, 4U,
                                  "cpu-avx2-bitslice-v1");
 }
+#endif
 
 }  // namespace
 
@@ -256,6 +263,7 @@ int main()
         return EXIT_FAILURE;
     }
 
+#ifdef KEYSEARCHER_TEST_X86_BITSLICE
     const bool avx2_passed = !keysearcher::platform::cpu_supports_avx2() ||
                              test_bitslice_known_candidate(
                                  cmd05_bitslice_verify_after_first_round,
@@ -267,6 +275,12 @@ int main()
         !test_sse2_matches_avx2_outputs() || !test_parallel_fibre_recovery()) {
         return EXIT_FAILURE;
     }
+#endif
+#ifdef KEYSEARCHER_TEST_X86_BITSLICE
+    /* The production benchmark's fixed fibre is intentionally large enough
+     * for SIMD timing stability. Running it through the scalar reference path
+     * would make portable CI impractically slow; portable search correctness
+     * is covered by the bounded one- and three-fibre checks above. */
     const std::uint64_t benchmark_rate = keysearcher::benchmark_cpu(2U);
     if (benchmark_rate == 0U) {
         std::cerr << "bounded CPU benchmark returned a zero rate\n";
@@ -274,5 +288,6 @@ int main()
     }
     std::cout << "two-thread CPU benchmark: " << benchmark_rate
               << " candidates/s\n";
+#endif
     return EXIT_SUCCESS;
 }

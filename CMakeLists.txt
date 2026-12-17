@@ -47,13 +47,20 @@ option(KEYSEARCHER_BUILD_WORKER "Build the HTTP worker executable" ON)
 option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
 if(WIN32)
     set(KEYSEARCHER_FPGA_DEFAULT OFF)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(KEYSEARCHER_FPGA_DEFAULT ON)
+else()
+    set(KEYSEARCHER_FPGA_DEFAULT OFF)
 endif()
 option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend"
     ${KEYSEARCHER_FPGA_DEFAULT})
 option(KEYSEARCHER_STATIC_RUNTIME_DEPS
     "Prefer static worker dependencies for the core release ELF" OFF)
+if(KEYSEARCHER_STATIC_RUNTIME_DEPS AND
+        NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR
+        "KEYSEARCHER_STATIC_RUNTIME_DEPS is a Linux release option")
+endif()
 
 # Instrument every C++ translation unit from the directory level. Maintaining
 # target-by-target sanitizer lists silently left production libraries outside
@@ -109,6 +116,8 @@ if(WIN32)
     target_link_libraries(keysearcher_platform PUBLIC bcrypt advapi32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(keysearcher_platform STATIC src/platform_posix.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_library(keysearcher_platform STATIC src/platform_macos.cpp)
 endif()
 if(TARGET keysearcher_platform)
     target_compile_features(keysearcher_platform PUBLIC cxx_std_17)
@@ -377,10 +386,12 @@ else()
 endif()
 
 if(KEYSEARCHER_BUILD_WORKER)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WIN32)
-        message(FATAL_ERROR "The network worker supports Linux and Windows only")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+            NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT WIN32)
+        message(FATAL_ERROR
+            "The network worker supports Linux, macOS and Windows only")
     endif()
-    if(WIN32 AND KEYSEARCHER_BUILD_FPGA)
+    if(KEYSEARCHER_BUILD_FPGA AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "The FPGA UART backend currently supports Linux only")
     endif()
     find_package(CURL REQUIRED)
@@ -840,7 +851,7 @@ if(BUILD_TESTING)
         COMMAND keysearcher_performance_log_tests)
     add_test(NAME keysearcher_field_diagnostics
         COMMAND keysearcher_field_diagnostics_tests)
-    if(UNIX)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # This runner qualifies the Linux release archive. Its subprocess
         # fixtures are therefore executable POSIX files, not Windows binaries.
         add_test(NAME keysearcher_release_qualification
@@ -874,13 +885,17 @@ if(BUILD_TESTING)
         )
     endif()
 
-    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
-            CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if(TARGET keysearcher_platform)
         add_executable(keysearcher_cpu_tests tests/cpu_search_tests.cpp)
         target_link_libraries(keysearcher_cpu_tests PRIVATE keysearcher::cpu)
         target_include_directories(keysearcher_cpu_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
+        if(TARGET keysearcher_cpu_bitslice_sse2)
+            target_compile_definitions(keysearcher_cpu_tests PRIVATE
+                KEYSEARCHER_TEST_X86_BITSLICE=1)
+        endif()
+        keysearcher_enable_warnings(keysearcher_cpu_tests)
         add_test(NAME keysearcher_cpu COMMAND keysearcher_cpu_tests)
     endif()
 
@@ -1053,7 +1068,8 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+if(BUILD_TESTING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+   CMAKE_SYSTEM_NAME STREQUAL "Darwin") AND
    TARGET keysearcher_worker_state)
     add_executable(keysearcher_platform_shutdown_tests
         tests/platform_shutdown_tests.cpp

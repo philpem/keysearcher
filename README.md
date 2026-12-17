@@ -2,9 +2,9 @@
 
 Portable worker and reference code for the distributed CMD05 key search. It
 contains the independent canonical transform, runtime-selected AVX2/SSE2 CPU
-backends, the CUDA backend, the version-2 FPGA UART backend, and the Linux and
-Windows CPU worker that registers, benchmarks, leases work, reports candidates
-and completes work through worker API v1.
+backends, the CUDA backend, the version-2 FPGA UART backend, and Linux, macOS
+and Windows CPU workers that register, benchmark, lease work, report candidates
+and complete work through worker API v1.
 
 The worker execution and ELF/AppImage distribution model are maintained in the
 control-plane repository's [worker execution specification](https://github.com/philpem/keysearcher-dash/blob/master/docs/worker-execution.md).
@@ -14,11 +14,13 @@ commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-lat
 
 ## Build and test
 
-The network worker requires an x86-64 CPU plus libcurl and SQLite development
-headers. It uses AVX2 where available and otherwise uses the x86-64 baseline
-SSE2 instruction set. Linux also supports the CUDA and FPGA backends. The
-Windows build currently supports the CPU backend and has a native identity,
-credential-storage and TLS boundary.
+The network worker requires libcurl and SQLite development headers. Linux and
+Windows x86-64 builds use AVX2 where available and otherwise use the baseline
+SSE2 instruction set. The initial macOS arm64 build uses the portable reference
+CPU implementation; Metal acceleration is developed as a separate optional
+backend. Linux also supports the CUDA and FPGA backends. Windows and macOS have
+native identity and credential-storage boundaries; network TLS remains owned
+by the selected libcurl build.
 
 On Debian or Ubuntu, install the worker dependency with:
 
@@ -30,6 +32,22 @@ sudo apt-get install libcurl4-openssl-dev libsqlite3-dev
 cmake -S . -B build -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
+```
+
+On an Apple Silicon Mac, Homebrew can provide the build dependencies. The
+explicit prefix list avoids depending on which SDK versions expose system curl
+and SQLite development metadata:
+
+```sh
+brew install cmake curl sqlite3
+cmake -S . -B build-macos \
+  -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+  -DKEYSEARCHER_BUILD_FPGA=OFF \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix curl);$(brew --prefix sqlite3)"
+cmake --build build-macos
+ctest --test-dir build-macos --output-on-failure
 ```
 
 ### Core Linux release
