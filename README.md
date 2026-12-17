@@ -16,9 +16,9 @@ commit `8784354` and is GPLv3 code. This repository is consequently GPLv3-or-lat
 
 The network worker requires libcurl and SQLite development headers. Linux and
 Windows x86-64 builds use AVX2 where available and otherwise use the baseline
-SSE2 instruction set. The initial macOS arm64 build uses the portable reference
-CPU implementation; Metal acceleration is developed as a separate optional
-backend. Linux also supports the CUDA and FPGA backends. Windows and macOS have
+SSE2 instruction set. macOS arm64 builds use the portable CPU implementation
+and can include the native Metal backend for Apple7 (M1) and newer GPUs. Linux
+also supports the CUDA and FPGA backends. Windows and macOS have
 native identity and credential-storage boundaries; network TLS remains owned
 by the selected libcurl build.
 
@@ -34,21 +34,29 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-On an Apple Silicon Mac, Homebrew can provide the build dependencies. The
-explicit prefix list avoids depending on which SDK versions expose system curl
-and SQLite development metadata:
+On an Apple Silicon Mac, Homebrew can provide the host dependencies and Xcode
+provides the offline Metal compiler. The explicit prefix list avoids depending
+on which SDK versions expose system curl and SQLite development metadata:
 
 ```sh
 brew install cmake curl sqlite3
 cmake -S . -B build-macos \
   -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
   -DKEYSEARCHER_BUILD_FPGA=OFF \
+  -DKEYSEARCHER_BUILD_METAL=ON \
   -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
   -DCMAKE_PREFIX_PATH="$(brew --prefix curl);$(brew --prefix sqlite3)"
 cmake --build build-macos
 ctest --test-dir build-macos --output-on-failure
 ```
+
+The build embeds the compiled Metal library in `keysearcher_worker`; users do
+not need the Metal compiler or a developer signature to run the resulting
+command-line executable. Set `KEYSEARCHER_BUILD_METAL=OFF` for a CPU-only
+binary. Apple7 and Apple8 use distinct kernel entry points so M1 and M2-family
+profiles can be measured and tuned independently while sharing the exact CMD05
+core.
 
 ### Core Linux release
 

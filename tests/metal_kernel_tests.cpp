@@ -27,7 +27,8 @@ int main()
     const keysearcher::metal_backend::DiscoveryResult discovery =
         keysearcher::metal_backend::discover_devices();
     if (discovery.devices.empty()) {
-        fail("no Apple7-or-newer Metal device was discovered");
+        std::cout << "Metal device unavailable; physical kernel test skipped\n";
+        return 77;
     }
 
     const keysearcher::cmd05::Key expected_key{};

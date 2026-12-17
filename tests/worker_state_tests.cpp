@@ -14,12 +14,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -27,14 +27,11 @@ class TemporaryDirectory {
 public:
     TemporaryDirectory()
     {
-        std::array<char, 64> path{};
         const std::string pattern =
             (std::filesystem::temp_directory_path() / "keysearcher-state-XXXXXX")
                 .string();
-        if (pattern.size() + 1U > path.size()) {
-            throw std::runtime_error("temporary path template is too long");
-        }
-        std::copy(pattern.begin(), pattern.end(), path.begin());
+        std::vector<char> path(pattern.begin(), pattern.end());
+        path.push_back('\0');
         char* created = mkdtemp(path.data());
         if (created == nullptr) {
             throw std::runtime_error("cannot create worker-state test directory");

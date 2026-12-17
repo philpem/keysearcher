@@ -786,6 +786,8 @@ if(BUILD_TESTING)
         keysearcher_enable_warnings(keysearcher_metal_kernel_tests)
         add_test(NAME keysearcher_metal_kernel
                  COMMAND keysearcher_metal_kernel_tests)
+        set_tests_properties(keysearcher_metal_kernel PROPERTIES
+            SKIP_RETURN_CODE 77)
     endif()
 
     add_executable(keysearcher_reference_tests tests/reference_tests.cpp)
