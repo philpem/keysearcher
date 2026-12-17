@@ -159,13 +159,20 @@ jobs:
               DEPENDENCIES.txt > SHA256SUMS
           )
           tar -C dist -czf "dist/${package_name}.tar.gz" "$package_name"
-          shasum -a 256 "dist/${package_name}.tar.gz" > \
-            "dist/${package_name}.tar.gz.sha256"
+          (
+            cd dist
+            shasum -a 256 "${package_name}.tar.gz" > \
+              "${package_name}.tar.gz.sha256"
+          )
       - name: Test packaged macOS ARM64 build
         if: runner.os == 'macOS'
         run: |
           package_name="keysearcher-macos-arm64-test-${GITHUB_SHA}"
           test_root="$(mktemp -d)"
+          (
+            cd dist
+            shasum -a 256 -c "${package_name}.tar.gz.sha256"
+          )
           tar -xzf "dist/${package_name}.tar.gz" -C "$test_root"
           package_root="$test_root/$package_name"
           (
