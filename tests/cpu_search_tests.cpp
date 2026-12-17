@@ -6,6 +6,7 @@
  * collection. x86 builds additionally force AVX2 and baseline SSE2 over the
  * same known candidate.
  */
+#include <keysearcher/backend_self_test.hpp>
 #include <keysearcher/cpu_search.hpp>
 
 #ifdef KEYSEARCHER_TEST_X86_BITSLICE
@@ -215,6 +216,19 @@ int main()
     }
     if (backend->kind() != "cpu") {
         std::cerr << "CPU backend exposes the wrong protocol kind\n";
+        return EXIT_FAILURE;
+    }
+    try {
+        const keysearcher::BackendSelfTestReport smoke =
+            keysearcher::run_backend_self_test(*backend);
+        if (smoke.positive.candidates_found != 1U ||
+            smoke.negative.candidates_found != 0U) {
+            std::cerr << "CPU positive/negative smoke returned invalid counts\n";
+            return EXIT_FAILURE;
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "CPU positive/negative smoke failed: " << error.what()
+                  << '\n';
         return EXIT_FAILURE;
     }
     const keysearcher::cmd05::Key zero_key{};

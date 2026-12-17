@@ -775,6 +775,7 @@ if(BUILD_TESTING)
     if(KEYSEARCHER_BUILD_METAL)
         add_executable(keysearcher_metal_kernel_tests
             tests/metal_kernel_tests.cpp
+            tests/gpu_kernel_smoke.cpp
         )
         target_compile_features(keysearcher_metal_kernel_tests PRIVATE cxx_std_17)
         target_include_directories(keysearcher_metal_kernel_tests PRIVATE
@@ -1006,7 +1007,10 @@ if(BUILD_TESTING)
 
     if(TARGET keysearcher_platform)
         add_executable(keysearcher_cpu_tests tests/cpu_search_tests.cpp)
-        target_link_libraries(keysearcher_cpu_tests PRIVATE keysearcher::cpu)
+        target_link_libraries(keysearcher_cpu_tests PRIVATE
+            keysearcher::cpu
+            keysearcher::backend_self_test
+        )
         target_include_directories(keysearcher_cpu_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
@@ -1176,7 +1180,10 @@ if(BUILD_TESTING)
         keysearcher_enable_warnings(keysearcher_nvml_telemetry_tests)
         add_test(NAME keysearcher_nvml_telemetry
             COMMAND keysearcher_nvml_telemetry_tests)
-        add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
+        add_executable(keysearcher_cuda_tests
+            tests/cuda_search_tests.cpp
+            tests/gpu_kernel_smoke.cpp
+        )
         target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
         target_link_libraries(keysearcher_cuda_tests PRIVATE
             keysearcher_cuda

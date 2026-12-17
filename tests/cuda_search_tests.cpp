@@ -8,6 +8,8 @@
  */
 #include <keysearcher/cuda_backend.hpp>
 
+#include "gpu_kernel_smoke.hpp"
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -25,6 +27,35 @@ struct SearchEvidence {
     keysearcher::SearchResult result{};
     std::vector<keysearcher::cmd05::Key> matches;
     std::vector<std::uint64_t> progress;
+};
+
+class CudaSmokeRunner final : public keysearcher::test::GpuKernelSearchRunner {
+public:
+    explicit CudaSmokeRunner(const keysearcher::SearchBackend& backend)
+        : backend_(backend)
+    {
+    }
+
+    keysearcher::test::GpuKernelSearchEvidence search(
+        std::uint64_t first_group, std::uint64_t end_group,
+        const keysearcher::cmd05::Output& target) override
+    {
+        keysearcher::test::GpuKernelSearchEvidence evidence;
+        const keysearcher::SearchResult result = backend_.search(
+            first_group, end_group, target,
+            [&](const keysearcher::cmd05::Key& candidate) {
+                evidence.candidates.push_back(candidate);
+            },
+            [&](std::uint64_t completed) {
+                evidence.progress.push_back(completed);
+            });
+        evidence.candidates_tested = result.candidates_tested;
+        evidence.candidates_found = result.candidates_found;
+        return evidence;
+    }
+
+private:
+    const keysearcher::SearchBackend& backend_;
 };
 
 class CandidateCollector {
@@ -260,6 +291,14 @@ int main()
     if (backend->kind() != "cuda" || backend->backend_version().empty() ||
         backend->configuration_fingerprint().empty()) {
         std::cerr << "CUDA backend exposes incomplete protocol identity\n";
+        return EXIT_FAILURE;
+    }
+
+    try {
+        CudaSmokeRunner smoke_runner(*backend);
+        keysearcher::test::run_gpu_kernel_smoke(smoke_runner, "CUDA");
+    } catch (const std::exception& error) {
+        std::cerr << "CUDA GPU kernel smoke failed: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
 

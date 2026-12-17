@@ -1,24 +1,51 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Physical Apple GPU smoke test for the production Metal engine. Group zero
- * contains only the all-zero key, giving a bounded end-to-end differential
- * check against the portable CMD05 reference without benchmark-scale work.
+ * Physical Apple GPU smoke test for the production Metal engine. The shared
+ * GPU smoke contract runs deterministic positive and proven-negative vectors
+ * through the real Metal command queue, including a partial second bitslice
+ * word. Expected results are independently enumerated by the portable CMD05
+ * reference implementation.
  */
+#include "gpu_kernel_smoke.hpp"
 #include "metal/engine.hpp"
 
-#include <keysearcher/cmd05.hpp>
-
-#include <cstdlib>
+#include <exception>
 #include <iostream>
 
 namespace {
 
-[[noreturn]] void fail(const char* message)
-{
-    std::cerr << "metal kernel test failed: " << message << '\n';
-    std::exit(1);
-}
+class MetalSmokeRunner final : public keysearcher::test::GpuKernelSearchRunner {
+public:
+    explicit MetalSmokeRunner(std::uint32_t provider_index)
+        : engine_(provider_index)
+    {
+    }
+
+    keysearcher::test::GpuKernelSearchEvidence search(
+        std::uint64_t first_group, std::uint64_t end_group,
+        const keysearcher::cmd05::Output& target) override
+    {
+        keysearcher::test::GpuKernelSearchEvidence evidence;
+        const keysearcher::metal_backend::SearchResult result = engine_.search(
+            first_group, end_group, target,
+            [&](const keysearcher::cmd05::Key& candidate) {
+                evidence.candidates.push_back(candidate);
+                return true;
+            },
+            [&](std::uint64_t completed) {
+                evidence.progress.push_back(completed);
+                return true;
+            },
+            []() { return true; });
+        evidence.candidates_tested = result.candidates_tested;
+        evidence.candidates_found = result.candidates_found;
+        return evidence;
+    }
+
+private:
+    keysearcher::metal_backend::MetalEngine engine_;
+};
 
 }  // namespace
 
@@ -31,33 +58,12 @@ int main()
         return 77;
     }
 
-    const keysearcher::cmd05::Key expected_key{};
-    const keysearcher::cmd05::Output target =
-        keysearcher::cmd05::transform(expected_key);
-    bool candidate_seen = false;
-    std::uint64_t progress = 0U;
-    unsigned batches = 0U;
-
-    keysearcher::metal_backend::MetalEngine engine(
-        discovery.devices.front().provider_index);
-    const keysearcher::metal_backend::SearchResult result = engine.search(
-        0U, 1U, target,
-        [&](const keysearcher::cmd05::Key& candidate) {
-            candidate_seen = candidate == expected_key;
-            return candidate_seen;
-        },
-        [&](std::uint64_t groups) {
-            progress = groups;
-            return true;
-        },
-        [&]() {
-            ++batches;
-            return true;
-        });
-
-    if (!candidate_seen || result.candidates_tested != 1U ||
-        result.candidates_found != 1U || progress != 1U || batches != 1U) {
-        fail("single-candidate search result or callbacks disagree");
+    try {
+        MetalSmokeRunner runner(discovery.devices.front().provider_index);
+        keysearcher::test::run_gpu_kernel_smoke(runner, "Metal");
+    } catch (const std::exception& error) {
+        std::cerr << "metal kernel test failed: " << error.what() << '\n';
+        return 1;
     }
     std::cout << "Metal Apple" << discovery.devices.front().apple_family
               << " kernel smoke passed on "
