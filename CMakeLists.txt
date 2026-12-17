@@ -45,6 +45,11 @@ option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
 option(KEYSEARCHER_BUILD_WORKER "Build the HTTP worker executable" ON)
 option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
+option(KEYSEARCHER_BUILD_METAL "Build the Apple Metal GPU backend" OFF)
+if(KEYSEARCHER_BUILD_METAL AND
+        NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(FATAL_ERROR "KEYSEARCHER_BUILD_METAL requires macOS")
+endif()
 if(WIN32)
     set(KEYSEARCHER_FPGA_DEFAULT OFF)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -90,6 +95,54 @@ if(KEYSEARCHER_BUILD_CUDA)
         set(CMAKE_CUDA_ARCHITECTURES 75)
     endif()
     enable_language(CUDA)
+endif()
+
+if(KEYSEARCHER_BUILD_METAL)
+    find_program(KEYSEARCHER_XCRUN_EXECUTABLE xcrun REQUIRED)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(KEYSEARCHER_METAL_DEPLOYMENT_TARGET
+            "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    else()
+        set(KEYSEARCHER_METAL_DEPLOYMENT_TARGET "13.0")
+    endif()
+    set(KEYSEARCHER_METAL_BUILD_DIRECTORY
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/metal")
+    set(KEYSEARCHER_METAL_AIR
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.air")
+    set(KEYSEARCHER_METAL_LIBRARY
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.metallib")
+
+    # Compile the shared bitsliced core through Apple's offline toolchain. The
+    # provider embeds this library later; keeping shader compilation as an
+    # explicit build edge gives CPU-only builds no Xcode Metal dependency.
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_AIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KEYSEARCHER_METAL_BUILD_DIRECTORY}"
+        COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metal
+                -std=metal3.0
+                -mmacosx-version-min=${KEYSEARCHER_METAL_DEPLOYMENT_TARGET}
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/kernel.metal"
+                -o "${KEYSEARCHER_METAL_AIR}"
+        DEPENDS
+            src/metal/kernel.metal
+            src/gpu/bitslice_core.hpp
+            src/gpu/bitslice_sbox_networks.inc
+            src/gpu/bitslice_composite_sbox_networks.inc
+            src/gpu/fibre_work.hpp
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_LIBRARY}"
+        COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metallib
+                "${KEYSEARCHER_METAL_AIR}"
+                -o "${KEYSEARCHER_METAL_LIBRARY}"
+        DEPENDS "${KEYSEARCHER_METAL_AIR}"
+        VERBATIM
+    )
+    add_custom_target(keysearcher_metal_library ALL
+        DEPENDS "${KEYSEARCHER_METAL_LIBRARY}")
 endif()
 
 function(keysearcher_enable_warnings target)

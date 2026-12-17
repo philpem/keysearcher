@@ -7,39 +7,59 @@
  */
 #pragma once
 
+#if !defined(__METAL_VERSION__)
 #include <cstdint>
 #include <type_traits>
+#endif
 
-namespace keysearcher::gpu {
+namespace keysearcher {
+namespace gpu {
+
+#if defined(__METAL_VERSION__)
+using FixedUInt8 = uchar;
+using FixedUInt16 = ushort;
+using FixedUInt32 = uint;
+using FixedUInt64 = ulong;
+#else
+using FixedUInt8 = std::uint8_t;
+using FixedUInt16 = std::uint16_t;
+using FixedUInt32 = std::uint32_t;
+using FixedUInt64 = std::uint64_t;
+#endif
 
 struct FibreWork {
-    std::uint64_t group;
-    std::uint32_t first_candidate;
-    std::uint32_t pair_offset[3];
-    std::uint16_t pair_count[3];
-    std::uint16_t candidate_count;
-    std::uint8_t middle_byte;
-    std::uint8_t first_round_output;
-    std::uint8_t reserved[6];
+    FixedUInt64 group;
+    FixedUInt32 first_candidate;
+    FixedUInt32 pair_offset[3];
+    FixedUInt16 pair_count[3];
+    FixedUInt16 candidate_count;
+    FixedUInt8 middle_byte;
+    FixedUInt8 first_round_output;
+    FixedUInt8 reserved[6];
 };
 
 static_assert(sizeof(FibreWork) == 40, "unexpected FibreWork layout");
+#if !defined(__METAL_VERSION__)
 static_assert(std::is_standard_layout_v<FibreWork> &&
               std::is_trivially_copyable_v<FibreWork>,
               "FibreWork must be copied directly to device memory");
+#endif
 
 struct FibreMatch {
-    std::uint64_t group;
-    std::uint32_t candidate;
-    std::uint8_t key[7];
-    std::uint8_t reserved[5];
+    FixedUInt64 group;
+    FixedUInt32 candidate;
+    FixedUInt8 key[7];
+    FixedUInt8 reserved[5];
 };
 
 static_assert(sizeof(FibreMatch) == 24, "unexpected FibreMatch layout");
+#if !defined(__METAL_VERSION__)
 static_assert(std::is_standard_layout_v<FibreMatch> &&
               std::is_trivially_copyable_v<FibreMatch>,
               "FibreMatch must be copied directly from device memory");
+#endif
 
-inline constexpr std::uint64_t kFibreMatchCapacity = 4096;
+static constexpr FixedUInt64 kFibreMatchCapacity = 4096;
 
-}  // namespace keysearcher::gpu
+}  // namespace gpu
+}  // namespace keysearcher

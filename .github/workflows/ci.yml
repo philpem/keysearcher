@@ -105,6 +105,7 @@ jobs:
           -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
           -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }}
           -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DKEYSEARCHER_BUILD_METAL=ON
           -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
           -DCMAKE_PREFIX_PATH="$(brew --prefix curl);$(brew --prefix sqlite3)"

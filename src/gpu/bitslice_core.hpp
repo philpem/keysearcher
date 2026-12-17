@@ -23,33 +23,41 @@
 
 #include "fibre_work.hpp"
 
+#if !defined(__METAL_VERSION__)
 #include <cstdint>
 #include <type_traits>
+#endif
 
-namespace keysearcher::gpu {
+namespace keysearcher {
+namespace gpu {
 
 template <typename Primitive,
           bool UseCompositeSelectSboxes = Primitive::kTernaryIsNative>
 class BitsliceCore {
 public:
     using Word = typename Primitive::Word;
+#if !defined(__METAL_VERSION__)
     static_assert(std::is_unsigned_v<Word> && sizeof(Word) == 4,
                   "bitslice primitive must provide a 32-bit unsigned word");
+#else
+    static_assert(sizeof(Word) == 4,
+                  "bitslice primitive must provide a 32-bit word");
+#endif
 
 private:
-    static constexpr std::uint32_t kGaloisA = 0x8806A731U;
-    static constexpr std::uint32_t kGaloisB = 0x82608EDBU;
-    static constexpr std::uint32_t kGaloisAlternative = 0x87E117C3U;
+    static constexpr FixedUInt32 kGaloisA = 0x8806A731U;
+    static constexpr FixedUInt32 kGaloisB = 0x82608EDBU;
+    static constexpr FixedUInt32 kGaloisAlternative = 0x87E117C3U;
     static constexpr int kClocksPerOutputBit = 62;
 
-    template <std::uint8_t TruthTable>
+    template <FixedUInt8 TruthTable>
     KEYSEARCHER_GPU_DEVICE_INLINE static Word ternary(
         Word input2, Word input1, Word input0)
     {
         return Primitive::template ternary<TruthTable>(input2, input1, input0);
     }
 
-    KEYSEARCHER_GPU_DEVICE_INLINE static int mode_clocks(std::uint8_t mode)
+    KEYSEARCHER_GPU_DEVICE_INLINE static int mode_clocks(FixedUInt8 mode)
     {
         switch (mode) {
         case 0x00: return 496;
@@ -62,10 +70,10 @@ private:
     }
 
     KEYSEARCHER_GPU_DEVICE_INLINE static void unpack_pair(
-        std::uint16_t pair, std::uint8_t* low, std::uint8_t* high)
+        FixedUInt16 pair, FixedUInt8* low, FixedUInt8* high)
     {
-        *low = static_cast<std::uint8_t>(pair);
-        *high = static_cast<std::uint8_t>(pair >> 8U);
+        *low = static_cast<FixedUInt8>(pair);
+        *high = static_cast<FixedUInt8>(pair >> 8U);
     }
 
     /* Thirty-two-candidate word-bitsliced fibre search. */
@@ -108,7 +116,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox1_with_selects(
         Word input2, Word input3,
         Word input4_select, Word input4_one, Word input4_zero, Word input5)
 {
-    if constexpr (UseCompositeSelectSboxes) {
+    if (UseCompositeSelectSboxes) {
         return bitslice_composite_sbox1(
             input0, input1_select, input1_one, input1_zero, input2, input3,
             input4_select, input4_one, input4_zero, input5);
@@ -124,7 +132,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox2_with_selects(
         Word input2, Word input3,
         Word input4_select, Word input4_one, Word input4_zero, Word input5)
 {
-    if constexpr (UseCompositeSelectSboxes) {
+    if (UseCompositeSelectSboxes) {
         return bitslice_composite_sbox2(
             input0, input1_select, input1_one, input1_zero, input2, input3,
             input4_select, input4_one, input4_zero, input5);
@@ -465,7 +473,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
 }
 
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(
-        const Word value[8], uint8_t expected_value)
+        const Word value[8], FixedUInt8 expected_value)
 {
     Word matches = 0xFFFFFFFFu;
 KEYSEARCHER_GPU_UNROLL
@@ -479,9 +487,10 @@ KEYSEARCHER_GPU_UNROLL
 public:
 /* Reconstruct one candidate from the mixed-radix pair tables in a work
  * record. The caller must keep local within item.candidate_count. */
+template <typename PairChoices>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
-        const FibreWork &item, const uint16_t *pair_choices,
-        Word local, uint8_t key[7])
+        const FibreWork &item, PairChoices pair_choices,
+        Word local, FixedUInt8 key[7])
 {
     Word ordinal = item.first_candidate + local;
     Word pair_index0 = ordinal % item.pair_count[0];
@@ -501,9 +510,9 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
 
 /* Reconstruct and transpose up to 32 candidates beginning at first_local.
  * Returns a bit mask identifying the valid lanes in the final partial group. */
-template <typename KeyPlanes>
+template <typename PairChoices, typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_load_fibre_group(
-        const FibreWork &item, const uint16_t *pair_choices,
+        const FibreWork &item, PairChoices pair_choices,
         Word first_local, KeyPlanes key_planes, Word data[8][8])
 {
 KEYSEARCHER_GPU_UNROLL
@@ -513,7 +522,7 @@ KEYSEARCHER_GPU_UNROLL
     Word remaining = item.candidate_count - first_local;
     Word candidate_count = remaining < 32 ? remaining : 32;
     for (Word lane = 0; lane < candidate_count; lane++) {
-        uint8_t key[7];
+        FixedUInt8 key[7];
         bitslice_unpack_fibre_key(item, pair_choices, first_local + lane, key);
 KEYSEARCHER_GPU_UNROLL
         for (unsigned byte = 0; byte < 7; byte++) {
@@ -545,8 +554,8 @@ KEYSEARCHER_GPU_UNROLL
 template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
         KeyPlanes key, Word data[8][8], Word active,
-        bool reject_early, const std::uint8_t* round_rotations,
-        const std::uint8_t* round_modes, const std::uint8_t* target)
+        bool reject_early, const FixedUInt8* round_rotations,
+        const FixedUInt8* round_modes, const FixedUInt8* target)
 {
     for (int round = 22; round >= 8; round--) {
         bitslice_round_dispatch(key, data, round_rotations[round],
@@ -565,4 +574,5 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
 
 };
 
-}  // namespace keysearcher::gpu
+}  // namespace gpu
+}  // namespace keysearcher
