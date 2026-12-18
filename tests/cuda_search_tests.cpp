@@ -269,6 +269,22 @@ bool test_callback_failure_releases_device_memory(
     return true;
 }
 
+bool test_blocking_synchronization_policy()
+{
+    unsigned flags = 0U;
+    const cudaError_t status = cudaGetDeviceFlags(&flags);
+    if (status != cudaSuccess) {
+        std::cerr << "cannot inspect CUDA synchronization policy: "
+                  << cudaGetErrorString(status) << '\n';
+        return false;
+    }
+    if ((flags & cudaDeviceScheduleMask) != cudaDeviceScheduleBlockingSync) {
+        std::cerr << "CUDA backend did not enable blocking synchronization\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -302,7 +318,8 @@ int main()
         return EXIT_FAILURE;
     }
 
-    if (!test_single_candidate_boundary(*backend) ||
+    if (!test_blocking_synchronization_policy() ||
+        !test_single_candidate_boundary(*backend) ||
         !test_small_multi_fibre_interval(*backend) ||
         !test_maximum_multi_launch_fibre(*backend) ||
         !test_callback_failure_releases_device_memory(*backend)) {

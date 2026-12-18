@@ -168,6 +168,27 @@ bool test_recovery_and_idempotency()
     return true;
 }
 
+bool test_utf8_database_path()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path database =
+        temporary.path() / std::filesystem::path(u8"worker-\u00e9.db");
+    const keysearcher::WorkerIdentity identity{
+        "node", "executor", "credential", "cpu"};
+    {
+        keysearcher::WorkerState state(database);
+        state.store_identity(identity);
+    }
+    const keysearcher::WorkerState reopened(database);
+    const std::optional<keysearcher::WorkerIdentity> recovered =
+        reopened.identity();
+    if (!recovered || recovered->credential != identity.credential) {
+        std::cerr << "worker state did not reopen a UTF-8 database path\n";
+        return false;
+    }
+    return true;
+}
+
 bool test_assignment_evidence_recovery_and_ordering()
 {
     const TemporaryDirectory temporary;
@@ -430,6 +451,7 @@ int main()
         if (!test_shared_node_identity() ||
             !test_node_identity_symbolic_link_rejected() ||
             !test_recovery_and_idempotency() ||
+            !test_utf8_database_path() ||
             !test_assignment_evidence_recovery_and_ordering() ||
             !test_symbolic_link_rejected() ||
             !test_concurrent_state_umask_guard() ||

@@ -41,6 +41,19 @@ jobs:
       - name: Build portable reference CPU
         if: runner.os == 'Linux'
         run: cmake --build build-portable --target keysearcher_cpu
+      - name: Configure C++20 worker-state compatibility
+        if: runner.os == 'Linux'
+        run: >-
+          cmake -S . -B build-cxx20
+          -DCMAKE_CXX_STANDARD=20
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+      - name: Test C++20 worker-state compatibility
+        if: runner.os == 'Linux'
+        run: |
+          cmake --build build-cxx20 --target keysearcher_worker_state_tests
+          ctest --test-dir build-cxx20 --output-on-failure \
+            -R '^keysearcher_worker_state$'
       - name: Prepare Windows vcpkg binary cache
         if: runner.os == 'Windows'
         shell: pwsh
@@ -220,8 +233,9 @@ jobs:
           $dependencies = & $env:KEYSEARCHER_DUMPBIN /dependents `
             build/Release/keysearcher_worker.exe
           $dependencies
-          if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
-            throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
+          if ($dependencies -match `
+              '(keysearcher|libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+            throw 'Windows worker unexpectedly depends on a non-system runtime DLL'
           }
       - name: Package Windows CPU worker
         if: >-

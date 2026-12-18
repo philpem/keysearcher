@@ -36,7 +36,7 @@ constexpr std::size_t kMaximumExecutablePathCapacity = 64U * 1024U;
 using ProviderQuery = keysearcher_gpu_status (*)(
     uint32_t, keysearcher_gpu_provider_v2*, size_t, char*, size_t);
 using PerformanceProviderQuery = keysearcher_gpu_status (*)(
-    uint32_t, keysearcher_gpu_performance_provider_v1*, size_t, char*, size_t);
+    uint32_t, void*, size_t, char*, size_t);
 
 class FileDescriptor {
 public:
@@ -292,27 +292,60 @@ ProviderLibraryLoadResult load_gpu_provider_library(
             return rejected(path, query_error_detail(error, "ABI v2"));
         }
         validate_gpu_provider(table);
-        std::optional<keysearcher_gpu_performance_provider_v1> performance;
+        std::optional<keysearcher_gpu_performance_provider_v2> performance;
         if (const std::optional<PerformanceProviderQuery> performance_query =
                 performance_query_symbol(library.get())) {
-            keysearcher_gpu_performance_provider_v1 performance_table{};
+            keysearcher_gpu_performance_provider_v2 performance_table{};
             error.fill('\0');
-            const keysearcher_gpu_status performance_status =
+            keysearcher_gpu_status performance_status =
                 (*performance_query)(
-                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2,
                     &performance_table, sizeof(performance_table),
                     error.data(), error.size());
+            if (performance_status == KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT) {
+                keysearcher_gpu_performance_provider_v1 legacy_table{};
+                error.fill('\0');
+                performance_status = (*performance_query)(
+                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                    &legacy_table, sizeof(legacy_table), error.data(),
+                    error.size());
+                if (performance_status == KEYSEARCHER_GPU_STATUS_OK) {
+                    if (legacy_table.struct_size < sizeof(legacy_table) ||
+                        legacy_table.abi_version !=
+                            KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+                        legacy_table.enumerate_variant == nullptr ||
+                        legacy_table.create_variant_device == nullptr) {
+                        throw std::runtime_error(
+                            "GPU performance-provider ABI v1 table is incomplete");
+                    }
+                    performance_table =
+                        keysearcher_gpu_performance_provider_v2{
+                            sizeof(performance_table),
+                            KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                            legacy_table.enumerate_variant,
+                            legacy_table.create_variant_device,
+                            nullptr,
+                            nullptr,
+                        };
+                }
+            }
             if (performance_status != KEYSEARCHER_GPU_STATUS_OK) {
                 throw std::runtime_error(
                     "performance-provider ABI query failed (provider_status=" +
                     std::to_string(performance_status) + "): " +
-                    query_error_detail(error, "performance ABI v1"));
+                    query_error_detail(error, "performance ABI v2/v1"));
             }
             if (performance_table.struct_size < sizeof(performance_table) ||
-                performance_table.abi_version !=
-                    KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+                (performance_table.abi_version !=
+                     KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 &&
+                 performance_table.abi_version !=
+                     KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2) ||
                 performance_table.enumerate_variant == nullptr ||
-                performance_table.create_variant_device == nullptr) {
+                performance_table.create_variant_device == nullptr ||
+                (performance_table.abi_version ==
+                     KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2 &&
+                 (performance_table.describe_variant == nullptr ||
+                  performance_table.benchmark_variant == nullptr))) {
                 throw std::runtime_error(
                     "GPU performance-provider ABI table is incomplete");
             }

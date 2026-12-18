@@ -354,10 +354,11 @@ keysearcher_gpu_status keysearcher_gpu_provider_query(
 
 extern "C" __attribute__((visibility("default")))
 keysearcher_gpu_status keysearcher_gpu_performance_provider_query(
-    std::uint32_t requested_abi,
-    keysearcher_gpu_performance_provider_v1* provider,
+    std::uint32_t requested_abi, void* provider_output,
     std::size_t table_size, char* error, std::size_t error_capacity)
 {
+    auto* provider =
+        static_cast<keysearcher_gpu_performance_provider_v1*>(provider_output);
     if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
         provider == nullptr || table_size < sizeof(*provider)) {
         write_error(error, error_capacity,

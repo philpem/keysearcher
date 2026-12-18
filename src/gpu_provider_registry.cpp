@@ -93,14 +93,15 @@ std::vector<GpuPerformanceVariant> GpuProviderRegistry::performance_variants(
                 provider.provider, device.provider_device_index);
         if (variants.empty()) {
             variants.push_back(GpuPerformanceVariant{
-                "production", "Production kernel", 0U, true});
+                "production", "Production kernel", 0U, true, {}});
         }
         return variants;
     }
     throw std::logic_error("discovered GPU refers to an unregistered provider");
 }
 
-std::unique_ptr<SearchBackend> GpuProviderRegistry::make_performance_backend(
+std::unique_ptr<GpuPerformanceBackend>
+GpuProviderRegistry::make_performance_backend(
     const GpuDeviceReference& device, std::string_view variant_id) const
 {
     const std::vector<GpuPerformanceVariant> variants =

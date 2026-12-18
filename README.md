@@ -121,6 +121,7 @@ Ada Lovelace GPUs such as the RTX 4060 use compute capability 8.9:
 cmake -S . -B build-cuda \
   -DKEYSEARCHER_BUILD_CUDA=ON \
   -DKEYSEARCHER_BUILD_WORKER=ON \
+  -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
   -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build-cuda --target keysearcher_worker keysearcher_cuda_fibre
 ```
@@ -205,18 +206,22 @@ narrowing support to one tested product.
 For repeatable GPU tuning evidence, the worker can test every implementation
 variant supplied by the selected AMD or Intel provider. Each variant must pass
 the ordinary fixed and randomized correctness qualification before it is
-timed. The worker then writes two warm-up rates, twenty measured rates and the
-fastest passing variant to a flushed, line-oriented log. This makes one capture
-answer work-group-size and storage-layout questions without asking a user to
-run a sequence of ad-hoc experiments.
+timed. The worker then runs two warm-up and twenty measured rounds. Within each
+round it uses a rotating forward/reverse order, and reports each variant's
+paired change from production. This keeps clock and temperature drift from
+always favouring whichever variant was enumerated first, allowing one capture
+to answer work-group-size, storage-layout and launch-bound questions.
 
 The mode is entirely offline: it does not read node state, contact the campaign
 server or submit work. The log includes the public GPU model, worker/source
-identity, backend compatibility fingerprint, correctness counts, every rate
-sample, available per-sample temperature/power/utilization, and
-min/median/mean/max summaries. It omits the local stable device ID and node
-identity. Experimental variants are never selected for campaign work merely
-because they win this diagnostic.
+identity, runtime and driver versions, architecture, benchmark workload,
+compiler-reported kernel resources and occupancy, correctness counts, every
+rate sample, wall and HIP device time, available per-sample
+temperature/power/utilization, ordinary rate summaries, and paired comparison
+statistics. Providers using the older performance ABI continue to produce the
+fields they support. The log omits the local stable device ID and node identity.
+Experimental variants are never selected for campaign work merely because they
+win this diagnostic.
 
 ```sh
 ./keysearcher-multigpu-x86_64.AppImage \
@@ -544,12 +549,13 @@ are rejected for the directory, node identity and database.
 
 CI and tagged releases build and test this executable with MSVC on
 `windows-2025`. Dependencies
-come from the repository's pinned vcpkg manifest. curl and SQLite are statically
-linked, while curl uses Windows Schannel for TLS and the native Windows
-certificate store. Certificate and hostname verification remain enabled; the
-worker has no private certificate bundle or insecure fallback. CI inspects the
-final executable's dynamic dependencies to prevent an accidental curl, SQLite
-or OpenSSL runtime DLL dependency. Successful pushes to `master` publish
+come from the repository's pinned vcpkg manifest. The portable CMD05 reference,
+curl and SQLite are statically linked, while curl uses Windows Schannel for TLS
+and the native Windows certificate store. Certificate and hostname verification
+remain enabled; the worker has no private certificate bundle or insecure
+fallback. CI inspects the final executable's dynamic dependencies to prevent an
+accidental project, curl, SQLite or OpenSSL runtime DLL dependency. Successful
+pushes to `master` publish
 `keysearcher-cpu-windows-x86_64`, including a SHA-256 checksum and dependency
 report, as a GitHub Actions artifact. Tagged prereleases additionally attach a
 versioned Windows ZIP and its SHA-256 checksum alongside the Linux assets. The

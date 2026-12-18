@@ -414,9 +414,17 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
     return result;
 }
 
+/*
+ * Build the nonlinear-function input for one key rotation. Rotation changes
+ * only this staging permutation; the expensive nonlinear-function and data
+ * shift are identical for every rotation. Keeping the common tail outside
+ * this template prevents a runtime rotation dispatch from instantiating the
+ * complete nonlinear-function implementation seven times.
+ */
 template <unsigned Rotation, typename KeyPlanes>
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_cmd05_round(
-        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], int clocks)
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_stage_round(
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8],
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
     static_assert(Rotation < 7, "round rotation must select a staging byte");
 
@@ -448,11 +456,27 @@ KEYSEARCHER_GPU_UNROLL
                          staged[6][bit];
     }
 
-    BitslicedNlfState state{};
 KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 32; bit++) {
-        state.a[bit] = staged[bit / 8][bit % 8];
-        state.b[bit] = staged[4 + bit / 8][bit % 8];
+        state->a[bit] = staged[bit / 8][bit % 8];
+        state->b[bit] = staged[4 + bit / 8][bit % 8];
+    }
+}
+
+template <typename KeyPlanes>
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8],
+        unsigned rotation, int clocks)
+{
+    BitslicedNlfState state{};
+    switch (rotation) {
+    case 0: bitslice_stage_round<0>(key, data, &state); break;
+    case 1: bitslice_stage_round<1>(key, data, &state); break;
+    case 2: bitslice_stage_round<2>(key, data, &state); break;
+    case 3: bitslice_stage_round<3>(key, data, &state); break;
+    case 4: bitslice_stage_round<4>(key, data, &state); break;
+    case 5: bitslice_stage_round<5>(key, data, &state); break;
+    case 6: bitslice_stage_round<6>(key, data, &state); break;
     }
     bitslice_nlf_run(&state, clocks);
 
@@ -469,22 +493,6 @@ KEYSEARCHER_GPU_UNROLL
 KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++)
         data[0][bit] = state.shift[bit] ^ oldest[bit];
-}
-
-template <typename KeyPlanes>
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
-        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], unsigned rotation,
-        int clocks)
-{
-    switch (rotation) {
-    case 0: bitslice_cmd05_round<0>(key, data, clocks); break;
-    case 1: bitslice_cmd05_round<1>(key, data, clocks); break;
-    case 2: bitslice_cmd05_round<2>(key, data, clocks); break;
-    case 3: bitslice_cmd05_round<3>(key, data, clocks); break;
-    case 4: bitslice_cmd05_round<4>(key, data, clocks); break;
-    case 5: bitslice_cmd05_round<5>(key, data, clocks); break;
-    case 6: bitslice_cmd05_round<6>(key, data, clocks); break;
-    }
 }
 
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(

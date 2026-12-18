@@ -243,11 +243,12 @@ static bool parse_hex_key(const std::string &line, uint8_t key[7])
     if (s.size() != 14)
         return false;
 
-    for (int i = 0; i < 7; i++) {
-        if (!isxdigit((unsigned char)s[i * 2]) ||
-            !isxdigit((unsigned char)s[i * 2 + 1]))
+    for (std::size_t i = 0; i < 7; ++i) {
+        const std::size_t digit_offset = i * 2;
+        if (!isxdigit((unsigned char)s[digit_offset]) ||
+            !isxdigit((unsigned char)s[digit_offset + 1]))
             return false;
-        char hex[3] = {s[i * 2], s[i * 2 + 1], 0};
+        char hex[3] = {s[digit_offset], s[digit_offset + 1], 0};
         key[i] = (uint8_t)strtoul(hex, NULL, 16);
     }
     return true;
@@ -340,7 +341,7 @@ int search_source(CandidateSource& source, std::uint64_t limit,
         std::chrono::steady_clock::now() - start).count();
     std::printf("%s: %llu tested in %.3f s (%.0f candidates/s)\n", label,
                 static_cast<unsigned long long>(tested), seconds,
-                seconds > 0.0 ? tested / seconds : 0.0);
+                seconds > 0.0 ? static_cast<double>(tested) / seconds : 0.0);
     if (match.found) {
         std::printf("MATCH at index %llu (0x%llx): ",
                     static_cast<unsigned long long>(match.index),
@@ -435,7 +436,7 @@ int run_cuda_fibre_cli_impl(int argc, char **argv)
         return 2;
     }
 
-    select_device(0);
+    initialize_cuda_context(0);
 
     if (strcmp(argv[1], "--test") == 0 && argc == 9) {
         std::uint8_t key[7];

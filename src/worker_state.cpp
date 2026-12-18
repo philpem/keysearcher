@@ -124,12 +124,21 @@ void rollback_noexcept(sqlite3* database) noexcept
     sqlite3_exec(database, "ROLLBACK", nullptr, nullptr, nullptr);
 }
 
+std::string sqlite_filename_utf8(const std::filesystem::path& path)
+{
+    // SQLite's narrow filename API requires UTF-8. C++20 changed u8string()
+    // from std::string to std::u8string, but its code-unit object bytes remain
+    // the UTF-8 byte sequence that SQLite expects.
+    const auto utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
 }  // namespace
 
 WorkerState::WorkerState(const std::filesystem::path& path)
 {
     security_ = std::make_unique<WorkerStateSecurity>(path);
-    const std::string database_path = path.u8string();
+    const std::string database_path = sqlite_filename_utf8(path);
     const int status = sqlite3_open_v2(
         database_path.c_str(), &database_,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);

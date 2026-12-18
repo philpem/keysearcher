@@ -276,18 +276,29 @@ bool test_provider_lifetime(const std::filesystem::path& mock_provider)
             *loaded.provider, discovery.devices.front().device_index);
     if (variants.size() != 2U || !variants.front().production ||
         variants.front().id != "production" ||
+        variants.front().resources.architecture != "mock-architecture" ||
+        variants.front().resources.registers_per_work_item != 32U ||
+        variants.front().resources.benchmark_candidates != 1234567U ||
         variants.back().production ||
-        variants.back().id != "experimental") {
+        variants.back().id != "experimental" ||
+        variants.back().resources.registers_per_work_item != 48U) {
         std::cerr << "dynamic performance variants changed\n";
         return false;
     }
-    std::unique_ptr<keysearcher::SearchBackend> experimental =
+    std::unique_ptr<keysearcher::GpuPerformanceBackend> experimental =
         keysearcher::make_provider_performance_backend(
             *loaded.provider, discovery.devices.front().device_index,
             "experimental");
+    const keysearcher::GpuPerformanceSample sample =
+        experimental->capture_performance_sample();
     if (experimental->configuration_fingerprint() !=
             "dynamic-mock-v1-experimental" ||
-        experimental->benchmark() != 1234567U) {
+        experimental->benchmark() != 1234567U ||
+        sample.candidates_per_second != 1234567U ||
+        sample.candidates_tested != 1234567U ||
+        sample.wall_time_nanoseconds != UINT64_C(1000000000) ||
+        sample.device_time_nanoseconds != UINT64_C(750000000) ||
+        sample.launch_count != 4U) {
         std::cerr << "dynamic performance variant selected wrong backend\n";
         return false;
     }
