@@ -48,7 +48,7 @@ using gpu::canonical_group_number;
 using gpu::full_byte_positions;
 
 void select_device(unsigned device_index);
-void initialize_cuda_context();
+void initialize_cuda_context(unsigned device_index);
 
 SearchResult search_fibres(
     const FibreDomain& domain, std::uint64_t first_group,

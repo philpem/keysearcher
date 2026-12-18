@@ -435,7 +435,7 @@ int run_cuda_fibre_cli_impl(int argc, char **argv)
         return 2;
     }
 
-    select_device(0);
+    initialize_cuda_context(0);
 
     if (strcmp(argv[1], "--test") == 0 && argc == 9) {
         std::uint8_t key[7];
