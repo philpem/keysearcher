@@ -237,9 +237,11 @@ evidence only and must not be used to qualify a backend or release.
 The Metal provider uses this path to compare the production 128-thread launch
 against work-group sizes 32 and 64, a compiler-declared 128-thread pipeline
 limit, smaller command-buffer batches, and direct constant-buffer schedule
-access. Metal records command-buffer GPU time as well as wall time so launch
-overhead can be distinguished from kernel execution. These entries are
-offline experiments only; campaign work always selects the production policy.
+access. Two storage experiments separately test compact round state and
+WG128 row-major threadgroup key planes. Metal records command-buffer GPU time
+as well as wall time so launch overhead can be distinguished from kernel
+execution. These entries are offline experiments only; campaign work always
+selects the production policy.
 
 Use `--gpu STABLE-ID` as well when a machine has several GPUs and only one
 should be tested. Each completed field is flushed immediately, so the partial

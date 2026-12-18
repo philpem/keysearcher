@@ -31,7 +31,9 @@ This uses one warmup and five measured samples. It deliberately skips the
 correctness vectors, so the resulting log is timing evidence only and must not
 be used to qualify a backend or release. The log compares the production
 kernel with Metal work-group, pipeline-bound, batch-size and constant-buffer
-experiments; campaign searches never select those experimental variants.
+experiments. It also isolates compact round state and WG128 row-major
+threadgroup key planes; campaign searches never select those experimental
+variants.
 
 For a retention decision, repeat the comparison with correctness
 qualification and the full balanced sample count:

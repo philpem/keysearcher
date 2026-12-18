@@ -72,6 +72,8 @@ using PortableCompositeCore =
     keysearcher::gpu::BitsliceCore<PortablePrimitive, true>;
 using PortableExplicitSelectCore =
     keysearcher::gpu::BitsliceCore<PortablePrimitive, false>;
+using PortableCompactRoundCore =
+    keysearcher::gpu::BitsliceCore<PortablePrimitive, false, true>;
 
 constexpr std::uint8_t kRoundRotations[24] = {
     1, 6, 2, 5, 1, 4, 0, 3, 6, 4, 0, 2,
@@ -190,6 +192,10 @@ int main()
         check_target<PortableExplicitSelectCore>(
             "explicit-select", positive, 1U << kTargetLane) &&
         check_target<PortableExplicitSelectCore>(
-            "explicit-select", negative, 0U);
+            "explicit-select", negative, 0U) &&
+        check_target<PortableCompactRoundCore>(
+            "compact-round", positive, 1U << kTargetLane) &&
+        check_target<PortableCompactRoundCore>(
+            "compact-round", negative, 0U);
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }
