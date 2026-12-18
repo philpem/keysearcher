@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * CUDA backend ownership and device discovery. Every public operation selects
- * its device before touching CUDA state, then delegates canonical fibre work
- * to fibre_core.cu.
+ * CUDA backend ownership and device discovery. Backend construction configures
+ * the selected device to block its host thread while synchronizing and warms
+ * the primary context. Every public operation then selects its device before
+ * touching CUDA state and delegates canonical fibre work to fibre_core.cu.
  */
 #include "internal.hpp"
 #include "native_backend.hpp"
@@ -38,8 +39,15 @@ void select_device(unsigned device_index)
                "select CUDA device");
 }
 
-void initialize_cuda_context()
+void initialize_cuda_context(unsigned device_index)
 {
+    select_device(device_index);
+    unsigned flags = 0U;
+    check_cuda(cudaGetDeviceFlags(&flags), "inspect CUDA device flags");
+    if ((flags & cudaDeviceScheduleMask) != cudaDeviceScheduleBlockingSync) {
+        check_cuda(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync),
+                   "configure blocking CUDA synchronization");
+    }
     check_cuda(cudaFree(nullptr), "initialize CUDA context");
 }
 
@@ -54,7 +62,7 @@ public:
         : device_index_(device_index),
           domain_(cuda::build_fibre_domain(cuda::full_byte_positions()))
     {
-        cuda::select_device(device_index_);
+        cuda::initialize_cuda_context(device_index_);
         cudaDeviceProp properties{};
         const cudaError_t status = cudaGetDeviceProperties(
             &properties, static_cast<int>(device_index_));
@@ -93,7 +101,6 @@ public:
             cuda::canonical_group_number(255, 255, 255, 0);
 
         cuda::select_device(device_index_);
-        cuda::initialize_cuda_context();
         const auto start = std::chrono::steady_clock::now();
         const SearchResult result = cuda::search_fibres(
             domain_, first_group, domain_.group_count - first_group,
