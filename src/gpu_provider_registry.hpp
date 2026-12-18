@@ -58,7 +58,7 @@ public:
      * the optional experiment ABI expose one synthetic production entry. */
     std::vector<GpuPerformanceVariant> performance_variants(
         const GpuDeviceReference& device) const;
-    std::unique_ptr<SearchBackend> make_performance_backend(
+    std::unique_ptr<GpuPerformanceBackend> make_performance_backend(
         const GpuDeviceReference& device,
         std::string_view variant_id) const;
 

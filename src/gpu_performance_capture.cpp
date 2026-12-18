@@ -1,9 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Provider-neutral offline GPU performance evidence capture. Each device is
- * independently qualified, warmed up and sampled. Records are flushed as
- * they are produced so a later driver failure does not discard earlier data.
+ * Provider-neutral offline GPU performance evidence capture. Variants are
+ * qualified independently, then benchmarked in a balanced interleaved order
+ * so temperature and clock drift do not systematically favour one variant.
+ * Records are flushed as produced so a later driver failure preserves the
+ * evidence already gathered.
  */
 #include "gpu_performance_capture.hpp"
 
@@ -20,10 +22,14 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace keysearcher::worker {
 namespace {
+
+constexpr unsigned kWarmupCount = 2U;
+constexpr unsigned kSampleCount = 20U;
 
 class QualificationProgress {
 public:
@@ -37,8 +43,7 @@ public:
     {
     }
 
-    void operator()(unsigned completed_vectors,
-                    unsigned total_vectors) const
+    void operator()(unsigned completed_vectors, unsigned total_vectors) const
     {
         if (total_vectors != phase_vector_count_ ||
             completed_vectors > total_vectors) {
@@ -58,8 +63,24 @@ private:
     unsigned total_steps_;
 };
 
-void write_telemetry_sample(std::ostream& output, const std::string& prefix,
-                            const SearchBackend& backend)
+struct VariantCapture {
+    VariantCapture(GpuPerformanceVariant description_value,
+                   std::string prefix_value, std::string context_value)
+        : description(std::move(description_value)),
+          prefix(std::move(prefix_value)), context(std::move(context_value))
+    {
+    }
+
+    GpuPerformanceVariant description;
+    std::string prefix;
+    std::string context;
+    std::unique_ptr<GpuPerformanceBackend> backend;
+    std::vector<GpuPerformanceSample> samples;
+    bool passed = false;
+};
+
+void write_telemetry(std::ostream& output, const std::string& prefix,
+                     const SearchBackend& backend)
 {
     try {
         const std::optional<GpuTelemetry> telemetry = backend.gpu_telemetry();
@@ -89,111 +110,382 @@ void write_telemetry_sample(std::ostream& output, const std::string& prefix,
     }
 }
 
-PerformanceSummary capture_variant(
-    OperatorLog& log, std::ostream& output, const std::string& prefix,
-    const ExecutorSpec& executor, const ExecutorPresentation& presentation,
-    const GpuPerformanceVariant& variant,
-    const GpuProviderRegistry& gpu_providers,
-    unsigned warmup_count, unsigned sample_count)
+template <typename Value>
+void write_optional_integer(std::ostream& output, const std::string& key,
+                            const std::optional<Value>& value)
 {
-    if (!executor.gpu_device) {
-        throw std::logic_error(
-            "GPU performance capture received a non-GPU executor");
+    if (value) {
+        write_performance_log_field(
+            output, key, static_cast<std::uint64_t>(*value));
     }
-    const std::string context =
-        presentation.display_name + " / " + variant.display_name;
-    DelayedProgress progress(log, context, "GPU performance capture");
-    BackendOperationWatchdog watchdog(
-        log, context, "GPU performance capture");
-    constexpr unsigned kSmokeVectorCount =
-        kBackendSmokeSelfTestVectorCount;
-    constexpr unsigned kRandomizedVectorCount =
+}
+
+void write_resources(std::ostream& output, const std::string& prefix,
+                     const GpuPerformanceVariant::Resources& resources)
+{
+    const bool available = resources.architecture ||
+        resources.runtime_version || resources.driver_version ||
+        resources.compute_unit_count || resources.wavefront_size ||
+        resources.registers_per_work_item ||
+        resources.private_memory_bytes_per_work_item ||
+        resources.static_shared_memory_bytes_per_work_group ||
+        resources.dynamic_shared_memory_bytes_per_work_group ||
+        resources.maximum_threads_per_work_group ||
+        resources.maximum_active_work_groups_per_compute_unit ||
+        resources.benchmark_candidates || resources.benchmark_work_records ||
+        resources.benchmark_launches;
+    write_performance_log_field(
+        output, prefix + "resources.available",
+        static_cast<std::uint64_t>(available ? 1U : 0U));
+    if (resources.architecture) {
+        write_performance_log_field(
+            output, prefix + "resources.architecture", *resources.architecture);
+    }
+    write_optional_integer(output, prefix + "resources.runtime_version",
+                           resources.runtime_version);
+    write_optional_integer(output, prefix + "resources.driver_version",
+                           resources.driver_version);
+    write_optional_integer(output, prefix + "resources.compute_unit_count",
+                           resources.compute_unit_count);
+    write_optional_integer(output, prefix + "resources.wavefront_size",
+                           resources.wavefront_size);
+    write_optional_integer(output, prefix + "resources.registers_per_work_item",
+                           resources.registers_per_work_item);
+    write_optional_integer(
+        output, prefix + "resources.private_memory_bytes_per_work_item",
+        resources.private_memory_bytes_per_work_item);
+    write_optional_integer(
+        output, prefix + "resources.static_shared_memory_bytes_per_work_group",
+        resources.static_shared_memory_bytes_per_work_group);
+    write_optional_integer(
+        output, prefix + "resources.dynamic_shared_memory_bytes_per_work_group",
+        resources.dynamic_shared_memory_bytes_per_work_group);
+    write_optional_integer(
+        output, prefix + "resources.maximum_threads_per_work_group",
+        resources.maximum_threads_per_work_group);
+    write_optional_integer(
+        output,
+        prefix + "resources.maximum_active_work_groups_per_compute_unit",
+        resources.maximum_active_work_groups_per_compute_unit);
+    write_optional_integer(output, prefix + "workload.candidates",
+                           resources.benchmark_candidates);
+    write_optional_integer(output, prefix + "workload.work_records",
+                           resources.benchmark_work_records);
+    write_optional_integer(output, prefix + "workload.launches",
+                           resources.benchmark_launches);
+}
+
+void write_sample(std::ostream& output, const std::string& prefix,
+                  const GpuPerformanceSample& sample)
+{
+    write_performance_log_field(
+        output, prefix + "candidates_per_second",
+        sample.candidates_per_second);
+    write_optional_integer(output, prefix + "candidates_tested",
+                           sample.candidates_tested);
+    write_optional_integer(output, prefix + "wall_time_nanoseconds",
+                           sample.wall_time_nanoseconds);
+    write_optional_integer(output, prefix + "device_time_nanoseconds",
+                           sample.device_time_nanoseconds);
+    write_optional_integer(output, prefix + "launch_count", sample.launch_count);
+}
+
+void write_identity(std::ostream& output, const VariantCapture& capture)
+{
+    write_performance_log_field(
+        output, capture.prefix + "id", capture.description.id);
+    write_performance_log_field(
+        output, capture.prefix + "name", capture.description.display_name);
+    write_performance_log_field(
+        output, capture.prefix + "production",
+        static_cast<std::uint64_t>(capture.description.production ? 1U : 0U));
+    write_performance_log_field(
+        output, capture.prefix + "work_group_size",
+        static_cast<std::uint64_t>(capture.description.work_group_size));
+    write_resources(output, capture.prefix, capture.description.resources);
+}
+
+void qualify_variant(OperatorLog& log, std::ostream& output,
+                     const ExecutorSpec& executor,
+                     const GpuProviderRegistry& providers,
+                     VariantCapture& capture)
+{
+    constexpr unsigned kSmokeVectors = kBackendSmokeSelfTestVectorCount;
+    constexpr unsigned kRandomizedVectors =
         kBackendRandomizedSelfTestVectorCount;
-    constexpr unsigned kQualificationSteps =
-        kSmokeVectorCount + kRandomizedVectorCount;
-    const unsigned total_steps =
-        kQualificationSteps + warmup_count + sample_count;
-    progress.update(0U, total_steps);
-    std::unique_ptr<SearchBackend> backend =
-        gpu_providers.make_performance_backend(
-            *executor.gpu_device, variant.id);
+    constexpr unsigned kTotalVectors = kSmokeVectors + kRandomizedVectors;
+    DelayedProgress progress(
+        log, capture.context, "GPU performance qualification");
+    BackendOperationWatchdog watchdog(
+        log, capture.context, "GPU performance qualification");
+    progress.update(0U, kTotalVectors);
+
+    capture.backend = providers.make_performance_backend(
+        *executor.gpu_device, capture.description.id);
     write_performance_log_field(
-        output, prefix + "backend_kind", backend->kind());
+        output, capture.prefix + "backend_kind", capture.backend->kind());
     write_performance_log_field(
-        output, prefix + "backend_version", backend->backend_version());
+        output, capture.prefix + "backend_version",
+        capture.backend->backend_version());
     write_performance_log_field(
-        output, prefix + "configuration_fingerprint",
-        backend->configuration_fingerprint());
-    write_telemetry_sample(output, prefix + "telemetry.initial.", *backend);
+        output, capture.prefix + "configuration_fingerprint",
+        capture.backend->configuration_fingerprint());
+    write_telemetry(output, capture.prefix + "telemetry.initial.",
+                    *capture.backend);
 
     const QualificationProgress smoke_progress(
-        progress, watchdog, 0U, kSmokeVectorCount, total_steps);
+        progress, watchdog, 0U, kSmokeVectors, kTotalVectors);
     const BackendSelfTestReport smoke =
-        run_backend_self_test(*backend, smoke_progress);
+        run_backend_self_test(*capture.backend, smoke_progress);
     const QualificationProgress randomized_progress(
-        progress, watchdog, kSmokeVectorCount, kRandomizedVectorCount,
-        total_steps);
+        progress, watchdog, kSmokeVectors, kRandomizedVectors, kTotalVectors);
     const std::optional<BackendSelfTestReport> randomized =
-        qualify_gpu_backend(executor, *backend, randomized_progress);
+        qualify_gpu_backend(executor, *capture.backend, randomized_progress);
     if (!randomized) {
         throw std::runtime_error(
             "GPU performance variant did not run randomized qualification");
     }
-    write_performance_log_field(output, prefix + "correctness", "pass");
     write_performance_log_field(
-        output, prefix + "smoke.positive_candidates_tested",
+        output, capture.prefix + "correctness", "pass");
+    write_performance_log_field(
+        output, capture.prefix + "smoke.positive_candidates_tested",
         smoke.positive.candidates_tested);
     write_performance_log_field(
-        output, prefix + "randomized.positive_candidates_tested",
+        output, capture.prefix + "randomized.positive_candidates_tested",
         randomized->positive.candidates_tested);
+    progress.complete();
+}
 
-    unsigned completed_benchmarks = 0U;
-    for (unsigned warmup = 0U; warmup < warmup_count; ++warmup) {
-        const std::uint64_t rate = backend->benchmark();
-        ++completed_benchmarks;
-        watchdog.progress();
-        progress.update(
-            kQualificationSteps + completed_benchmarks, total_steps);
-        write_performance_log_field(
-            output,
-            prefix + "warmup." + std::to_string(warmup + 1U) +
-                ".candidates_per_second",
-            rate);
+void fail_variant(OperatorLog& log, std::ostream& output,
+                  VariantCapture& capture, const std::exception& error)
+{
+    capture.backend.reset();
+    capture.passed = false;
+    write_performance_log_field(output, capture.prefix + "status", "fail");
+    write_performance_log_field(
+        output, capture.prefix + "error",
+        sanitize_field_diagnostic_text(error.what()));
+    log.warning(capture.context,
+                "GPU performance variant failed: " + std::string(error.what()));
+}
+
+void run_rounds(OperatorLog& log, std::ostream& output,
+                const std::string& device_context,
+                std::vector<VariantCapture>& captures, unsigned round_count,
+                bool warmup)
+{
+    const std::string phase = warmup ? "warmup" : "sample";
+    const std::uint64_t total =
+        static_cast<std::uint64_t>(captures.size()) * round_count;
+    DelayedProgress progress(log, device_context, "GPU performance " + phase);
+    BackendOperationWatchdog watchdog(
+        log, device_context, "GPU performance " + phase);
+    progress.update(0U, total);
+    std::uint64_t completed = 0U;
+    for (unsigned round = 0U; round < round_count; ++round) {
+        const std::vector<std::size_t> order =
+            balanced_performance_order(captures.size(), round);
+        for (std::size_t position = 0U; position < order.size(); ++position) {
+            const std::size_t index = order[position];
+            VariantCapture& capture = captures[index];
+            if (capture.backend) {
+                try {
+                    const GpuPerformanceSample sample =
+                        capture.backend->capture_performance_sample();
+                    const std::string sample_prefix = capture.prefix + phase +
+                        "." + std::to_string(round + 1U) + ".";
+                    write_performance_log_field(
+                        output, sample_prefix + "execution_position",
+                        static_cast<std::uint64_t>(position + 1U));
+                    write_sample(output, sample_prefix, sample);
+                    write_telemetry(output, sample_prefix + "telemetry.",
+                                    *capture.backend);
+                    if (!warmup) {
+                        capture.samples.push_back(sample);
+                    }
+                } catch (const std::exception& error) {
+                    fail_variant(log, output, capture, error);
+                }
+            }
+            watchdog.progress();
+            progress.update(++completed, total);
+        }
     }
+    progress.complete();
+}
+
+std::vector<double> paired_improvements(
+    const VariantCapture& production, const VariantCapture& experiment)
+{
+    if (production.samples.empty() ||
+        production.samples.size() != experiment.samples.size()) {
+        return {};
+    }
+    std::vector<double> improvements;
+    improvements.reserve(production.samples.size());
+    for (std::size_t index = 0U; index < production.samples.size(); ++index) {
+        const std::uint64_t baseline =
+            production.samples[index].candidates_per_second;
+        if (baseline == 0U) {
+            throw std::runtime_error(
+                "production performance sample reported a zero rate");
+        }
+        const double ratio =
+            static_cast<double>(
+                experiment.samples[index].candidates_per_second) /
+            static_cast<double>(baseline);
+        improvements.push_back((ratio - 1.0) * 100.0);
+    }
+    return improvements;
+}
+
+void write_summary(std::ostream& output, VariantCapture& capture)
+{
     std::vector<std::uint64_t> rates;
-    rates.reserve(sample_count);
-    for (unsigned sample = 0U; sample < sample_count; ++sample) {
-        const std::uint64_t rate = backend->benchmark();
-        rates.push_back(rate);
-        ++completed_benchmarks;
-        watchdog.progress();
-        progress.update(
-            kQualificationSteps + completed_benchmarks, total_steps);
-        const std::string sample_prefix =
-            prefix + "sample." + std::to_string(sample + 1U) + ".";
-        write_performance_log_field(
-            output, sample_prefix + "candidates_per_second", rate);
-        write_telemetry_sample(
-            output, sample_prefix + "telemetry.", *backend);
+    rates.reserve(capture.samples.size());
+    for (const GpuPerformanceSample& sample : capture.samples) {
+        rates.push_back(sample.candidates_per_second);
     }
     const PerformanceSummary summary = summarize_performance_rates(rates);
     write_performance_log_field(
-        output, prefix + "summary.minimum_candidates_per_second",
+        output, capture.prefix + "summary.minimum_candidates_per_second",
         summary.minimum);
     write_performance_log_field(
-        output, prefix + "summary.median_candidates_per_second",
+        output, capture.prefix + "summary.median_candidates_per_second",
         summary.median);
     write_performance_log_field(
-        output, prefix + "summary.mean_candidates_per_second", summary.mean);
+        output, capture.prefix + "summary.mean_candidates_per_second",
+        summary.mean);
     write_performance_log_field(
-        output, prefix + "summary.maximum_candidates_per_second",
+        output, capture.prefix + "summary.maximum_candidates_per_second",
         summary.maximum);
-    write_performance_log_field(output, prefix + "status", "pass");
-    progress.complete();
-    log.status(
-        context, "GPU performance variant completed; median " +
-                     format_count(summary.median) + " candidates/s.");
-    return summary;
+    capture.passed = true;
+    write_performance_log_field(output, capture.prefix + "status", "pass");
+}
+
+double write_comparison(std::ostream& output, VariantCapture& capture,
+                        const VariantCapture& production)
+{
+    const std::vector<double> improvements =
+        paired_improvements(production, capture);
+    if (improvements.empty()) {
+        throw std::runtime_error("paired performance samples are incomplete");
+    }
+    for (std::size_t index = 0U; index < improvements.size(); ++index) {
+        write_performance_log_field(
+            output,
+            capture.prefix + "comparison.production.sample." +
+                std::to_string(index + 1U) + ".improvement_percent",
+            improvements[index]);
+    }
+    const PerformanceComparisonSummary summary =
+        summarize_performance_comparisons(improvements);
+    const std::string prefix = capture.prefix + "comparison.production.";
+    write_performance_log_field(output, prefix + "minimum_improvement_percent",
+                                summary.minimum_percent);
+    write_performance_log_field(output, prefix + "median_improvement_percent",
+                                summary.median_percent);
+    write_performance_log_field(output, prefix + "mean_improvement_percent",
+                                summary.mean_percent);
+    write_performance_log_field(output, prefix + "maximum_improvement_percent",
+                                summary.maximum_percent);
+    write_performance_log_field(output, prefix + "standard_deviation_percent",
+                                summary.standard_deviation_percent);
+    return summary.median_percent;
+}
+
+bool capture_device(OperatorLog& log, std::ostream& output,
+                    const std::string& prefix, const ExecutorSpec& executor,
+                    const ExecutorPresentation& presentation,
+                    const GpuProviderRegistry& providers,
+                    std::uint64_t& experimental_failures)
+{
+    if (!executor.gpu_device) {
+        throw std::logic_error(
+            "GPU performance capture selected a non-GPU executor");
+    }
+    const std::vector<GpuPerformanceVariant> variants =
+        providers.performance_variants(*executor.gpu_device);
+    if (variants.empty()) {
+        throw std::runtime_error("GPU provider exposed no performance variants");
+    }
+    write_performance_log_field(output, prefix + "variant_count",
+                                static_cast<std::uint64_t>(variants.size()));
+    std::vector<VariantCapture> captures;
+    captures.reserve(variants.size());
+    for (std::size_t index = 0U; index < variants.size(); ++index) {
+        captures.emplace_back(
+            variants[index], prefix + "variant." + std::to_string(index) + ".",
+            presentation.display_name + " / " + variants[index].display_name);
+        write_identity(output, captures.back());
+    }
+
+    VariantCapture* production = nullptr;
+    for (VariantCapture& capture : captures) {
+        if (capture.description.production) {
+            if (production != nullptr) {
+                throw std::runtime_error(
+                    "GPU provider exposed multiple production variants");
+            }
+            production = &capture;
+        }
+        try {
+            qualify_variant(log, output, executor, providers, capture);
+        } catch (const std::exception& error) {
+            write_performance_log_field(
+                output, capture.prefix + "correctness", "fail");
+            fail_variant(log, output, capture, error);
+        }
+    }
+    if (production == nullptr) {
+        throw std::runtime_error(
+            "GPU provider exposed no production performance variant");
+    }
+
+    run_rounds(log, output, presentation.display_name, captures,
+               kWarmupCount, true);
+    run_rounds(log, output, presentation.display_name, captures,
+               kSampleCount, false);
+
+    for (VariantCapture& capture : captures) {
+        if (!capture.backend) {
+            if (!capture.description.production) {
+                ++experimental_failures;
+            }
+            continue;
+        }
+        try {
+            write_summary(output, capture);
+        } catch (const std::exception& error) {
+            fail_variant(log, output, capture, error);
+            if (!capture.description.production) {
+                ++experimental_failures;
+            }
+        }
+    }
+
+    if (production->passed) {
+        std::string best_variant_id = production->description.id;
+        double best_improvement = 0.0;
+        for (VariantCapture& capture : captures) {
+            if (!capture.passed) {
+                continue;
+            }
+            const double median = write_comparison(output, capture, *production);
+            if (median > best_improvement) {
+                best_improvement = median;
+                best_variant_id = capture.description.id;
+            }
+        }
+        write_performance_log_field(
+            output, prefix + "best_variant.id", best_variant_id);
+        write_performance_log_field(
+            output, prefix + "best_variant.paired_median_improvement_percent",
+            best_improvement);
+    }
+    write_performance_log_field(output, prefix + "status",
+                                production->passed ? "pass" : "fail");
+    return production->passed;
 }
 
 }  // namespace
@@ -204,22 +496,21 @@ bool capture_gpu_performance(
     const std::vector<DiscoveredGpu>& discovered_gpus,
     const GpuProviderRegistry& gpu_providers)
 {
-    constexpr unsigned kWarmupCount = 2U;
-    constexpr unsigned kSampleCount = 20U;
     std::ofstream output(output_path, std::ios::out | std::ios::trunc);
     if (!output) {
         throw std::runtime_error(
             "open GPU performance log: " + output_path.string());
     }
     output.imbue(std::locale::classic());
-    write_performance_log_field(
-        output, "format", "keysearcher-gpu-performance-v1");
+    write_performance_log_field(output, "format",
+                                "keysearcher-gpu-performance-v2");
     write_performance_log_field(output, "worker_version", kWorkerVersion);
     write_performance_log_field(output, "source_revision", kSourceRevision);
-    write_performance_log_field(
-        output, "warmup_count", static_cast<std::uint64_t>(kWarmupCount));
-    write_performance_log_field(
-        output, "sample_count", static_cast<std::uint64_t>(kSampleCount));
+    write_performance_log_field(output, "warmup_count",
+                                static_cast<std::uint64_t>(kWarmupCount));
+    write_performance_log_field(output, "sample_count",
+                                static_cast<std::uint64_t>(kSampleCount));
+    write_performance_log_field(output, "sample_order", "balanced-interleaved");
 
     bool production_passed = true;
     std::uint64_t experimental_failures = 0U;
@@ -230,8 +521,8 @@ bool capture_gpu_performance(
             describe_executor(executor, discovered_gpus);
         const std::string prefix =
             "device." + std::to_string(device_index) + ".";
-        write_performance_log_field(
-            output, prefix + "model", presentation.hardware_model);
+        write_performance_log_field(output, prefix + "model",
+                                    presentation.hardware_model);
         write_performance_log_field(
             output, prefix + "compute_major",
             static_cast<std::uint64_t>(presentation.compute_major));
@@ -242,10 +533,9 @@ bool capture_gpu_performance(
             throw std::logic_error(
                 "GPU performance capture selected a non-GPU executor");
         }
-        const std::string& provider_kind =
-            executor.gpu_device->provider_name;
-        write_performance_log_field(
-            output, prefix + "provider_kind", provider_kind);
+        const std::string& provider_kind = executor.gpu_device->provider_name;
+        write_performance_log_field(output, prefix + "provider_kind",
+                                    provider_kind);
         write_performance_log_field(
             output, prefix + "device_class",
             diagnostic_device_class(
@@ -259,86 +549,14 @@ bool capture_gpu_performance(
         write_performance_log_field(
             output, prefix + "execution.maximum_candidates_per_launch",
             profile.maximum_candidates);
-
-        const std::vector<GpuPerformanceVariant> variants =
-            gpu_providers.performance_variants(*executor.gpu_device);
-        write_performance_log_field(
-            output, prefix + "variant_count",
-            static_cast<std::uint64_t>(variants.size()));
-        std::optional<std::uint64_t> production_median;
-        std::optional<std::uint64_t> best_median;
-        std::string best_variant_id;
-        bool device_production_passed = true;
-        for (std::size_t variant_index = 0U;
-             variant_index < variants.size(); ++variant_index) {
-            const GpuPerformanceVariant& variant = variants[variant_index];
-            const std::string variant_prefix =
-                prefix + "variant." + std::to_string(variant_index) + ".";
-            write_performance_log_field(
-                output, variant_prefix + "id", variant.id);
-            write_performance_log_field(
-                output, variant_prefix + "name", variant.display_name);
-            write_performance_log_field(
-                output, variant_prefix + "production",
-                static_cast<std::uint64_t>(variant.production ? 1U : 0U));
-            write_performance_log_field(
-                output, variant_prefix + "work_group_size",
-                static_cast<std::uint64_t>(variant.work_group_size));
-            try {
-                const PerformanceSummary summary = capture_variant(
-                    log, output, variant_prefix, executor, presentation,
-                    variant, gpu_providers, kWarmupCount, kSampleCount);
-                if (variant.production) {
-                    production_median = summary.median;
-                }
-                if (!best_median || summary.median > *best_median) {
-                    best_median = summary.median;
-                    best_variant_id = variant.id;
-                }
-            } catch (const std::exception& error) {
-                write_performance_log_field(
-                    output, variant_prefix + "correctness", "fail");
-                write_performance_log_field(
-                    output, variant_prefix + "status", "fail");
-                write_performance_log_field(
-                    output, variant_prefix + "error",
-                    sanitize_field_diagnostic_text(error.what()));
-                log.warning(
-                    presentation.display_name + " / " + variant.display_name,
-                    "GPU performance variant failed: " +
-                        std::string(error.what()));
-                if (variant.production) {
-                    device_production_passed = false;
-                } else {
-                    ++experimental_failures;
-                }
-            }
-        }
-        if (best_median) {
-            write_performance_log_field(
-                output, prefix + "best_variant.id", best_variant_id);
-            write_performance_log_field(
-                output, prefix + "best_variant.median_candidates_per_second",
-                *best_median);
-        }
-        if (best_median && production_median && *production_median != 0U) {
-            const double improvement =
-                (static_cast<double>(*best_median) /
-                     static_cast<double>(*production_median) -
-                 1.0) * 100.0;
-            write_performance_log_field(
-                output, prefix + "best_variant.improvement_percent",
-                improvement);
-        }
-        write_performance_log_field(
-            output, prefix + "status",
-            device_production_passed ? "pass" : "fail");
-        production_passed = production_passed && device_production_passed;
+        production_passed = capture_device(
+            log, output, prefix, executor, presentation, gpu_providers,
+            experimental_failures) && production_passed;
     }
-    write_performance_log_field(
-        output, "experimental_failure_count", experimental_failures);
-    write_performance_log_field(
-        output, "status", production_passed ? "pass" : "fail");
+    write_performance_log_field(output, "experimental_failure_count",
+                                experimental_failures);
+    write_performance_log_field(output, "status",
+                                production_passed ? "pass" : "fail");
     log.status("GPU performance log written to " + output_path.string());
     return production_passed;
 }

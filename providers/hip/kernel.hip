@@ -15,6 +15,7 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace keysearcher::hip_provider {
 namespace {
@@ -60,9 +61,9 @@ __device__ __forceinline__ void record_match(
     }
 }
 
-class PlaneMajorKeyView {
+class DynamicPlaneMajorKeyView {
 public:
-    __device__ PlaneMajorKeyView(
+    __device__ DynamicPlaneMajorKeyView(
         std::uint32_t* first_plane, std::size_t plane_stride)
         : first_plane_(first_plane), plane_stride_(plane_stride)
     {
@@ -81,6 +82,28 @@ public:
 private:
     std::uint32_t* first_plane_;
     std::size_t plane_stride_;
+};
+
+template <std::size_t PlaneStride>
+class FixedPlaneMajorKeyView {
+public:
+    __device__ explicit FixedPlaneMajorKeyView(std::uint32_t* first_plane)
+        : first_plane_(first_plane)
+    {
+    }
+
+    __device__ std::uint32_t& operator[](std::size_t plane)
+    {
+        return first_plane_[plane * PlaneStride];
+    }
+
+    __device__ const std::uint32_t& operator[](std::size_t plane) const
+    {
+        return first_plane_[plane * PlaneStride];
+    }
+
+private:
+    std::uint32_t* first_plane_;
 };
 
 template <typename KeyPlanes>
@@ -135,6 +158,31 @@ __global__ void production_row_major_kernel(
         match_count, matches);
 }
 
+/* These experimental entry points differ only in compiler resource policy.
+ * Keeping the algorithm and storage layout identical makes their benchmark
+ * comparison isolate the effect of launch-bound register allocation. */
+__global__ __launch_bounds__(128) void row_major_wg128_launch_bounds_kernel(
+    const gpu::FibreWork* work, const std::uint16_t* pair_choices,
+    const std::uint8_t* target, std::uint64_t* match_count,
+    gpu::FibreMatch* matches)
+{
+    __shared__ gpu::FibreWork item;
+    __shared__ std::uint32_t key_planes[128][56];
+
+    if (threadIdx.x == 0U) {
+        item = work[blockIdx.x];
+    }
+    __syncthreads();
+
+    const std::uint32_t first_local = threadIdx.x * 32U;
+    if (first_local >= item.candidate_count) {
+        return;
+    }
+    evaluate_segment(
+        item, pair_choices, target, first_local, key_planes[threadIdx.x],
+        match_count, matches);
+}
+
 /* Plane-major local data share (LDS) storage gives adjacent wavefront work
  * items adjacent banks when they read the same key plane. Dynamic LDS and a
  * runtime stride let one code object test several launch geometries without
@@ -154,7 +202,7 @@ __global__ void plane_major_kernel(
     }
     __syncthreads();
 
-    PlaneMajorKeyView key(
+    DynamicPlaneMajorKeyView key(
         &key_planes[threadIdx.x], blockDim.x);
     constexpr std::uint32_t kMaximumSegments = 128U;
     for (std::uint32_t segment = threadIdx.x;
@@ -170,7 +218,110 @@ __global__ void plane_major_kernel(
     }
 }
 
+__global__ __launch_bounds__(128) void fixed_plane_major_wg128_kernel(
+    const gpu::FibreWork* work, const std::uint16_t* pair_choices,
+    const std::uint8_t* target, std::uint64_t* match_count,
+    gpu::FibreMatch* matches)
+{
+    __shared__ gpu::FibreWork item;
+    __shared__ std::uint32_t key_planes[56][128];
+
+    if (threadIdx.x == 0U) {
+        item = work[blockIdx.x];
+    }
+    __syncthreads();
+
+    const std::uint32_t first_local = threadIdx.x * 32U;
+    if (first_local >= item.candidate_count) {
+        return;
+    }
+    FixedPlaneMajorKeyView<128U> key(&key_planes[0][threadIdx.x]);
+    evaluate_segment(
+        item, pair_choices, target, first_local, key, match_count, matches);
+}
+
+std::size_t dynamic_shared_memory(KernelVariant variant)
+{
+    constexpr std::size_t kWordBytes = sizeof(std::uint32_t);
+    switch (variant) {
+    case KernelVariant::plane_major_wg64:
+        return kKeyPlaneCount * 64U * kWordBytes;
+    case KernelVariant::plane_major_wg128:
+        return kKeyPlaneCount * 128U * kWordBytes;
+    case KernelVariant::plane_major_wg256:
+        return kKeyPlaneCount * 256U * kWordBytes;
+    default:
+        return 0U;
+    }
+}
+
+KernelResources inspect_kernel(const void* kernel, unsigned work_group_size,
+                               std::size_t dynamic_shared_bytes)
+{
+    hipFuncAttributes attributes{};
+    const hipError_t attribute_status = hipFuncGetAttributes(&attributes, kernel);
+    if (attribute_status != hipSuccess) {
+        throw std::runtime_error(
+            "inspect HIP kernel resources (hip_status=" +
+            std::to_string(static_cast<int>(attribute_status)) + "): " +
+            hipGetErrorString(attribute_status));
+    }
+    int active_work_groups = 0;
+    const hipError_t occupancy_status =
+        hipOccupancyMaxActiveBlocksPerMultiprocessor(
+            &active_work_groups, kernel, static_cast<int>(work_group_size),
+            dynamic_shared_bytes);
+    if (occupancy_status != hipSuccess || active_work_groups <= 0) {
+        throw std::runtime_error(
+            "calculate HIP kernel occupancy (hip_status=" +
+            std::to_string(static_cast<int>(occupancy_status)) + "): " +
+            hipGetErrorString(occupancy_status));
+    }
+    return KernelResources{
+        static_cast<std::uint32_t>(attributes.numRegs),
+        static_cast<std::uint64_t>(attributes.localSizeBytes),
+        static_cast<std::uint64_t>(attributes.sharedSizeBytes),
+        static_cast<std::uint64_t>(dynamic_shared_bytes),
+        static_cast<std::uint32_t>(attributes.maxThreadsPerBlock),
+        static_cast<std::uint32_t>(active_work_groups),
+    };
+}
+
 }  // namespace
+
+KernelResources query_kernel_resources(KernelVariant variant)
+{
+    const std::size_t dynamic_shared_bytes = dynamic_shared_memory(variant);
+    switch (variant) {
+    case KernelVariant::production_row_major_wg128:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(production_row_major_kernel),
+            128U, dynamic_shared_bytes);
+    case KernelVariant::row_major_wg128_launch_bounds:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(row_major_wg128_launch_bounds_kernel),
+            128U,
+            dynamic_shared_bytes);
+    case KernelVariant::plane_major_wg64:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(plane_major_kernel), 64U,
+            dynamic_shared_bytes);
+    case KernelVariant::plane_major_wg128:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(plane_major_kernel), 128U,
+            dynamic_shared_bytes);
+    case KernelVariant::plane_major_wg256:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(plane_major_kernel), 256U,
+            dynamic_shared_bytes);
+    case KernelVariant::plane_major_fixed_wg128_launch_bounds:
+        return inspect_kernel(
+            reinterpret_cast<const void*>(
+                fixed_plane_major_wg128_kernel),
+            128U, dynamic_shared_bytes);
+    }
+    throw std::invalid_argument("unknown HIP kernel variant");
+}
 
 void launch_bitslice_search(const gpu::FibreWork* work,
                             std::size_t work_count,
@@ -193,6 +344,11 @@ void launch_bitslice_search(const gpu::FibreWork* work,
             production_row_major_kernel, dim3(blocks), dim3(128U), 0U, stream,
             work, pair_choices, target, match_count, matches);
         break;
+    case KernelVariant::row_major_wg128_launch_bounds:
+        hipLaunchKernelGGL(
+            row_major_wg128_launch_bounds_kernel, dim3(blocks), dim3(128U),
+            0U, stream, work, pair_choices, target, match_count, matches);
+        break;
     case KernelVariant::plane_major_wg64:
         hipLaunchKernelGGL(
             plane_major_kernel, dim3(blocks), dim3(64U),
@@ -210,6 +366,12 @@ void launch_bitslice_search(const gpu::FibreWork* work,
             plane_major_kernel, dim3(blocks), dim3(256U),
             kKeyPlaneCount * 256U * kWordBytes, stream,
             work, pair_choices, target, match_count, matches);
+        break;
+    case KernelVariant::plane_major_fixed_wg128_launch_bounds:
+        hipLaunchKernelGGL(
+            fixed_plane_major_wg128_kernel,
+            dim3(blocks), dim3(128U), 0U, stream, work, pair_choices, target,
+            match_count, matches);
         break;
     }
 }

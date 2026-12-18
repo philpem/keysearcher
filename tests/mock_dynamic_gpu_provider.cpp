@@ -169,6 +169,51 @@ keysearcher_gpu_status create_performance_variant(
     return KEYSEARCHER_GPU_STATUS_OK;
 }
 
+keysearcher_gpu_status describe_performance_variant(
+    uint32_t index, const char* variant_id,
+    keysearcher_gpu_performance_resources_v2* resources, char*, size_t)
+{
+    if (index != 9U || variant_id == nullptr || resources == nullptr ||
+        resources->struct_size < sizeof(*resources)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    const std::string_view id(variant_id);
+    if (id != "production" && id != "experimental") {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    resources->available_fields =
+        KEYSEARCHER_GPU_RESOURCE_ARCHITECTURE |
+        KEYSEARCHER_GPU_RESOURCE_REGISTERS |
+        KEYSEARCHER_GPU_RESOURCE_PRIVATE_MEMORY |
+        KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD;
+    if (!copy_string(resources->architecture,
+                     sizeof(resources->architecture), "mock-architecture")) {
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+    resources->registers_per_work_item = id == "production" ? 32U : 48U;
+    resources->private_memory_bytes_per_work_item = 16U;
+    resources->benchmark_candidates = 1234567U;
+    resources->benchmark_work_records = 2U;
+    resources->benchmark_launches = 4U;
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
+keysearcher_gpu_status benchmark_performance_variant(
+    void* handle, keysearcher_gpu_performance_sample_v2* sample, char*, size_t)
+{
+    if (handle == nullptr || sample == nullptr ||
+        sample->struct_size < sizeof(*sample)) {
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    sample->available_fields =
+        KEYSEARCHER_GPU_PERFORMANCE_SAMPLE_DEVICE_TIME;
+    sample->candidates_tested = 1234567U;
+    sample->wall_time_nanoseconds = UINT64_C(1000000000);
+    sample->device_time_nanoseconds = UINT64_C(750000000);
+    sample->launch_count = 4U;
+    return KEYSEARCHER_GPU_STATUS_OK;
+}
+
 }  // namespace
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
@@ -197,17 +242,35 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
 }
 
 extern "C" keysearcher_gpu_status keysearcher_gpu_performance_provider_query(
-    uint32_t requested_abi,
-    keysearcher_gpu_performance_provider_v1* provider,
+    uint32_t requested_abi, void* provider,
     size_t table_size, char*, size_t)
 {
-    if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
-        provider == nullptr || table_size < sizeof(*provider)) {
+    if (provider == nullptr) {
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_performance_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
-        enumerate_performance_variant, create_performance_variant,
-    };
-    return KEYSEARCHER_GPU_STATUS_OK;
+    if (requested_abi == KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2 &&
+        table_size >= sizeof(keysearcher_gpu_performance_provider_v2)) {
+        *static_cast<keysearcher_gpu_performance_provider_v2*>(provider) =
+            keysearcher_gpu_performance_provider_v2{
+                sizeof(keysearcher_gpu_performance_provider_v2),
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2,
+                enumerate_performance_variant,
+                create_performance_variant,
+                describe_performance_variant,
+                benchmark_performance_variant,
+            };
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+    if (requested_abi == KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 &&
+        table_size >= sizeof(keysearcher_gpu_performance_provider_v1)) {
+        *static_cast<keysearcher_gpu_performance_provider_v1*>(provider) =
+            keysearcher_gpu_performance_provider_v1{
+                sizeof(keysearcher_gpu_performance_provider_v1),
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                enumerate_performance_variant,
+                create_performance_variant,
+            };
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+    return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
 }
