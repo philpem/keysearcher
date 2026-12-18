@@ -39,7 +39,9 @@ struct MetalBitslicePrimitive {
 using MetalBitsliceCore = gpu::BitsliceCore<MetalBitslicePrimitive>;
 using MetalCompactBitsliceCore =
     gpu::BitsliceCore<MetalBitslicePrimitive, false, true>;
-constexpr uint kKeyPlaneCount = 56U;
+/* Enum constants carry no storage, avoiding Metal's address-space requirement
+ * for program-scope variables while retaining a compile-time array bound. */
+enum : uint { kKeyPlaneCount = 56U };
 
 struct DevicePairChoices {
     device const gpu::FixedUInt16* values;
