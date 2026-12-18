@@ -95,6 +95,7 @@ Ada Lovelace GPUs such as the RTX 4060 use compute capability 8.9:
 cmake -S . -B build-cuda \
   -DKEYSEARCHER_BUILD_CUDA=ON \
   -DKEYSEARCHER_BUILD_WORKER=ON \
+  -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
   -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build-cuda --target keysearcher_worker keysearcher_cuda_fibre
 ```
