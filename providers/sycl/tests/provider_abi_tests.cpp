@@ -20,8 +20,7 @@ using ProviderQuery = keysearcher_gpu_status (*)(
     std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t, char*,
     std::size_t);
 using PerformanceProviderQuery = keysearcher_gpu_status (*)(
-    std::uint32_t, keysearcher_gpu_performance_provider_v1*, std::size_t,
-    char*, std::size_t);
+    std::uint32_t, void*, std::size_t, char*, std::size_t);
 
 bool has_error(const std::array<char, 512>& error)
 {

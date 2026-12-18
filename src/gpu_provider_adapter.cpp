@@ -18,6 +18,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -33,6 +34,15 @@ constexpr std::uint32_t kMaximumPerformanceVariants = 32U;
 
 using CreateVariantDevice = keysearcher_gpu_status (*)(
     std::uint32_t, const char*, void**, char*, std::size_t);
+using BenchmarkVariant = keysearcher_gpu_status (*)(
+    void*, keysearcher_gpu_performance_sample_v2*, char*, std::size_t);
+
+bool resource_available(
+    const keysearcher_gpu_performance_resources_v2& resources,
+    std::uint32_t field)
+{
+    return (resources.available_fields & field) != 0U;
+}
 
 std::string bounded_string(const char* value, std::size_t capacity,
                            std::string_view field)
@@ -199,15 +209,17 @@ keysearcher_gpu_status forward_batch_complete(void* opaque) noexcept
     }
 }
 
-class ProviderBackend final : public SearchBackend {
+class ProviderBackend final : public GpuPerformanceBackend {
 public:
     ProviderBackend(const keysearcher_gpu_provider_v2& provider,
                     unsigned device_index, unsigned duty_cycle_percent,
                     std::shared_ptr<void> library_lifetime = {},
                     CreateVariantDevice create_variant = nullptr,
-                    std::string variant_id = {})
+                    std::string variant_id = {},
+                    BenchmarkVariant benchmark_variant = nullptr)
         : library_lifetime_(std::move(library_lifetime)), provider_(provider),
-          duty_cycle_percent_(duty_cycle_percent)
+          duty_cycle_percent_(duty_cycle_percent),
+          benchmark_variant_(benchmark_variant)
     {
         std::array<char, kErrorCapacity> error{};
         const keysearcher_gpu_status status = create_variant == nullptr
@@ -276,6 +288,61 @@ public:
         }
         return GpuDutyCycleController::sustainable_rate(
             rate, duty_cycle_percent_);
+    }
+
+    GpuPerformanceSample capture_performance_sample() const override
+    {
+        if (benchmark_variant_ == nullptr) {
+            return GpuPerformanceSample{
+                benchmark(), std::nullopt, std::nullopt, std::nullopt,
+                std::nullopt};
+        }
+
+        keysearcher_gpu_performance_sample_v2 sample{};
+        sample.struct_size = sizeof(sample);
+        std::array<char, kErrorCapacity> error{};
+        const keysearcher_gpu_status status = benchmark_variant_(
+            handle_, &sample, error.data(), error.size());
+        if (status != KEYSEARCHER_GPU_STATUS_OK) {
+            throw std::runtime_error(provider_error(
+                error, "capture detailed GPU benchmark", status));
+        }
+        constexpr std::uint32_t kKnownFields =
+            KEYSEARCHER_GPU_PERFORMANCE_SAMPLE_DEVICE_TIME;
+        if (sample.struct_size < sizeof(sample) ||
+            (sample.available_fields & ~kKnownFields) != 0U ||
+            sample.candidates_tested == 0U ||
+            sample.wall_time_nanoseconds == 0U ||
+            sample.launch_count == 0U ||
+            ((sample.available_fields &
+              KEYSEARCHER_GPU_PERFORMANCE_SAMPLE_DEVICE_TIME) != 0U &&
+             sample.device_time_nanoseconds == 0U)) {
+            throw std::runtime_error(
+                "GPU provider returned an invalid performance sample");
+        }
+        constexpr long double kNanosecondsPerSecond = 1000000000.0L;
+        const long double exact_rate =
+            static_cast<long double>(sample.candidates_tested) *
+            kNanosecondsPerSecond /
+            static_cast<long double>(sample.wall_time_nanoseconds);
+        if (exact_rate < 1.0L ||
+            exact_rate > static_cast<long double>(
+                             std::numeric_limits<std::uint64_t>::max())) {
+            throw std::runtime_error(
+                "GPU provider performance sample produced an invalid rate");
+        }
+        const std::uint64_t rate = static_cast<std::uint64_t>(exact_rate);
+        return GpuPerformanceSample{
+            rate,
+            sample.candidates_tested,
+            sample.wall_time_nanoseconds,
+            (sample.available_fields &
+             KEYSEARCHER_GPU_PERFORMANCE_SAMPLE_DEVICE_TIME) != 0U
+                ? std::optional<std::uint64_t>(
+                      sample.device_time_nanoseconds)
+                : std::nullopt,
+            static_cast<unsigned>(sample.launch_count),
+        };
     }
 
     std::optional<GpuTelemetry> gpu_telemetry() const override
@@ -411,7 +478,134 @@ private:
     std::string provider_version_;
     std::string configuration_fingerprint_;
     unsigned duty_cycle_percent_;
+    BenchmarkVariant benchmark_variant_;
 };
+
+GpuPerformanceVariant::Resources describe_performance_variant(
+    const keysearcher_gpu_performance_provider_v2& performance,
+    unsigned device_index, std::string_view variant_id)
+{
+    GpuPerformanceVariant::Resources result;
+    if (performance.describe_variant == nullptr) {
+        return result;
+    }
+
+    keysearcher_gpu_performance_resources_v2 resources{};
+    resources.struct_size = sizeof(resources);
+    std::array<char, kErrorCapacity> error{};
+    const std::string id(variant_id);
+    const keysearcher_gpu_status status = performance.describe_variant(
+        device_index, id.c_str(), &resources, error.data(), error.size());
+    if (status != KEYSEARCHER_GPU_STATUS_OK) {
+        throw std::runtime_error(provider_error(
+            error, "describe GPU performance variant", status));
+    }
+    constexpr std::uint32_t kKnownFields =
+        KEYSEARCHER_GPU_RESOURCE_ARCHITECTURE |
+        KEYSEARCHER_GPU_RESOURCE_RUNTIME_VERSION |
+        KEYSEARCHER_GPU_RESOURCE_DRIVER_VERSION |
+        KEYSEARCHER_GPU_RESOURCE_COMPUTE_UNITS |
+        KEYSEARCHER_GPU_RESOURCE_WAVEFRONT_SIZE |
+        KEYSEARCHER_GPU_RESOURCE_REGISTERS |
+        KEYSEARCHER_GPU_RESOURCE_PRIVATE_MEMORY |
+        KEYSEARCHER_GPU_RESOURCE_STATIC_SHARED_MEMORY |
+        KEYSEARCHER_GPU_RESOURCE_DYNAMIC_SHARED_MEMORY |
+        KEYSEARCHER_GPU_RESOURCE_MAXIMUM_THREADS |
+        KEYSEARCHER_GPU_RESOURCE_ACTIVE_WORK_GROUPS |
+        KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD;
+    if (resources.struct_size < sizeof(resources) ||
+        (resources.available_fields & ~kKnownFields) != 0U) {
+        throw std::runtime_error(
+            "GPU provider returned invalid performance resources");
+    }
+    const bool invalid_nonzero_field =
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_RUNTIME_VERSION) &&
+         resources.runtime_version == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_DRIVER_VERSION) &&
+         resources.driver_version == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_COMPUTE_UNITS) &&
+         resources.compute_unit_count == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_WAVEFRONT_SIZE) &&
+         resources.wavefront_size == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_REGISTERS) &&
+         resources.registers_per_work_item == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_MAXIMUM_THREADS) &&
+         resources.maximum_threads_per_work_group == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_ACTIVE_WORK_GROUPS) &&
+         resources.maximum_active_work_groups_per_compute_unit == 0U) ||
+        (resource_available(
+             resources, KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD) &&
+         (resources.benchmark_candidates == 0U ||
+          resources.benchmark_work_records == 0U ||
+          resources.benchmark_launches == 0U));
+    if (invalid_nonzero_field) {
+        throw std::runtime_error(
+            "GPU provider returned zero-valued performance resources");
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_ARCHITECTURE)) {
+        result.architecture = bounded_string(
+            resources.architecture, sizeof(resources.architecture),
+            "GPU performance architecture");
+        if (result.architecture->empty()) {
+            throw std::runtime_error(
+                "GPU provider returned an empty performance architecture");
+        }
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_RUNTIME_VERSION)) {
+        result.runtime_version = resources.runtime_version;
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_DRIVER_VERSION)) {
+        result.driver_version = resources.driver_version;
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_COMPUTE_UNITS)) {
+        result.compute_unit_count = resources.compute_unit_count;
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_WAVEFRONT_SIZE)) {
+        result.wavefront_size = resources.wavefront_size;
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_REGISTERS)) {
+        result.registers_per_work_item = resources.registers_per_work_item;
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_PRIVATE_MEMORY)) {
+        result.private_memory_bytes_per_work_item =
+            resources.private_memory_bytes_per_work_item;
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_STATIC_SHARED_MEMORY)) {
+        result.static_shared_memory_bytes_per_work_group =
+            resources.static_shared_memory_bytes_per_work_group;
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_DYNAMIC_SHARED_MEMORY)) {
+        result.dynamic_shared_memory_bytes_per_work_group =
+            resources.dynamic_shared_memory_bytes_per_work_group;
+    }
+    if (resource_available(resources, KEYSEARCHER_GPU_RESOURCE_MAXIMUM_THREADS)) {
+        result.maximum_threads_per_work_group =
+            resources.maximum_threads_per_work_group;
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_ACTIVE_WORK_GROUPS)) {
+        result.maximum_active_work_groups_per_compute_unit =
+            resources.maximum_active_work_groups_per_compute_unit;
+    }
+    if (resource_available(
+            resources, KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD)) {
+        result.benchmark_candidates = resources.benchmark_candidates;
+        result.benchmark_work_records = resources.benchmark_work_records;
+        result.benchmark_launches = resources.benchmark_launches;
+    }
+    return result;
+}
 
 }  // namespace
 
@@ -525,8 +719,22 @@ std::vector<GpuPerformanceVariant> discover_gpu_performance_variants(
             (variant.flags &
              KEYSEARCHER_GPU_PERFORMANCE_VARIANT_PRODUCTION) != 0U;
         production_count += production ? 1U : 0U;
+        GpuPerformanceVariant::Resources resources =
+            describe_performance_variant(
+                *provider.performance, device_index, id);
+        if (resources.maximum_threads_per_work_group &&
+            variant.work_group_size >
+                *resources.maximum_threads_per_work_group) {
+            throw std::runtime_error(
+                "GPU performance variant exceeds its kernel thread limit");
+        }
         variants.push_back(GpuPerformanceVariant{
-            id, display_name, variant.work_group_size, production});
+            id,
+            display_name,
+            variant.work_group_size,
+            production,
+            std::move(resources),
+        });
     }
     if (variants.size() == kMaximumPerformanceVariants) {
         throw std::runtime_error(
@@ -539,7 +747,7 @@ std::vector<GpuPerformanceVariant> discover_gpu_performance_variants(
     return variants;
 }
 
-std::unique_ptr<SearchBackend> make_provider_backend(
+std::unique_ptr<GpuPerformanceBackend> make_provider_backend(
     const keysearcher_gpu_provider_v2& provider, unsigned device_index,
     unsigned duty_cycle_percent)
 {
@@ -550,7 +758,7 @@ std::unique_ptr<SearchBackend> make_provider_backend(
     return backend;
 }
 
-std::unique_ptr<SearchBackend> make_provider_backend(
+std::unique_ptr<GpuPerformanceBackend> make_provider_backend(
     const GpuProviderInstance& provider, unsigned device_index,
     unsigned duty_cycle_percent)
 {
@@ -562,7 +770,7 @@ std::unique_ptr<SearchBackend> make_provider_backend(
     return backend;
 }
 
-std::unique_ptr<SearchBackend> make_provider_performance_backend(
+std::unique_ptr<GpuPerformanceBackend> make_provider_performance_backend(
     const GpuProviderInstance& provider, unsigned device_index,
     std::string_view variant_id)
 {
@@ -574,7 +782,7 @@ std::unique_ptr<SearchBackend> make_provider_performance_backend(
     auto backend = std::make_unique<ProviderBackend>(
         provider.table, device_index, 100U, provider.library_lifetime,
         provider.performance->create_variant_device,
-        std::string(variant_id));
+        std::string(variant_id), provider.performance->benchmark_variant);
     backend->set_identity();
     return backend;
 }

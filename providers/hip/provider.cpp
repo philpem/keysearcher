@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -47,6 +48,9 @@ namespace {
 
 constexpr std::string_view kProviderName = "hip";
 constexpr std::string_view kProviderVersion = "hip-bitslice-v1";
+constexpr std::uint64_t kBenchmarkCandidates = UINT64_C(16777216);
+constexpr std::uint32_t kBenchmarkWorkRecords = 4096U;
+constexpr std::uint32_t kBenchmarkLaunches = 4U;
 
 /* ABI string and runtime-error utilities. */
 
@@ -145,6 +149,35 @@ const std::vector<DeviceDescription>& device_snapshot()
     return devices;
 }
 
+void select_device(std::uint32_t runtime_index,
+                   std::string_view expected_stable_id)
+{
+    check_hip(hipSetDevice(static_cast<int>(runtime_index)),
+              "select HIP device");
+    hipDeviceProp_t current{};
+    check_hip(hipGetDeviceProperties(
+                  &current, static_cast<int>(runtime_index)),
+              "recheck HIP device identity");
+    if (stable_id(current) != expected_stable_id) {
+        throw std::runtime_error(
+            "HIP device index no longer identifies the enumerated GPU");
+    }
+}
+
+std::uint32_t runtime_version()
+{
+    int version = 0;
+    check_hip(hipRuntimeGetVersion(&version), "read HIP runtime version");
+    return static_cast<std::uint32_t>(version);
+}
+
+std::uint32_t driver_version()
+{
+    int version = 0;
+    check_hip(hipDriverGetVersion(&version), "read HIP driver version");
+    return static_cast<std::uint32_t>(version);
+}
+
 /* HIP resource ownership. Resources are released in reverse construction
  * order, before the selected device's stream is destroyed. */
 
@@ -170,6 +203,47 @@ public:
 
 private:
     hipStream_t stream_ = nullptr;
+};
+
+class HipEvent {
+public:
+    HipEvent()
+    {
+        check_hip(hipEventCreate(&event_), "create HIP timing event");
+    }
+
+    ~HipEvent()
+    {
+        if (event_ != nullptr) {
+            (void)hipEventDestroy(event_);
+        }
+    }
+
+    HipEvent(const HipEvent&) = delete;
+    HipEvent& operator=(const HipEvent&) = delete;
+
+    void record(hipStream_t stream)
+    {
+        check_hip(hipEventRecord(event_, stream), "record HIP timing event");
+    }
+
+    static std::uint64_t elapsed_nanoseconds(
+        const HipEvent& started, const HipEvent& completed)
+    {
+        float milliseconds = 0.0F;
+        check_hip(
+            hipEventElapsedTime(
+                &milliseconds, started.event_, completed.event_),
+            "read HIP event time");
+        if (!(milliseconds > 0.0F)) {
+            throw std::runtime_error("HIP kernel event clock did not advance");
+        }
+        return static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(milliseconds) * 1000000.0));
+    }
+
+private:
+    hipEvent_t event_ = nullptr;
 };
 
 template <typename T>
@@ -214,6 +288,16 @@ public:
 
 class HipDevice {
 public:
+    struct SearchTiming {
+        std::uint64_t device_nanoseconds = 0U;
+        std::uint32_t launch_count = 0U;
+    };
+
+    struct SearchEvidence {
+        std::uint64_t candidates_tested;
+        std::uint64_t candidates_found;
+    };
+
     explicit HipDevice(
         const DeviceDescription& description,
         KernelVariant kernel_variant = kProductionKernel,
@@ -253,30 +337,26 @@ public:
 
     std::uint64_t benchmark()
     {
-        const std::uint64_t group = gpu::canonical_group_number(
-            255U, 255U, 255U, 0U);
-        const std::array<std::uint8_t, 8U> target = {
-            0xFFU, 0xFFU, 0xFFU, 0xFFU,
-            0xFFU, 0xFFU, 0xFFU, 0xFFU,
-        };
-        const keysearcher_gpu_callbacks_v2 callbacks{
-            sizeof(keysearcher_gpu_callbacks_v2), nullptr,
-            discard_candidate, nullptr, nullptr,
-        };
-        const auto start = std::chrono::steady_clock::now();
-        const SearchEvidence evidence = search(group, group + 1U, target,
-                                               callbacks);
-        const auto nanoseconds = std::chrono::duration_cast<
-            std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
-                                     .count();
-        if (nanoseconds <= 0) {
-            throw std::runtime_error("HIP benchmark clock did not advance");
-        }
-        const std::uint64_t rate = evidence.candidates_tested *
-            UINT64_C(1000000000) / static_cast<std::uint64_t>(nanoseconds);
-        return rate == 0U ? 1U : rate;
+        return benchmark_sample(false).candidates_per_second;
     }
 
+    struct BenchmarkSample {
+        std::uint64_t candidates_per_second;
+        std::uint64_t candidates_tested;
+        std::uint64_t wall_time_nanoseconds;
+        std::uint64_t device_time_nanoseconds;
+        std::uint32_t launch_count;
+    };
+
+    BenchmarkSample detailed_benchmark()
+    {
+        return benchmark_sample(true);
+    }
+
+private:
+    BenchmarkSample benchmark_sample(bool collect_device_time);
+
+public:
     std::optional<gpu::LinuxHwmonTelemetry> telemetry() const
     {
         return gpu::read_linux_hwmon_telemetry(gpu::PciAddress{
@@ -285,14 +365,10 @@ public:
             static_cast<std::uint32_t>(properties_.pciDeviceID), 0U});
     }
 
-    struct SearchEvidence {
-        std::uint64_t candidates_tested;
-        std::uint64_t candidates_found;
-    };
-
     SearchEvidence search(std::uint64_t first_group, std::uint64_t end_group,
                           const std::array<std::uint8_t, 8U>& target,
-                          const keysearcher_gpu_callbacks_v2& callbacks)
+                          const keysearcher_gpu_callbacks_v2& callbacks,
+                          SearchTiming* timing = nullptr)
     {
         if (end_group < first_group || end_group > domain_.group_count) {
             throw std::out_of_range("HIP search fibre interval is invalid");
@@ -327,6 +403,12 @@ public:
         std::uint64_t prepared_group =
             std::numeric_limits<std::uint64_t>::max();
         std::uint8_t prepared_first_round = 0U;
+        std::unique_ptr<HipEvent> kernel_started;
+        std::unique_ptr<HipEvent> kernel_completed;
+        if (timing != nullptr) {
+            kernel_started = std::make_unique<HipEvent>();
+            kernel_completed = std::make_unique<HipEvent>();
+        }
 
         for (;;) {
             work.clear();
@@ -362,17 +444,35 @@ public:
             check_hip(hipMemsetAsync(device_match_count.get(), 0,
                                      sizeof(std::uint64_t), stream_->get()),
                       "clear HIP match count");
+            if (timing != nullptr) {
+                kernel_started->record(stream_->get());
+            }
             launch_bitslice_search(
                 device_work.get(), work.size(), device_pairs.get(),
                 device_target.get(), device_match_count.get(),
                 device_matches.get(), stream_->get(), kernel_variant_);
             check_hip(hipGetLastError(), "launch HIP bitslice search");
+            if (timing != nullptr) {
+                kernel_completed->record(stream_->get());
+            }
 
             std::uint64_t match_count = 0U;
             copy_from_device(&match_count, device_match_count.get(), 1U,
                              "copy HIP match count");
             check_hip(hipStreamSynchronize(stream_->get()),
                       "synchronize HIP search");
+            if (timing != nullptr) {
+                const std::uint64_t elapsed = HipEvent::elapsed_nanoseconds(
+                    *kernel_started, *kernel_completed);
+                if (elapsed >
+                    std::numeric_limits<std::uint64_t>::max() -
+                        timing->device_nanoseconds) {
+                    throw std::overflow_error(
+                        "HIP kernel event time accumulation overflowed");
+                }
+                timing->device_nanoseconds += elapsed;
+                ++timing->launch_count;
+            }
             if (match_count > gpu::kFibreMatchCapacity) {
                 throw std::runtime_error(
                     "HIP match buffer exhausted; partial results rejected");
@@ -414,16 +514,7 @@ private:
 
     void select() const
     {
-        check_hip(hipSetDevice(static_cast<int>(runtime_index_)),
-                  "select HIP device");
-        hipDeviceProp_t current{};
-        check_hip(hipGetDeviceProperties(
-                      &current, static_cast<int>(runtime_index_)),
-                  "recheck HIP device identity");
-        if (stable_id(current) != stable_id_) {
-            throw std::runtime_error(
-                "HIP device index no longer identifies the enumerated GPU");
-        }
+        select_device(runtime_index_, stable_id_);
     }
 
     template <typename T>
@@ -469,7 +560,44 @@ private:
     std::unique_ptr<HipStream> stream_;
 };
 
-DeviceDescription selected_device(std::uint32_t runtime_index)
+HipDevice::BenchmarkSample HipDevice::benchmark_sample(
+    bool collect_device_time)
+{
+    const std::uint64_t group = gpu::canonical_group_number(
+        255U, 255U, 255U, 0U);
+    const std::array<std::uint8_t, 8U> target = {
+        0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xFFU, 0xFFU, 0xFFU, 0xFFU,
+    };
+    const keysearcher_gpu_callbacks_v2 callbacks{
+        sizeof(keysearcher_gpu_callbacks_v2), nullptr,
+        discard_candidate, nullptr, nullptr,
+    };
+    SearchTiming timing;
+    SearchTiming* timing_output = collect_device_time ? &timing : nullptr;
+    const auto start = std::chrono::steady_clock::now();
+    const SearchEvidence evidence = search(group, group + 1U, target,
+                                           callbacks, timing_output);
+    const auto nanoseconds = std::chrono::duration_cast<
+        std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+                                 .count();
+    if (nanoseconds <= 0) {
+        throw std::runtime_error("HIP benchmark clock did not advance");
+    }
+    const std::uint64_t wall_nanoseconds =
+        static_cast<std::uint64_t>(nanoseconds);
+    const std::uint64_t rate = evidence.candidates_tested *
+        UINT64_C(1000000000) / wall_nanoseconds;
+    return BenchmarkSample{
+        rate == 0U ? 1U : rate,
+        evidence.candidates_tested,
+        wall_nanoseconds,
+        timing.device_nanoseconds,
+        timing.launch_count,
+    };
+}
+
+const DeviceDescription& selected_device(std::uint32_t runtime_index)
 {
     const std::vector<DeviceDescription>& devices = device_snapshot();
     auto selected = devices.begin();
@@ -611,6 +739,80 @@ keysearcher_gpu_status create_performance_variant_device(
     }
 }
 
+keysearcher_gpu_status describe_performance_variant(
+    std::uint32_t runtime_index, const char* variant_id,
+    keysearcher_gpu_performance_resources_v2* output,
+    char* error, std::size_t error_capacity)
+{
+    if (variant_id == nullptr || output == nullptr ||
+        output->struct_size < sizeof(*output)) {
+        write_error(error, error_capacity,
+                    "invalid HIP performance-resource request");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const std::optional<PerformanceVariant> variant =
+            find_performance_variant(variant_id);
+        if (!variant) {
+            throw std::invalid_argument(
+                "unknown HIP performance-variant ID");
+        }
+        const DeviceDescription& device = selected_device(runtime_index);
+        select_device(device.runtime_index, device.stable_id);
+        const KernelResources resources = query_kernel_resources(variant->kernel);
+        if (!copy_output(
+                output->architecture, sizeof(output->architecture),
+                device.properties.gcnArchName)) {
+            throw std::runtime_error(
+                "HIP architecture exceeds performance ABI capacity");
+        }
+        output->available_fields =
+            KEYSEARCHER_GPU_RESOURCE_ARCHITECTURE |
+            KEYSEARCHER_GPU_RESOURCE_RUNTIME_VERSION |
+            KEYSEARCHER_GPU_RESOURCE_DRIVER_VERSION |
+            KEYSEARCHER_GPU_RESOURCE_COMPUTE_UNITS |
+            KEYSEARCHER_GPU_RESOURCE_WAVEFRONT_SIZE |
+            KEYSEARCHER_GPU_RESOURCE_REGISTERS |
+            KEYSEARCHER_GPU_RESOURCE_PRIVATE_MEMORY |
+            KEYSEARCHER_GPU_RESOURCE_STATIC_SHARED_MEMORY |
+            KEYSEARCHER_GPU_RESOURCE_DYNAMIC_SHARED_MEMORY |
+            KEYSEARCHER_GPU_RESOURCE_MAXIMUM_THREADS |
+            KEYSEARCHER_GPU_RESOURCE_ACTIVE_WORK_GROUPS |
+            KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD;
+        output->runtime_version = runtime_version();
+        output->driver_version = driver_version();
+        output->compute_unit_count = static_cast<std::uint32_t>(
+            device.properties.multiProcessorCount);
+        output->wavefront_size =
+            static_cast<std::uint32_t>(device.properties.warpSize);
+        output->registers_per_work_item =
+            resources.registers_per_work_item;
+        output->private_memory_bytes_per_work_item =
+            resources.private_memory_bytes_per_work_item;
+        output->static_shared_memory_bytes_per_work_group =
+            resources.static_shared_memory_bytes_per_work_group;
+        output->dynamic_shared_memory_bytes_per_work_group =
+            resources.dynamic_shared_memory_bytes_per_work_group;
+        output->maximum_threads_per_work_group =
+            resources.maximum_threads_per_work_group;
+        output->maximum_active_work_groups_per_compute_unit =
+            resources.maximum_active_work_groups_per_compute_unit;
+        output->benchmark_candidates = kBenchmarkCandidates;
+        output->benchmark_work_records = kBenchmarkWorkRecords;
+        output->benchmark_launches = kBenchmarkLaunches;
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::invalid_argument& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::out_of_range& cause) {
+        write_error(error, error_capacity, cause.what());
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
 void destroy_device(void* handle)
 {
     delete static_cast<HipDevice*>(handle);
@@ -649,6 +851,37 @@ keysearcher_gpu_status benchmark_device(
     }
     try {
         *rate = static_cast<HipDevice*>(handle)->benchmark();
+        return KEYSEARCHER_GPU_STATUS_OK;
+    } catch (const std::exception& cause) {
+        write_error(error, error_capacity, device_error(cause));
+        return KEYSEARCHER_GPU_STATUS_RUNTIME_ERROR;
+    }
+}
+
+keysearcher_gpu_status benchmark_performance_variant(
+    void* handle, keysearcher_gpu_performance_sample_v2* output,
+    char* error, std::size_t error_capacity)
+{
+    if (handle == nullptr || output == nullptr ||
+        output->struct_size < sizeof(*output)) {
+        write_error(error, error_capacity,
+                    "invalid HIP detailed benchmark output");
+        return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
+    }
+    try {
+        const HipDevice::BenchmarkSample sample =
+            static_cast<HipDevice*>(handle)->detailed_benchmark();
+        if (sample.candidates_tested != kBenchmarkCandidates ||
+            sample.launch_count != kBenchmarkLaunches) {
+            throw std::runtime_error(
+                "HIP benchmark workload disagrees with its declared shape");
+        }
+        output->available_fields =
+            KEYSEARCHER_GPU_PERFORMANCE_SAMPLE_DEVICE_TIME;
+        output->candidates_tested = sample.candidates_tested;
+        output->wall_time_nanoseconds = sample.wall_time_nanoseconds;
+        output->device_time_nanoseconds = sample.device_time_nanoseconds;
+        output->launch_count = sample.launch_count;
         return KEYSEARCHER_GPU_STATUS_OK;
     } catch (const std::exception& cause) {
         write_error(error, error_capacity, device_error(cause));
@@ -757,20 +990,40 @@ keysearcher_gpu_provider_query(
 
 extern "C" __attribute__((visibility("default"))) keysearcher_gpu_status
 keysearcher_gpu_performance_provider_query(
-    std::uint32_t requested_abi,
-    keysearcher_gpu_performance_provider_v1* provider,
+    std::uint32_t requested_abi, void* provider_output,
     std::size_t table_size, char* error, std::size_t error_capacity)
 {
     using namespace keysearcher::hip_provider;
-    if (requested_abi != KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
-        provider == nullptr || table_size < sizeof(*provider)) {
+    if (provider_output == nullptr) {
         write_error(error, error_capacity,
                     "HIP provider does not support requested performance ABI");
         return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
     }
-    *provider = keysearcher_gpu_performance_provider_v1{
-        sizeof(*provider), KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
-        enumerate_performance_variant, create_performance_variant_device,
-    };
-    return KEYSEARCHER_GPU_STATUS_OK;
+    if (requested_abi == KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2 &&
+        table_size >= sizeof(keysearcher_gpu_performance_provider_v2)) {
+        *static_cast<keysearcher_gpu_performance_provider_v2*>(
+            provider_output) = keysearcher_gpu_performance_provider_v2{
+                sizeof(keysearcher_gpu_performance_provider_v2),
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2,
+                enumerate_performance_variant,
+                create_performance_variant_device,
+                describe_performance_variant,
+                benchmark_performance_variant,
+            };
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+    if (requested_abi == KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 &&
+        table_size >= sizeof(keysearcher_gpu_performance_provider_v1)) {
+        *static_cast<keysearcher_gpu_performance_provider_v1*>(
+            provider_output) = keysearcher_gpu_performance_provider_v1{
+                sizeof(keysearcher_gpu_performance_provider_v1),
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                enumerate_performance_variant,
+                create_performance_variant_device,
+            };
+        return KEYSEARCHER_GPU_STATUS_OK;
+    }
+    write_error(error, error_capacity,
+                "HIP provider does not support requested performance ABI");
+    return KEYSEARCHER_GPU_STATUS_INVALID_ARGUMENT;
 }

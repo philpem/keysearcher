@@ -35,8 +35,7 @@ using ProviderQuery = keysearcher_gpu_status (*)(
     std::uint32_t, keysearcher_gpu_provider_v2*, std::size_t,
     char*, std::size_t);
 using PerformanceProviderQuery = keysearcher_gpu_status (*)(
-    std::uint32_t, keysearcher_gpu_performance_provider_v1*, std::size_t,
-    char*, std::size_t);
+    std::uint32_t, void*, std::size_t, char*, std::size_t);
 
 class HipKernelSmokeRunner final
     : public keysearcher::test::GpuKernelSearchRunner {
@@ -373,17 +372,19 @@ int main(int argc, char** argv)
             throw std::runtime_error("HIP provider returned an invalid ABI table");
         }
 
-        keysearcher_gpu_performance_provider_v1 performance{};
+        keysearcher_gpu_performance_provider_v2 performance{};
         error.fill('\0');
         if (performance_query(
-                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1,
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2,
                 &performance, sizeof(performance), error.data(),
                 error.size()) != KEYSEARCHER_GPU_STATUS_OK ||
             performance.struct_size < sizeof(performance) ||
             performance.abi_version !=
-                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V1 ||
+                KEYSEARCHER_GPU_PERFORMANCE_PROVIDER_ABI_V2 ||
             performance.enumerate_variant == nullptr ||
-            performance.create_variant_device == nullptr) {
+            performance.create_variant_device == nullptr ||
+            performance.describe_variant == nullptr ||
+            performance.benchmark_variant == nullptr) {
             throw std::runtime_error(
                 "HIP provider returned an invalid performance ABI table");
         }
