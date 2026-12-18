@@ -6,10 +6,12 @@
  */
 #pragma once
 
+#include <keysearcher/gpu_performance_provider.h>
 #include <keysearcher/gpu_provider.h>
 
 namespace keysearcher {
 
 keysearcher_gpu_provider_v2 builtin_metal_provider();
+keysearcher_gpu_performance_provider_v2 builtin_metal_performance_provider();
 
 }  // namespace keysearcher

@@ -576,14 +576,16 @@ KEYSEARCHER_GPU_UNROLL
 }
 
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
- * return the lanes whose eight output bytes match target. */
-template <typename KeyPlanes>
+ * return the lanes whose eight output bytes match target. Schedule and target
+ * inputs are indexable views rather than fixed-address-space pointers. This
+ * lets Metal retain immutable bytes in constant storage while ordinary C++
+ * and CUDA callers continue to pass pointers. */
+template <typename KeyPlanes, typename RoundRotations, typename RoundModes,
+          typename Target>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
         KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,
-        bool reject_early,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_rotations,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_modes,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* target)
+        bool reject_early, RoundRotations round_rotations,
+        RoundModes round_modes, Target target)
 {
     for (int round = 22; round >= 8; round--) {
         bitslice_round_dispatch(key, data, round_rotations[round],
