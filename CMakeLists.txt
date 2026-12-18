@@ -867,6 +867,17 @@ if(BUILD_TESTING)
     add_test(NAME keysearcher_metal_ternary
              COMMAND keysearcher_metal_ternary_tests)
 
+    add_executable(keysearcher_metal_performance_variants_tests
+        tests/metal_performance_variants_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_performance_variants_tests
+        PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_performance_variants_tests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    keysearcher_enable_warnings(keysearcher_metal_performance_variants_tests)
+    add_test(NAME keysearcher_metal_performance_variants
+             COMMAND keysearcher_metal_performance_variants_tests)
+
     if(KEYSEARCHER_BUILD_METAL)
         add_executable(keysearcher_metal_kernel_tests
             tests/metal_kernel_tests.cpp
