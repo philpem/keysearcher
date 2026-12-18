@@ -100,6 +100,26 @@ bool test_recovery_and_acl()
     return true;
 }
 
+bool test_utf8_database_path()
+{
+    const TemporaryDirectory temporary;
+    const std::filesystem::path database_path =
+        temporary.path() / L"worker-\u00e9.db";
+    const keysearcher::WorkerIdentity identity{
+        "node", "executor", "credential", "cpu"};
+    {
+        keysearcher::WorkerState state(database_path);
+        state.store_identity(identity);
+    }
+    const keysearcher::WorkerState reopened(database_path);
+    const auto recovered = reopened.identity();
+    if (!recovered || recovered->credential != identity.credential) {
+        std::cerr << "Windows worker state did not reopen a UTF-8 database path\n";
+        return false;
+    }
+    return true;
+}
+
 bool create_file_symlink(const std::filesystem::path& target,
                          const std::filesystem::path& link)
 {
@@ -141,7 +161,8 @@ bool test_reparse_points_rejected()
 int main()
 {
     try {
-        if (!test_recovery_and_acl() || !test_reparse_points_rejected()) {
+        if (!test_recovery_and_acl() || !test_utf8_database_path() ||
+            !test_reparse_points_rejected()) {
             return EXIT_FAILURE;
         }
         std::cout << "keysearcher Windows worker-state tests passed\n";
