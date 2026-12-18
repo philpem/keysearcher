@@ -8,6 +8,9 @@
  * exclusive UART ownership, retry a damaged response without changing its
  * sequence, recheck capabilities between batches, recover and independently
  * verify the exact key, account for every active fibre and publish progress.
+ * A separate zero-match response provides an explicit negative smoke vector;
+ * this validates the host protocol path, while physical FPGA qualification is
+ * still required to establish bitstream algorithm correctness.
  */
 #include <keysearcher/cmd05.hpp>
 #include <keysearcher/fpga_backend.hpp>
@@ -305,6 +308,9 @@ int main()
             answer_information_request(master.get());
             expect_search_request(
                 master.get(), {0U}, 3U, target, 0x01U, false, 0x01U);
+            answer_information_request(master.get());
+            expect_search_request(
+                master.get(), {1U}, 4U, target, 0x00U, false);
         } catch (...) {
             emulator_failure = std::current_exception();
             try {
@@ -380,6 +386,22 @@ int main()
             overflow_result.candidates_found != 1U ||
             !overflow_candidate_reported) {
             std::cerr << "FPGA backend did not recover an overflow fibre\n";
+            status = EXIT_FAILURE;
+        }
+        bool negative_candidate_reported = false;
+        std::uint64_t negative_completed_groups = 0U;
+        const keysearcher::SearchResult negative_result = backend->search(
+            1U, 2U, target,
+            [&](const keysearcher::cmd05::Key&) {
+                negative_candidate_reported = true;
+            },
+            [&](std::uint64_t groups) {
+                negative_completed_groups = groups;
+            });
+        if (negative_result.candidates_tested != 1U ||
+            negative_result.candidates_found != 0U ||
+            negative_candidate_reported || negative_completed_groups != 1U) {
+            std::cerr << "FPGA backend negative smoke reported a match\n";
             status = EXIT_FAILURE;
         }
     } catch (const std::exception& error) {

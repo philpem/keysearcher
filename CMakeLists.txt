@@ -45,15 +45,27 @@ option(KEYSEARCHER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(KEYSEARCHER_ENABLE_SANITIZERS "Enable address and undefined behavior checks" OFF)
 option(KEYSEARCHER_BUILD_WORKER "Build the HTTP worker executable" ON)
 option(KEYSEARCHER_BUILD_CUDA "Build the CUDA worker backend and diagnostic" OFF)
+option(KEYSEARCHER_BUILD_METAL "Build the Apple Metal GPU backend" OFF)
+if(KEYSEARCHER_BUILD_METAL AND
+        NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    message(FATAL_ERROR "KEYSEARCHER_BUILD_METAL requires macOS")
+endif()
 if(WIN32)
     set(KEYSEARCHER_FPGA_DEFAULT OFF)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(KEYSEARCHER_FPGA_DEFAULT ON)
+else()
+    set(KEYSEARCHER_FPGA_DEFAULT OFF)
 endif()
 option(KEYSEARCHER_BUILD_FPGA "Build the Linux FPGA UART worker backend"
     ${KEYSEARCHER_FPGA_DEFAULT})
 option(KEYSEARCHER_STATIC_RUNTIME_DEPS
     "Prefer static worker dependencies for the core release ELF" OFF)
+if(KEYSEARCHER_STATIC_RUNTIME_DEPS AND
+        NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR
+        "KEYSEARCHER_STATIC_RUNTIME_DEPS is a Linux release option")
+endif()
 
 # Instrument every C++ translation unit from the directory level. Maintaining
 # target-by-target sanitizer lists silently left production libraries outside
@@ -83,6 +95,70 @@ if(KEYSEARCHER_BUILD_CUDA)
         set(CMAKE_CUDA_ARCHITECTURES 75)
     endif()
     enable_language(CUDA)
+endif()
+
+if(KEYSEARCHER_BUILD_METAL)
+    enable_language(OBJCXX)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_program(KEYSEARCHER_XCRUN_EXECUTABLE xcrun REQUIRED)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(KEYSEARCHER_METAL_DEPLOYMENT_TARGET
+            "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    else()
+        set(KEYSEARCHER_METAL_DEPLOYMENT_TARGET "13.0")
+    endif()
+    set(KEYSEARCHER_METAL_BUILD_DIRECTORY
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/metal")
+    set(KEYSEARCHER_METAL_AIR
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.air")
+    set(KEYSEARCHER_METAL_LIBRARY
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/keysearcher.metallib")
+    set(KEYSEARCHER_METAL_EMBEDDED_SOURCE
+        "${KEYSEARCHER_METAL_BUILD_DIRECTORY}/embedded_library.cpp")
+
+    # Compile the shared bitsliced core through Apple's offline toolchain. The
+    # provider embeds this library later; keeping shader compilation as an
+    # explicit build edge gives CPU-only builds no Xcode Metal dependency.
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_AIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KEYSEARCHER_METAL_BUILD_DIRECTORY}"
+        COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metal
+                -std=metal3.0
+                -mmacosx-version-min=${KEYSEARCHER_METAL_DEPLOYMENT_TARGET}
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                -c "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/kernel.metal"
+                -o "${KEYSEARCHER_METAL_AIR}"
+        DEPENDS
+            src/metal/kernel.metal
+            src/metal/ternary.hpp
+            src/gpu/bitslice_core.hpp
+            src/gpu/bitslice_sbox_networks.inc
+            src/gpu/bitslice_composite_sbox_networks.inc
+            src/gpu/fibre_work.hpp
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_LIBRARY}"
+        COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metallib
+                "${KEYSEARCHER_METAL_AIR}"
+                -o "${KEYSEARCHER_METAL_LIBRARY}"
+        DEPENDS "${KEYSEARCHER_METAL_AIR}"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.py"
+                "${KEYSEARCHER_METAL_LIBRARY}"
+                "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+        DEPENDS
+            "${KEYSEARCHER_METAL_LIBRARY}"
+            cmake/embed_binary.py
+        VERBATIM
+    )
+    add_custom_target(keysearcher_metal_library ALL
+        DEPENDS "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}")
 endif()
 
 function(keysearcher_enable_warnings target)
@@ -119,6 +195,8 @@ if(WIN32)
     target_link_libraries(keysearcher_platform PUBLIC bcrypt advapi32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(keysearcher_platform STATIC src/platform_posix.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_library(keysearcher_platform STATIC src/platform_macos.cpp)
 endif()
 if(TARGET keysearcher_platform)
     target_compile_features(keysearcher_platform PUBLIC cxx_std_17)
@@ -256,6 +334,33 @@ target_include_directories(keysearcher_gpu_core PUBLIC
 )
 target_link_libraries(keysearcher_gpu_core PUBLIC keysearcher::reference)
 keysearcher_enable_warnings(keysearcher_gpu_core)
+
+if(KEYSEARCHER_BUILD_METAL)
+    add_library(keysearcher_metal STATIC
+        src/metal/engine.mm
+        src/metal/provider.cpp
+        "${KEYSEARCHER_METAL_EMBEDDED_SOURCE}"
+    )
+    add_dependencies(keysearcher_metal keysearcher_metal_library)
+    target_compile_features(keysearcher_metal PUBLIC cxx_std_17)
+    target_include_directories(keysearcher_metal
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(keysearcher_metal PRIVATE
+        "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>"
+    )
+    target_link_libraries(keysearcher_metal PUBLIC
+        keysearcher::reference
+        keysearcher_gpu_core
+    )
+    target_link_libraries(keysearcher_metal PRIVATE
+        "-framework Foundation"
+        "-framework Metal"
+    )
+    keysearcher_enable_warnings(keysearcher_metal)
+endif()
+
 # Optional vendor GPU implementations are shared objects loaded only on Linux.
 # Keeping the loader separate means the core worker has no CUDA, HIP or SYCL
 # runtime dependency when the corresponding provider is not installed.
@@ -392,10 +497,12 @@ else()
 endif()
 
 if(KEYSEARCHER_BUILD_WORKER)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WIN32)
-        message(FATAL_ERROR "The network worker supports Linux and Windows only")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+            NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT WIN32)
+        message(FATAL_ERROR
+            "The network worker supports Linux, macOS and Windows only")
     endif()
-    if(WIN32 AND KEYSEARCHER_BUILD_FPGA)
+    if(KEYSEARCHER_BUILD_FPGA AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "The FPGA UART backend currently supports Linux only")
     endif()
     find_package(CURL REQUIRED)
@@ -595,6 +702,12 @@ if(KEYSEARCHER_BUILD_WORKER)
             KEYSEARCHER_HAVE_CUDA_BACKEND=1
         )
     endif()
+    if(KEYSEARCHER_BUILD_METAL)
+        target_link_libraries(keysearcher_worker PRIVATE keysearcher_metal)
+        target_compile_definitions(keysearcher_worker PRIVATE
+            KEYSEARCHER_HAVE_METAL_BACKEND=1
+        )
+    endif()
     keysearcher_enable_warnings(keysearcher_worker)
 endif()
 
@@ -682,6 +795,36 @@ if(BUILD_TESTING)
     keysearcher_enable_warnings(keysearcher_gpu_fibre_schedule_tests)
     add_test(NAME keysearcher_gpu_fibre_schedule
              COMMAND keysearcher_gpu_fibre_schedule_tests)
+
+    add_executable(keysearcher_metal_ternary_tests
+        tests/metal_ternary_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_ternary_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_ternary_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    keysearcher_enable_warnings(keysearcher_metal_ternary_tests)
+    add_test(NAME keysearcher_metal_ternary
+             COMMAND keysearcher_metal_ternary_tests)
+
+    if(KEYSEARCHER_BUILD_METAL)
+        add_executable(keysearcher_metal_kernel_tests
+            tests/metal_kernel_tests.cpp
+            tests/gpu_kernel_smoke.cpp
+        )
+        target_compile_features(keysearcher_metal_kernel_tests PRIVATE cxx_std_17)
+        target_include_directories(keysearcher_metal_kernel_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(keysearcher_metal_kernel_tests PRIVATE
+            keysearcher_metal
+        )
+        keysearcher_enable_warnings(keysearcher_metal_kernel_tests)
+        add_test(NAME keysearcher_metal_kernel
+                 COMMAND keysearcher_metal_kernel_tests)
+        set_tests_properties(keysearcher_metal_kernel PROPERTIES
+            SKIP_RETURN_CODE 77)
+    endif()
 
     add_executable(keysearcher_reference_tests tests/reference_tests.cpp)
     target_link_libraries(keysearcher_reference_tests PRIVATE
@@ -863,7 +1006,7 @@ if(BUILD_TESTING)
         COMMAND keysearcher_performance_log_tests)
     add_test(NAME keysearcher_field_diagnostics
         COMMAND keysearcher_field_diagnostics_tests)
-    if(UNIX)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # This runner qualifies the Linux release archive. Its subprocess
         # fixtures are therefore executable POSIX files, not Windows binaries.
         add_test(NAME keysearcher_release_qualification
@@ -897,13 +1040,20 @@ if(BUILD_TESTING)
         )
     endif()
 
-    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
-            CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if(TARGET keysearcher_platform)
         add_executable(keysearcher_cpu_tests tests/cpu_search_tests.cpp)
-        target_link_libraries(keysearcher_cpu_tests PRIVATE keysearcher::cpu)
+        target_link_libraries(keysearcher_cpu_tests PRIVATE
+            keysearcher::cpu
+            keysearcher::backend_self_test
+        )
         target_include_directories(keysearcher_cpu_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
         )
+        if(TARGET keysearcher_cpu_bitslice_sse2)
+            target_compile_definitions(keysearcher_cpu_tests PRIVATE
+                KEYSEARCHER_TEST_X86_BITSLICE=1)
+        endif()
+        keysearcher_enable_warnings(keysearcher_cpu_tests)
         add_test(NAME keysearcher_cpu COMMAND keysearcher_cpu_tests)
     endif()
 
@@ -1065,7 +1215,10 @@ if(BUILD_TESTING)
         keysearcher_enable_warnings(keysearcher_nvml_telemetry_tests)
         add_test(NAME keysearcher_nvml_telemetry
             COMMAND keysearcher_nvml_telemetry_tests)
-        add_executable(keysearcher_cuda_tests tests/cuda_search_tests.cpp)
+        add_executable(keysearcher_cuda_tests
+            tests/cuda_search_tests.cpp
+            tests/gpu_kernel_smoke.cpp
+        )
         target_compile_features(keysearcher_cuda_tests PRIVATE cxx_std_17)
         target_link_libraries(keysearcher_cuda_tests PRIVATE
             keysearcher_cuda
@@ -1076,7 +1229,8 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+if(BUILD_TESTING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+   CMAKE_SYSTEM_NAME STREQUAL "Darwin") AND
    TARGET keysearcher_worker_state)
     add_executable(keysearcher_platform_shutdown_tests
         tests/platform_shutdown_tests.cpp

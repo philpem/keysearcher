@@ -24,6 +24,15 @@ bool capture_gpu_performance(
     const std::vector<DiscoveredGpu>& discovered_gpus,
     const GpuProviderRegistry& gpu_providers);
 
+/* Run a short, non-qualifying capture for optimization iteration. It retains
+ * the v2 balanced sample order and evidence fields but deliberately skips all
+ * correctness vectors; its output must not be used as qualification evidence. */
+bool capture_gpu_benchmark(
+    OperatorLog& log, const std::filesystem::path& output_path,
+    const std::vector<ExecutorSpec>& executors,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers);
+
 }  // namespace keysearcher::worker
 
 #endif

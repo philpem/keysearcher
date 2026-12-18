@@ -349,7 +349,14 @@ std::uint64_t benchmark_cpu_with_implementation(
     bool idle_priority)
 {
     constexpr std::uint64_t kBenchmarkGroup = 0x12F684C26ULL;
+#ifdef KEYSEARCHER_HAVE_X86_BITSLICE
     constexpr std::uint32_t kBenchmarkCandidates = 16384U;
+#else
+    /* The portable verifier is the correctness baseline for non-x86 hosts,
+     * not a SIMD throughput engine. A smaller sample keeps worker admission
+     * responsive while still timing hundreds of complete candidates. */
+    constexpr std::uint32_t kBenchmarkCandidates = 256U;
+#endif
     const cmd05::Output impossible_target = {
         0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
     };

@@ -18,6 +18,8 @@ jobs:
             worker: ON
           - os: windows-2025
             worker: ON
+          - os: macos-15
+            worker: ON
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,6 +108,21 @@ jobs:
           -DKEYSEARCHER_BUILD_FPGA=OFF
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows-static
+      - name: Configure macOS arm64
+        if: runner.os == 'macOS'
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          cmake -S . -B build \
+            -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
+            -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }} \
+            -DKEYSEARCHER_BUILD_FPGA=OFF \
+            -DKEYSEARCHER_BUILD_METAL=ON \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCURL_INCLUDE_DIR="$sdk/usr/include" \
+            -DCURL_LIBRARY="$sdk/usr/lib/libcurl.tbd" \
+            -DSQLite3_INCLUDE_DIR="$sdk/usr/include" \
+            -DSQLite3_LIBRARY="$sdk/usr/lib/libsqlite3.tbd"
       - name: Build
         run: cmake --build build --config Release
       - name: Test
@@ -113,6 +130,85 @@ jobs:
       - name: Smoke-test Windows worker entry point
         if: runner.os == 'Windows'
         run: .\build\Release\keysearcher_worker.exe --list-devices
+      - name: Smoke-test macOS worker entry point
+        if: runner.os == 'macOS'
+        run: |
+          file build/keysearcher_worker
+          build/keysearcher_worker --list-devices
+      - name: Verify macOS runtime dependency closure
+        if: runner.os == 'macOS'
+        run: |
+          otool -L build/keysearcher_worker | tee worker-dependencies.txt
+          otool -L build/keysearcher_metal_kernel_tests |
+            tee metal-test-dependencies.txt
+          if grep -E '/opt/homebrew|/usr/local' \
+              worker-dependencies.txt metal-test-dependencies.txt; then
+            echo 'macOS test build contains a non-system package dependency' >&2
+            exit 1
+          fi
+          codesign --verify --strict build/keysearcher_worker
+          codesign --verify --strict build/keysearcher_metal_kernel_tests
+      - name: Package macOS ARM64 test build
+        if: runner.os == 'macOS'
+        run: |
+          package_name="keysearcher-macos-arm64-test-${GITHUB_SHA}"
+          package_root="dist/${package_name}"
+          mkdir -p "$package_root"
+          cp build/keysearcher_worker "$package_root/"
+          cp build/keysearcher_metal_kernel_tests "$package_root/"
+          cp LICENSE "$package_root/"
+          cp packaging/macos/README-macOS.txt "$package_root/"
+          {
+            echo 'keysearcher_worker:'
+            cat worker-dependencies.txt
+            echo
+            echo 'keysearcher_metal_kernel_tests:'
+            cat metal-test-dependencies.txt
+          } > "$package_root/DEPENDENCIES.txt"
+          (
+            cd "$package_root"
+            shasum -a 256 keysearcher_worker \
+              keysearcher_metal_kernel_tests LICENSE README-macOS.txt \
+              DEPENDENCIES.txt > SHA256SUMS
+          )
+          tar -C dist -czf "dist/${package_name}.tar.gz" "$package_name"
+          (
+            cd dist
+            shasum -a 256 "${package_name}.tar.gz" > \
+              "${package_name}.tar.gz.sha256"
+          )
+      - name: Test packaged macOS ARM64 build
+        if: runner.os == 'macOS'
+        run: |
+          package_name="keysearcher-macos-arm64-test-${GITHUB_SHA}"
+          test_root="$(mktemp -d)"
+          (
+            cd dist
+            shasum -a 256 -c "${package_name}.tar.gz.sha256"
+          )
+          tar -xzf "dist/${package_name}.tar.gz" -C "$test_root"
+          package_root="$test_root/$package_name"
+          (
+            cd "$package_root"
+            shasum -a 256 -c SHA256SUMS
+            ./keysearcher_worker --list-devices
+            set +e
+            ./keysearcher_metal_kernel_tests
+            metal_status=$?
+            set -e
+            if [[ $metal_status -ne 0 && $metal_status -ne 77 ]]; then
+              exit "$metal_status"
+            fi
+          )
+      - name: Upload macOS ARM64 test build
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keysearcher-macos-arm64-test-${{ github.sha }}
+          path: |
+            dist/keysearcher-macos-arm64-test-${{ github.sha }}.tar.gz
+            dist/keysearcher-macos-arm64-test-${{ github.sha }}.tar.gz.sha256
+          if-no-files-found: error
       - name: Locate MSVC dependency inspector
         if: runner.os == 'Windows'
         shell: pwsh

@@ -11,6 +11,9 @@
 #ifdef KEYSEARCHER_HAVE_CUDA_BACKEND
 #include <keysearcher/cuda_backend.hpp>
 #endif
+#ifdef KEYSEARCHER_HAVE_METAL_BACKEND
+#include <keysearcher/metal_backend.hpp>
+#endif
 
 #include "backend_watchdog.hpp"
 #include "delayed_progress.hpp"
@@ -144,6 +147,13 @@ keysearcher::GpuProviderRegistry discover_gpu_providers()
         "cuda",
         keysearcher::GpuProviderInstance{
             keysearcher::builtin_cuda_provider(), std::nullopt, {}},
+    });
+#endif
+#ifdef KEYSEARCHER_HAVE_METAL_BACKEND
+    builtin_providers.push_back(keysearcher::BuiltinGpuProvider{
+        "metal",
+        keysearcher::GpuProviderInstance{
+            keysearcher::builtin_metal_provider(), std::nullopt, {}},
     });
 #endif
 #ifdef KEYSEARCHER_HAVE_DYNAMIC_GPU_PROVIDERS
