@@ -167,6 +167,22 @@ public:
             if (provider_index >= devices.count) {
                 throw std::out_of_range("Metal provider device index is invalid");
             }
+            if (variant_.key_plane_storage ==
+                    KeyPlaneStorage::threadgroup_row_major &&
+                (variant_.thread_group_size != 128U ||
+                 variant_.kernel_inputs != KernelInputs::thread_local_copy ||
+                 variant_.round_state_storage != RoundStateStorage::baseline)) {
+                throw std::invalid_argument(
+                    "Metal threadgroup key planes require the WG128 "
+                    "baseline-state kernel with thread-local inputs");
+            }
+            if (variant_.round_state_storage == RoundStateStorage::compact &&
+                (variant_.key_plane_storage != KeyPlaneStorage::thread_private ||
+                 variant_.kernel_inputs != KernelInputs::thread_local_copy)) {
+                throw std::invalid_argument(
+                    "Metal compact round state requires private key planes "
+                    "and thread-local inputs");
+            }
             device_ = devices[provider_index];
             family_ = apple_family(device_);
             command_queue_ = [device_ newCommandQueue];
@@ -184,7 +200,17 @@ public:
                                          text(error.localizedDescription));
             }
             NSString* function_name;
-            if (variant_.kernel_inputs == KernelInputs::constant_views) {
+            if (variant_.key_plane_storage ==
+                    KeyPlaneStorage::threadgroup_row_major) {
+                function_name = family_ >= 8U
+                    ? @"keysearcher_metal_search_apple8_threadgroup_keys"
+                    : @"keysearcher_metal_search_apple7_threadgroup_keys";
+            } else if (variant_.round_state_storage ==
+                       RoundStateStorage::compact) {
+                function_name = family_ >= 8U
+                    ? @"keysearcher_metal_search_apple8_compact_state"
+                    : @"keysearcher_metal_search_apple7_compact_state";
+            } else if (variant_.kernel_inputs == KernelInputs::constant_views) {
                 function_name = family_ >= 8U
                     ? @"keysearcher_metal_search_apple8_constant_inputs"
                     : @"keysearcher_metal_search_apple7_constant_inputs";
@@ -222,6 +248,15 @@ public:
                 variant_.thread_group_size % pipeline_.threadExecutionWidth != 0U) {
                 throw std::runtime_error(
                     "Metal performance variant has an unsupported thread-group size");
+            }
+            if (variant_.key_plane_storage ==
+                    KeyPlaneStorage::threadgroup_row_major &&
+                pipeline_.staticThreadgroupMemoryLength +
+                        kThreadgroupKeyPlaneBytes >
+                    device_.maxThreadgroupMemoryLength) {
+                throw std::runtime_error(
+                    "Metal device has insufficient threadgroup memory for "
+                    "row-major key planes");
             }
 
             pair_choices_ = make_buffer_with_bytes(
@@ -407,6 +442,11 @@ private:
             [encoder setBuffer:matches_ offset:0 atIndex:6];
             const std::uint32_t record_count = static_cast<std::uint32_t>(work.size());
             [encoder setBytes:&record_count length:sizeof(record_count) atIndex:7];
+            if (variant_.key_plane_storage ==
+                    KeyPlaneStorage::threadgroup_row_major) {
+                [encoder setThreadgroupMemoryLength:kThreadgroupKeyPlaneBytes
+                                            atIndex:0];
+            }
             [encoder dispatchThreads:MTLSizeMake(
                                          work.size() * kWorkItemsPerRecord,
                                          1U, 1U)
