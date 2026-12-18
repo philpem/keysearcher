@@ -39,6 +39,19 @@ jobs:
       - name: Build portable reference CPU
         if: runner.os == 'Linux'
         run: cmake --build build-portable --target keysearcher_cpu
+      - name: Configure C++20 worker-state compatibility
+        if: runner.os == 'Linux'
+        run: >-
+          cmake -S . -B build-cxx20
+          -DCMAKE_CXX_STANDARD=20
+          -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
+      - name: Test C++20 worker-state compatibility
+        if: runner.os == 'Linux'
+        run: |
+          cmake --build build-cxx20 --target keysearcher_worker_state_tests
+          ctest --test-dir build-cxx20 --output-on-failure \
+            -R '^keysearcher_worker_state$'
       - name: Prepare Windows vcpkg binary cache
         if: runner.os == 'Windows'
         shell: pwsh
