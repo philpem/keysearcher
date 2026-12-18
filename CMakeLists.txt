@@ -647,6 +647,12 @@ if(BUILD_TESTING)
         keysearcher_gpu_core
     )
     keysearcher_enable_warnings(keysearcher_gpu_bitslice_tests)
+    if(MSVC)
+        # Constant truth-table template instantiations intentionally eliminate
+        # branches in the verifier. MSVC reports those specializations as
+        # unreachable even though the generic implementation is exercised.
+        target_compile_options(keysearcher_gpu_bitslice_tests PRIVATE /wd4702)
+    endif()
     add_test(NAME keysearcher_gpu_bitslice COMMAND keysearcher_gpu_bitslice_tests)
 
     add_executable(keysearcher_gpu_fibre_schedule_tests
