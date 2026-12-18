@@ -131,6 +131,7 @@ if(KEYSEARCHER_BUILD_METAL)
                 -o "${KEYSEARCHER_METAL_AIR}"
         DEPENDS
             src/metal/kernel.metal
+            src/metal/ternary.hpp
             src/gpu/bitslice_core.hpp
             src/gpu/bitslice_sbox_networks.inc
             src/gpu/bitslice_composite_sbox_networks.inc
@@ -794,6 +795,17 @@ if(BUILD_TESTING)
     keysearcher_enable_warnings(keysearcher_gpu_fibre_schedule_tests)
     add_test(NAME keysearcher_gpu_fibre_schedule
              COMMAND keysearcher_gpu_fibre_schedule_tests)
+
+    add_executable(keysearcher_metal_ternary_tests
+        tests/metal_ternary_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_ternary_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_ternary_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    keysearcher_enable_warnings(keysearcher_metal_ternary_tests)
+    add_test(NAME keysearcher_metal_ternary
+             COMMAND keysearcher_metal_ternary_tests)
 
     if(KEYSEARCHER_BUILD_METAL)
         add_executable(keysearcher_metal_kernel_tests

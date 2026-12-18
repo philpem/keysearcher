@@ -27,7 +27,9 @@
 namespace keysearcher::metal_backend {
 namespace {
 
-constexpr std::size_t kWorkCapacity = 64U;
+/* The M1 Max sweep peaked at 512 records per command buffer. This remains a
+ * host batching choice rather than part of the shared fibre scheduler. */
+constexpr std::size_t kWorkCapacity = 512U;
 constexpr std::size_t kWorkItemsPerRecord = 128U;
 constexpr NSUInteger kThreadGroupSize = 128U;
 
@@ -214,8 +216,8 @@ public:
                 device_, static_cast<NSUInteger>(gpu::kFibreMatchCapacity) *
                              sizeof(gpu::FibreMatch),
                 "allocate Metal matches");
-            fingerprint_ = "metal-bitslice-v1.apple" +
-                std::to_string(family_) + ".private128";
+            fingerprint_ = "metal-bitslice-v2.apple" +
+                std::to_string(family_) + ".private128.batch512.ternary59";
         }
     }
 

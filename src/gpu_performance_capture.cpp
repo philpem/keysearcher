@@ -1,11 +1,12 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Provider-neutral offline GPU performance evidence capture. Variants are
- * qualified independently, then benchmarked in a balanced interleaved order
- * so temperature and clock drift do not systematically favour one variant.
+ * Provider-neutral offline GPU performance capture. Normal evidence capture
+ * qualifies each variant independently; quick optimization benchmarks skip
+ * qualification. Both modes benchmark in a balanced interleaved order so
+ * temperature and clock drift do not systematically favour one variant.
  * Records are flushed as produced so a later driver failure preserves the
- * evidence already gathered.
+ * results already gathered.
  */
 #include "gpu_performance_capture.hpp"
 
@@ -28,8 +29,17 @@
 namespace keysearcher::worker {
 namespace {
 
-constexpr unsigned kWarmupCount = 2U;
-constexpr unsigned kSampleCount = 20U;
+struct CapturePolicy {
+    const char* mode;
+    unsigned warmup_count;
+    unsigned sample_count;
+    bool qualify_variants;
+};
+
+constexpr CapturePolicy kQualificationPolicy{
+    "qualification", 2U, 20U, true};
+constexpr CapturePolicy kBenchmarkPolicy{
+    "benchmark", 1U, 5U, false};
 
 class QualificationProgress {
 public:
@@ -205,21 +215,11 @@ void write_identity(std::ostream& output, const VariantCapture& capture)
     write_resources(output, capture.prefix, capture.description.resources);
 }
 
-void qualify_variant(OperatorLog& log, std::ostream& output,
-                     const ExecutorSpec& executor,
-                     const GpuProviderRegistry& providers,
-                     VariantCapture& capture)
+void create_variant_backend(std::ostream& output,
+                            const ExecutorSpec& executor,
+                            const GpuProviderRegistry& providers,
+                            VariantCapture& capture)
 {
-    constexpr unsigned kSmokeVectors = kBackendSmokeSelfTestVectorCount;
-    constexpr unsigned kRandomizedVectors =
-        kBackendRandomizedSelfTestVectorCount;
-    constexpr unsigned kTotalVectors = kSmokeVectors + kRandomizedVectors;
-    DelayedProgress progress(
-        log, capture.context, "GPU performance qualification");
-    BackendOperationWatchdog watchdog(
-        log, capture.context, "GPU performance qualification");
-    progress.update(0U, kTotalVectors);
-
     capture.backend = providers.make_performance_backend(
         *executor.gpu_device, capture.description.id);
     write_performance_log_field(
@@ -232,6 +232,20 @@ void qualify_variant(OperatorLog& log, std::ostream& output,
         capture.backend->configuration_fingerprint());
     write_telemetry(output, capture.prefix + "telemetry.initial.",
                     *capture.backend);
+}
+
+void qualify_variant(OperatorLog& log, std::ostream& output,
+                     const ExecutorSpec& executor, VariantCapture& capture)
+{
+    constexpr unsigned kSmokeVectors = kBackendSmokeSelfTestVectorCount;
+    constexpr unsigned kRandomizedVectors =
+        kBackendRandomizedSelfTestVectorCount;
+    constexpr unsigned kTotalVectors = kSmokeVectors + kRandomizedVectors;
+    DelayedProgress progress(
+        log, capture.context, "GPU performance qualification");
+    BackendOperationWatchdog watchdog(
+        log, capture.context, "GPU performance qualification");
+    progress.update(0U, kTotalVectors);
 
     const QualificationProgress smoke_progress(
         progress, watchdog, 0U, kSmokeVectors, kTotalVectors);
@@ -398,6 +412,7 @@ bool capture_device(OperatorLog& log, std::ostream& output,
                     const std::string& prefix, const ExecutorSpec& executor,
                     const ExecutorPresentation& presentation,
                     const GpuProviderRegistry& providers,
+                    const CapturePolicy& policy,
                     std::uint64_t& experimental_failures)
 {
     if (!executor.gpu_device) {
@@ -430,10 +445,18 @@ bool capture_device(OperatorLog& log, std::ostream& output,
             production = &capture;
         }
         try {
-            qualify_variant(log, output, executor, providers, capture);
+            create_variant_backend(output, executor, providers, capture);
+            if (policy.qualify_variants) {
+                qualify_variant(log, output, executor, capture);
+            } else {
+                write_performance_log_field(
+                    output, capture.prefix + "qualification", "skipped");
+            }
         } catch (const std::exception& error) {
-            write_performance_log_field(
-                output, capture.prefix + "correctness", "fail");
+            if (policy.qualify_variants) {
+                write_performance_log_field(
+                    output, capture.prefix + "correctness", "fail");
+            }
             fail_variant(log, output, capture, error);
         }
     }
@@ -443,9 +466,9 @@ bool capture_device(OperatorLog& log, std::ostream& output,
     }
 
     run_rounds(log, output, presentation.display_name, captures,
-               kWarmupCount, true);
+               policy.warmup_count, true);
     run_rounds(log, output, presentation.display_name, captures,
-               kSampleCount, false);
+               policy.sample_count, false);
 
     for (VariantCapture& capture : captures) {
         if (!capture.backend) {
@@ -488,13 +511,11 @@ bool capture_device(OperatorLog& log, std::ostream& output,
     return production->passed;
 }
 
-}  // namespace
-
-bool capture_gpu_performance(
+bool capture_gpu_performance_with_policy(
     OperatorLog& log, const std::filesystem::path& output_path,
     const std::vector<ExecutorSpec>& executors,
     const std::vector<DiscoveredGpu>& discovered_gpus,
-    const GpuProviderRegistry& gpu_providers)
+    const GpuProviderRegistry& gpu_providers, const CapturePolicy& policy)
 {
     std::ofstream output(output_path, std::ios::out | std::ios::trunc);
     if (!output) {
@@ -506,10 +527,11 @@ bool capture_gpu_performance(
                                 "keysearcher-gpu-performance-v2");
     write_performance_log_field(output, "worker_version", kWorkerVersion);
     write_performance_log_field(output, "source_revision", kSourceRevision);
+    write_performance_log_field(output, "mode", policy.mode);
     write_performance_log_field(output, "warmup_count",
-                                static_cast<std::uint64_t>(kWarmupCount));
+                                static_cast<std::uint64_t>(policy.warmup_count));
     write_performance_log_field(output, "sample_count",
-                                static_cast<std::uint64_t>(kSampleCount));
+                                static_cast<std::uint64_t>(policy.sample_count));
     write_performance_log_field(output, "sample_order", "balanced-interleaved");
 
     bool production_passed = true;
@@ -551,7 +573,7 @@ bool capture_gpu_performance(
             profile.maximum_candidates);
         production_passed = capture_device(
             log, output, prefix, executor, presentation, gpu_providers,
-            experimental_failures) && production_passed;
+            policy, experimental_failures) && production_passed;
     }
     write_performance_log_field(output, "experimental_failure_count",
                                 experimental_failures);
@@ -559,6 +581,30 @@ bool capture_gpu_performance(
                                 production_passed ? "pass" : "fail");
     log.status("GPU performance log written to " + output_path.string());
     return production_passed;
+}
+
+}  // namespace
+
+bool capture_gpu_performance(
+    OperatorLog& log, const std::filesystem::path& output_path,
+    const std::vector<ExecutorSpec>& executors,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers)
+{
+    return capture_gpu_performance_with_policy(
+        log, output_path, executors, discovered_gpus, gpu_providers,
+        kQualificationPolicy);
+}
+
+bool capture_gpu_benchmark(
+    OperatorLog& log, const std::filesystem::path& output_path,
+    const std::vector<ExecutorSpec>& executors,
+    const std::vector<DiscoveredGpu>& discovered_gpus,
+    const GpuProviderRegistry& gpu_providers)
+{
+    return capture_gpu_performance_with_policy(
+        log, output_path, executors, discovered_gpus, gpu_providers,
+        kBenchmarkPolicy);
 }
 
 }  // namespace keysearcher::worker

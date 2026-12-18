@@ -94,6 +94,7 @@ def expect_information_options(executable: str, expected_version: str) -> None:
         "--cpu-priority",
         "--gpu-duty-cycle",
         "--gpu-performance-log",
+        "--gpu-benchmark",
         "--self-test",
     ):
         if expected not in help_result.stdout:
@@ -175,6 +176,21 @@ def main() -> int:
         executable,
         ["--gpu-performance-log", "result.log", "--no-gpus"],
         "--gpu-performance-log cannot be combined with --no-gpus",
+    )
+    expect_rejected(
+        executable,
+        ["--gpu-benchmark", "result.log", "--no-gpus"],
+        "--gpu-benchmark cannot be combined with --no-gpus",
+    )
+    expect_rejected(
+        executable,
+        [
+            "--gpu-performance-log",
+            "qualified.log",
+            "--gpu-benchmark",
+            "quick.log",
+        ],
+        "--gpu-performance-log and --gpu-benchmark cannot be combined",
     )
     expect_rejected(
         executable,

@@ -25,6 +25,7 @@ namespace {
 
 using keysearcher::worker::OfflineTestMode;
 using keysearcher::worker::Options;
+using keysearcher::worker::capture_gpu_benchmark;
 using keysearcher::worker::capture_gpu_performance;
 using keysearcher::worker::discover_gpu_providers;
 using keysearcher::worker::run_field_diagnostics;
@@ -102,6 +103,13 @@ int main(int argc, char** argv)
         if (!options.gpu_performance_log_path.empty()) {
             return capture_gpu_performance(
                        log, options.gpu_performance_log_path, executor_specs,
+                       discovered_gpus, gpu_providers)
+                       ? EXIT_SUCCESS
+                       : EXIT_FAILURE;
+        }
+        if (!options.gpu_benchmark_path.empty()) {
+            return capture_gpu_benchmark(
+                       log, options.gpu_benchmark_path, executor_specs,
                        discovered_gpus, gpu_providers)
                        ? EXIT_SUCCESS
                        : EXIT_FAILURE;

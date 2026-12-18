@@ -59,6 +59,7 @@ struct Options {
     bool once = false;
     std::filesystem::path diagnostic_bundle_path;
     std::filesystem::path gpu_performance_log_path;
+    std::filesystem::path gpu_benchmark_path;
     std::string artifact_sha256;
 };
 

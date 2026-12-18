@@ -228,6 +228,12 @@ win this diagnostic.
   --gpu-performance-log keysearcher-gpu-performance.log
 ```
 
+During kernel optimization, `--gpu-benchmark FILE` runs the same balanced,
+interleaved v2 capture with one warmup and five measured samples, but skips the
+fixed and randomized correctness qualification. The log records
+`mode=benchmark` and marks each variant `qualification=skipped`; it is timing
+evidence only and must not be used to qualify a backend or release.
+
 Use `--gpu STABLE-ID` as well when a machine has several GPUs and only one
 should be tested. Each completed field is flushed immediately, so the partial
 log remains useful if a later sample encounters a driver or device failure.

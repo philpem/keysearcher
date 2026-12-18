@@ -142,6 +142,7 @@ bool option_requires_value(std::string_view argument)
            argument == "--qualification-cpu-implementation" ||
            argument == "--diagnostic-bundle" ||
            argument == "--gpu-performance-log" ||
+           argument == "--gpu-benchmark" ||
            argument == "--hip-performance-log" ||
            argument == "--artifact-sha256";
 }
@@ -200,6 +201,12 @@ Options parse_options(int argc, char** argv)
                         "GPU performance log option was specified more than once");
                 }
                 options.gpu_performance_log_path = value;
+            } else if (argument == "--gpu-benchmark") {
+                if (!options.gpu_benchmark_path.empty()) {
+                    throw std::invalid_argument(
+                        "GPU benchmark option was specified more than once");
+                }
+                options.gpu_benchmark_path = value;
             } else if (argument == "--artifact-sha256") {
                 options.artifact_sha256 = value;
             } else if (argument == "--gpus") {
@@ -288,13 +295,21 @@ Options parse_options(int argc, char** argv)
     const bool diagnostic_mode = !options.diagnostic_bundle_path.empty();
     const bool gpu_performance_mode =
         !options.gpu_performance_log_path.empty();
+    const bool gpu_benchmark_mode = !options.gpu_benchmark_path.empty();
+    const bool gpu_capture_mode =
+        gpu_performance_mode || gpu_benchmark_mode;
     if (has_state_file && has_state_directory) {
         throw std::invalid_argument(
             "--state and --state-dir cannot be combined; choose one state location");
     }
-    if (diagnostic_mode && gpu_performance_mode) {
+    if (gpu_performance_mode && gpu_benchmark_mode) {
         throw std::invalid_argument(
-            "--diagnostic-bundle cannot be combined with --gpu-performance-log");
+            "--gpu-performance-log and --gpu-benchmark cannot be combined");
+    }
+    if (diagnostic_mode && gpu_capture_mode) {
+        throw std::invalid_argument(
+            "--diagnostic-bundle cannot be combined with GPU performance "
+            "capture or benchmark options");
     }
     if (diagnostic_mode) {
         if (options.artifact_sha256.empty()) {
@@ -324,7 +339,10 @@ Options parse_options(int argc, char** argv)
         throw std::invalid_argument(
             "--artifact-sha256 requires --diagnostic-bundle");
     }
-    if (gpu_performance_mode) {
+    if (gpu_capture_mode) {
+        const char* option_name = gpu_performance_mode
+            ? "--gpu-performance-log"
+            : "--gpu-benchmark";
         if (!options.server.empty() || has_state_file || has_state_directory ||
             options.register_only || options.once || options.list_devices ||
             options.offline_test != OfflineTestMode::none ||
@@ -333,16 +351,19 @@ Options parse_options(int argc, char** argv)
             !options.qualification_backend.empty() ||
             options.qualification_cpu_implementation) {
             throw std::invalid_argument(
-                "--gpu-performance-log is an offline GPU mode and cannot be "
-                "combined with campaign, CPU, FPGA, qualification or listing options");
+                std::string(option_name) +
+                " is an offline GPU mode and cannot be combined with campaign, "
+                "CPU, FPGA, qualification or listing options");
         }
         if (options.gpu_option_mode == GpuOptionMode::disabled) {
             throw std::invalid_argument(
-                "--gpu-performance-log cannot be combined with --no-gpus");
+                std::string(option_name) +
+                " cannot be combined with --no-gpus");
         }
         if (options.executor_selection.gpu_duty_cycle_percent != 100U) {
             throw std::invalid_argument(
-                "--gpu-performance-log requires a 100% GPU duty cycle");
+                std::string(option_name) +
+                " requires a 100% GPU duty cycle");
         }
         options.executor_selection.enable_cpu = false;
         options.executor_selection.enable_gpus = true;
@@ -445,7 +466,7 @@ Options parse_options(int argc, char** argv)
     }
     const bool campaign_mode = !options.list_devices &&
                                options.offline_test == OfflineTestMode::none &&
-                               !diagnostic_mode && !gpu_performance_mode;
+                               !diagnostic_mode && !gpu_capture_mode;
     if (campaign_mode) {
         if (options.server.empty()) {
             options.server = kDefaultServer;
@@ -496,6 +517,7 @@ void print_help(std::ostream& output)
         "  --self-test                    Run human-readable offline tests\n"
         "  --self-test-json               Emit offline test JSON\n"
         "  --gpu-performance-log FILE     Qualify and benchmark GPU variants\n"
+        "  --gpu-benchmark FILE           Quickly benchmark without qualification\n"
         "\n"
         "See https://github.com/philpem/keysearcher for advanced qualification\n"
         "and field-diagnostic options.\n";

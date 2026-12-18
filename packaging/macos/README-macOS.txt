@@ -23,6 +23,14 @@ Exit status 0 means all four Metal vectors matched the portable CMD05
 reference. Exit status 77 means no usable Metal device was available and is
 not qualification evidence. Any other non-zero status is a test failure.
 
+Capture a short optimization benchmark after the smoke test passes:
+
+    ./keysearcher_worker --gpu-benchmark metal-benchmark.log
+
+This uses one warmup and five measured samples. It deliberately skips the
+correctness vectors, so the resulting log is timing evidence only and must not
+be used to qualify a backend or release.
+
 If Gatekeeper quarantines this non-notarized test build, first verify the
 archive checksum published beside the artifact. You can then approve the
 binary in System Settings > Privacy & Security, or remove quarantine from this

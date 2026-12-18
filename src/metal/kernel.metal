@@ -10,6 +10,8 @@
  */
 #include <metal_stdlib>
 
+#include "metal/ternary.hpp"
+
 using namespace metal;
 
 #define KEYSEARCHER_GPU_DEVICE_INLINE inline
@@ -30,24 +32,7 @@ struct MetalBitslicePrimitive {
     template <gpu::FixedUInt8 TruthTable>
     static inline Word ternary(Word input2, Word input1, Word input0)
     {
-        Word result = 0U;
-        if ((TruthTable & 0x01U) != 0U)
-            result |= ~input2 & ~input1 & ~input0;
-        if ((TruthTable & 0x02U) != 0U)
-            result |= ~input2 & ~input1 & input0;
-        if ((TruthTable & 0x04U) != 0U)
-            result |= ~input2 & input1 & ~input0;
-        if ((TruthTable & 0x08U) != 0U)
-            result |= ~input2 & input1 & input0;
-        if ((TruthTable & 0x10U) != 0U)
-            result |= input2 & ~input1 & ~input0;
-        if ((TruthTable & 0x20U) != 0U)
-            result |= input2 & ~input1 & input0;
-        if ((TruthTable & 0x40U) != 0U)
-            result |= input2 & input1 & ~input0;
-        if ((TruthTable & 0x80U) != 0U)
-            result |= input2 & input1 & input0;
-        return result;
+        return ternary_expression<TruthTable>(input2, input1, input0);
     }
 };
 
@@ -126,7 +111,7 @@ static inline void search_thread(
     }
 }
 
-kernel void keysearcher_metal_search_apple7(
+extern "C" kernel void keysearcher_metal_search_apple7(
     device const gpu::FibreWork* work [[buffer(0)]],
     device const gpu::FixedUInt16* pair_choices [[buffer(1)]],
     constant const gpu::FixedUInt8* round_rotations [[buffer(2)]],
@@ -141,7 +126,7 @@ kernel void keysearcher_metal_search_apple7(
                   match_count, matches, record_count, global_index);
 }
 
-kernel void keysearcher_metal_search_apple8(
+extern "C" kernel void keysearcher_metal_search_apple8(
     device const gpu::FibreWork* work [[buffer(0)]],
     device const gpu::FixedUInt16* pair_choices [[buffer(1)]],
     constant const gpu::FixedUInt8* round_rotations [[buffer(2)]],
