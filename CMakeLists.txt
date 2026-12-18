@@ -87,16 +87,26 @@ endif()
 
 function(keysearcher_enable_warnings target)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4)
+        target_compile_options(${target} PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:/W4>
+        )
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE /WX)
+            target_compile_options(${target} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:/WX>
+            )
         endif()
     else()
         target_compile_options(${target} PRIVATE
-            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+            $<$<COMPILE_LANGUAGE:CXX>:-Wall>
+            $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+            $<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>
+            $<$<COMPILE_LANGUAGE:CXX>:-Wconversion>
+            $<$<COMPILE_LANGUAGE:CXX>:-Wsign-conversion>
         )
         if(KEYSEARCHER_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE -Werror)
+            target_compile_options(${target} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:-Werror>
+            )
         endif()
     endif()
 endfunction()
@@ -617,6 +627,7 @@ if(KEYSEARCHER_BUILD_CUDA)
         keysearcher_gpu_provider_adapter
     )
     target_link_libraries(keysearcher_cuda PRIVATE ${CMAKE_DL_LIBS})
+    keysearcher_enable_warnings(keysearcher_cuda)
 
     # The diagnostic CLI calls into the engine already compiled for the worker
     # library. This avoids a second, expensive NVCC pass over the same kernels.
@@ -626,6 +637,7 @@ if(KEYSEARCHER_BUILD_CUDA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(keysearcher_cuda_fibre PRIVATE keysearcher_cuda)
+    keysearcher_enable_warnings(keysearcher_cuda_fibre)
     if(KEYSEARCHER_WARNINGS_AS_ERRORS)
         foreach(cuda_target IN ITEMS keysearcher_cuda keysearcher_cuda_fibre)
             target_compile_options(${cuda_target} PRIVATE
