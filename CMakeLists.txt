@@ -333,6 +333,11 @@ add_library(keysearcher_reference_shared SHARED
 add_library(keysearcher::reference_shared ALIAS keysearcher_reference_shared)
 set_target_properties(keysearcher_reference_shared PROPERTIES
     OUTPUT_NAME keysearcher_reference
+    # A Windows DLL and a static library both use .lib for their link-time
+    # artifact. Keep the DLL's import library distinct so it cannot overwrite
+    # the static reference library and silently make the worker depend on the
+    # DLL at runtime.
+    ARCHIVE_OUTPUT_NAME keysearcher_reference_shared
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 

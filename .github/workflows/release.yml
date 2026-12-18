@@ -312,8 +312,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'dumpbin dependency inspection failed' }
           $dependencies | Set-Content -Encoding ascii `
             "$packageDirectory/DEPENDENCIES.txt"
-          if ($dependencies -match '(libcurl|sqlite3|libssl|libcrypto).*\.dll') {
-            throw 'Windows worker unexpectedly depends on a bundled runtime DLL'
+          if ($dependencies -match `
+              '(keysearcher|libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+            throw 'Windows worker unexpectedly depends on a non-system runtime DLL'
           }
           $archive = "dist/release/$packageName.zip"
           Compress-Archive -Path $packageDirectory -DestinationPath $archive
