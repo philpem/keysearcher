@@ -6,12 +6,14 @@
  * group/ordinal mapping without requiring a GPU device.
  */
 #include "gpu/fibre_schedule.hpp"
+#include "metal/performance_variants.hpp"
 
 #include <keysearcher/cmd05.hpp>
 
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -47,6 +49,34 @@ bool check_group(std::uint64_t group, std::uint32_t maximum)
     return true;
 }
 
+bool check_metal_performance_workload()
+{
+    using namespace keysearcher;
+    using namespace keysearcher::metal_backend;
+    const std::uint64_t group = gpu::canonical_group_number(
+        kPerformanceBenchmarkSum, kPerformanceBenchmarkSum,
+        kPerformanceBenchmarkSum, 0U);
+    const gpu::FibreDomain domain =
+        gpu::build_fibre_domain(gpu::full_byte_positions());
+    gpu::FibreWorkSource source(domain, group, 1U);
+    std::uint64_t candidates = 0U;
+    std::uint32_t records = 0U;
+    gpu::FibreWork work{};
+    while (source.next(&work, std::numeric_limits<std::uint32_t>::max())) {
+        candidates += work.candidate_count;
+        ++records;
+    }
+    if (candidates != kPerformanceBenchmarkCandidates ||
+        records != kPerformanceBenchmarkWorkRecords) {
+        std::cerr << "Metal performance workload produced " << candidates
+                  << " candidates in " << records << " records; expected "
+                  << kPerformanceBenchmarkCandidates << " in "
+                  << kPerformanceBenchmarkWorkRecords << " records\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -58,7 +88,7 @@ int main()
         keysearcher::cmd05::kCanonicalGroupCount - 1U;
     if (!check_group(0U, 1U) || !check_group(kKnownGroup, 37U) ||
         !check_group(kLargestGroup, 4096U) ||
-        !check_group(final_group, 1U)) {
+        !check_group(final_group, 1U) || !check_metal_performance_workload()) {
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
