@@ -76,9 +76,9 @@ checks its runtime-library boundary, starts it without loader overrides, and
 emits a SHA-256 checksum, third-party licences and an SPDX software bill of
 materials.
 
-The release targets glibc 2.35 or later and NVIDIA compute capabilities 7.5,
-8.6 and 8.9. CUDA absence or driver incompatibility is a warning rather than a
-startup failure. TLS certificate validation uses the host CA bundle at
+The release targets glibc 2.35 or later and NVIDIA compute capabilities 6.1,
+7.5, 8.6 and 8.9. CUDA absence or driver incompatibility is a warning rather
+than a startup failure. TLS certificate validation uses the host CA bundle at
 `/etc/ssl/certs/ca-certificates.crt`.
 
 Pull requests build and verify the same release recipe. A push or merge to
