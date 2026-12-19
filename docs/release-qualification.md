@@ -172,7 +172,7 @@ python3 scripts/qualify-release.py "$package.tar.gz" \
   --report "$package.cuda.qualification.json"
 
 python3 scripts/qualify-release.py "$package.tar.gz" \
-  --backend-kind fpga --runtime-label protocol-v3-build-0002000b \
+  --backend-kind fpga --runtime-label protocol-v3-build-00020015 \
   --fpga qualification=uart:/dev/ttyUSB0 \
   --report "$package.fpga.qualification.json"
 ```
@@ -181,7 +181,7 @@ Inspect each local report. All three runs must finish with `status: pass` and
 `qualification_state: hardware-conformance-tested`, name the same archive
 digest, source revision, `core-linux-x86_64` profile and worker version, and
 complete the default 600-second soak. The FPGA run must identify production
-build `0002000B` with its five-tile, 400-lane protocol-v3 capability. Treat any
+build `00020015` with its four-tile, 304-lane protocol-v3 capability. Treat any
 unexpected skip, warning or configuration difference as a failed release check.
 
 The reports are local diagnostics for the release engineer. Do not upload them
