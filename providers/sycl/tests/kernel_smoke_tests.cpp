@@ -1,10 +1,11 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Execute the production SYCL search kernel on the process-selected device and
- * compare complete small fibres with the portable reference. CI selects
- * oneAPI's CPU OpenCL device; Intel Level Zero hardware can run the same
- * executable.
+ * Execute the production SYCL kernel's SLM layout and work-group geometry on
+ * the process-selected device, then compare complete small fibres with the
+ * portable reference. CI selects oneAPI's CPU OpenCL runtime, which rejects
+ * the production kernel's GPU-only automatic GRF option; Intel Level Zero
+ * hardware can run the same executable with an explicit kernel variant.
  */
 #include "engine.hpp"
 #include "gpu_kernel_smoke.hpp"
@@ -109,6 +110,6 @@ int main()
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;
     }
-    std::cout << "SYCL production-kernel smoke tests passed\n";
+    std::cout << "SYCL production-layout kernel smoke tests passed\n";
     return EXIT_SUCCESS;
 }

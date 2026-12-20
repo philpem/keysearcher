@@ -260,14 +260,23 @@ private:
     Value* pointer_;
 };
 
+template <bool AutomaticGrf>
 class PrivateFibreSearchKernel;
-template <std::uint32_t WorkGroupSize>
+template <std::uint32_t WorkGroupSize, bool AutomaticGrf>
 class LocalFibreSearchKernel;
 
-constexpr std::array<PerformanceVariant, 4> kPerformanceVariants{{
-    {KernelVariant::production_private_128,
-     "production-private-wg128", "Private key planes, work-group 128",
-     128U, true},
+constexpr std::array<PerformanceVariant, 6> kPerformanceVariants{{
+    {KernelVariant::production_slm_plane_major_64_auto_grf,
+     "slm-plane-major-wg64-auto-grf",
+     "Plane-major local key planes, work-group 64, automatic GRF",
+     64U, true},
+    {KernelVariant::private_128,
+     "private-wg128", "Private key planes, work-group 128",
+     128U, false},
+    {KernelVariant::private_128_auto_grf,
+     "private-wg128-auto-grf",
+     "Private key planes, work-group 128, automatic GRF",
+     128U, false},
     {KernelVariant::slm_plane_major_64,
      "slm-plane-major-wg64", "Plane-major local key planes, work-group 64",
      64U, false},
@@ -291,7 +300,8 @@ const PerformanceVariant& variant_configuration(KernelVariant variant)
 
 std::size_t required_local_memory(const PerformanceVariant& variant)
 {
-    if (variant.kernel == KernelVariant::production_private_128) {
+    if (variant.kernel == KernelVariant::private_128 ||
+        variant.kernel == KernelVariant::private_128_auto_grf) {
         return 0U;
     }
     return 56U * variant.work_group_size * sizeof(std::uint32_t);
@@ -392,8 +402,30 @@ void search_fibre_segment(const FibreKernelInputs& inputs,
     }
 }
 
+/* Automatic GRF selection is a per-kernel Intel extension. Keeping it on the
+ * operation object avoids a process-wide compiler setting and lets the
+ * performance sidecar compare otherwise identical default- and automatic-GRF
+ * kernels in one binary. On current Battlemage compilers, automatic selection
+ * can trade some hardware threads for enough registers to avoid costly spills. */
+template <bool AutomaticGrf>
+auto register_properties()
+{
+    if constexpr (AutomaticGrf) {
+        return sycl::ext::oneapi::experimental::properties{
+            sycl::ext::intel::experimental::grf_size_automatic};
+    } else {
+        return sycl::ext::oneapi::experimental::properties{};
+    }
+}
+
+template <bool AutomaticGrf>
 struct PrivateFibreSearchOperation {
     FibreKernelInputs inputs;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const
+    {
+        return register_properties<AutomaticGrf>();
+    }
 
     /* One work-item owns one 32-candidate segment. A fixed group of 128
      * work-items therefore covers the scheduler's largest 4096-candidate
@@ -406,10 +438,15 @@ struct PrivateFibreSearchOperation {
     }
 };
 
-template <std::uint32_t WorkGroupSize>
+template <std::uint32_t WorkGroupSize, bool AutomaticGrf>
 struct LocalFibreSearchOperation {
     FibreKernelInputs inputs;
     sycl::local_accessor<std::uint32_t, 1> key_plane_storage;
+
+    auto get(sycl::ext::oneapi::experimental::properties_tag) const
+    {
+        return register_properties<AutomaticGrf>();
+    }
 
     void operator()(sycl::nd_item<1> item) const
     {
@@ -420,6 +457,7 @@ struct LocalFibreSearchOperation {
     }
 };
 
+template <bool AutomaticGrf>
 class PrivateFibreCommandGroup {
 public:
     PrivateFibreCommandGroup(FibreKernelInputs inputs, std::size_t global_size)
@@ -429,9 +467,9 @@ public:
 
     void operator()(sycl::handler& handler) const
     {
-        handler.parallel_for<PrivateFibreSearchKernel>(
+        handler.parallel_for<PrivateFibreSearchKernel<AutomaticGrf>>(
             sycl::nd_range<1>(global_size_, 128U),
-            PrivateFibreSearchOperation{inputs_});
+            PrivateFibreSearchOperation<AutomaticGrf>{inputs_});
     }
 
 private:
@@ -439,7 +477,7 @@ private:
     std::size_t global_size_;
 };
 
-template <std::uint32_t WorkGroupSize>
+template <std::uint32_t WorkGroupSize, bool AutomaticGrf>
 class LocalFibreCommandGroup {
 public:
     LocalFibreCommandGroup(FibreKernelInputs inputs, std::size_t global_size)
@@ -451,9 +489,10 @@ public:
     {
         sycl::local_accessor<std::uint32_t, 1> key_plane_storage(
             sycl::range<1>(56U * WorkGroupSize), handler);
-        handler.parallel_for<LocalFibreSearchKernel<WorkGroupSize>>(
+        handler.parallel_for<
+            LocalFibreSearchKernel<WorkGroupSize, AutomaticGrf>>(
             sycl::nd_range<1>(global_size_, WorkGroupSize),
-            LocalFibreSearchOperation<WorkGroupSize>{
+            LocalFibreSearchOperation<WorkGroupSize, AutomaticGrf>{
                 inputs_, key_plane_storage});
     }
 
@@ -469,7 +508,7 @@ std::size_t round_up(std::size_t value, std::size_t alignment)
 
 }  // namespace
 
-const std::array<PerformanceVariant, 4>& performance_variants() noexcept
+const std::array<PerformanceVariant, 6>& performance_variants() noexcept
 {
     return kPerformanceVariants;
 }
@@ -771,17 +810,29 @@ private:
         const std::size_t global_size = round_up(
             inputs.logical_work_items, variant_.work_group_size);
         switch (variant_.kernel) {
-        case KernelVariant::production_private_128:
-            queue_.submit(PrivateFibreCommandGroup(inputs, global_size));
+        case KernelVariant::production_slm_plane_major_64_auto_grf:
+            queue_.submit(
+                LocalFibreCommandGroup<64U, true>(inputs, global_size));
+            break;
+        case KernelVariant::private_128:
+            queue_.submit(
+                PrivateFibreCommandGroup<false>(inputs, global_size));
+            break;
+        case KernelVariant::private_128_auto_grf:
+            queue_.submit(
+                PrivateFibreCommandGroup<true>(inputs, global_size));
             break;
         case KernelVariant::slm_plane_major_64:
-            queue_.submit(LocalFibreCommandGroup<64U>(inputs, global_size));
+            queue_.submit(
+                LocalFibreCommandGroup<64U, false>(inputs, global_size));
             break;
         case KernelVariant::slm_plane_major_128:
-            queue_.submit(LocalFibreCommandGroup<128U>(inputs, global_size));
+            queue_.submit(
+                LocalFibreCommandGroup<128U, false>(inputs, global_size));
             break;
         case KernelVariant::slm_plane_major_256:
-            queue_.submit(LocalFibreCommandGroup<256U>(inputs, global_size));
+            queue_.submit(
+                LocalFibreCommandGroup<256U, false>(inputs, global_size));
             break;
         }
     }

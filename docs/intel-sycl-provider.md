@@ -5,9 +5,16 @@
 This document defines the first production implementation of the Intel GPU
 provider. The implementation is now present under `providers/sycl` and the
 pinned IntelLLVM 2026.2.1 container compiles its real device kernel. CI also
-executes the production command group through the pinned oneAPI CPU OpenCL
-runtime using small positive and negative fibre searches. The development host
-still has no Intel GPU, so Level Zero execution remains
+executes the production shared-local-memory layout and work-group geometry
+through the pinned oneAPI CPU OpenCL runtime using small positive and negative
+fibre searches. The CPU compiler rejects Intel's GPU-only automatic-GRF option,
+so that property is compile-checked but not executed in the portable smoke
+test. For beta field testing, the production kernel uses plane-major shared
+local memory (SLM), a 64-work-item group and Intel's per-kernel automatic
+general register file (GRF) selection. The former private-memory kernel and
+compiler-default-GRF
+alternatives remain in the offline performance matrix. The development host
+still has no Intel GPU, so this default's Level Zero execution remains
 **hardware qualification pending**.
 
 The provider is a dynamically loaded Linux shared library. It:
@@ -135,7 +142,7 @@ mixed-radix mapping. A record never spans a fibre boundary.
 
 ### Kernel
 
-The first kernel instantiates the shared 32-candidate word-bitsliced core with a
+The kernel instantiates the shared 32-candidate word-bitsliced core with a
 SYCL-compatible ternary Boolean primitive. It is not a separate port, a scalar
 CMD05 implementation or a host-expanded list of seven-byte keys. Each work-item:
 
@@ -147,6 +154,16 @@ CMD05 implementation or a host-expanded list of seven-byte keys. Each work-item:
    non-matching candidates as soon as the byte is final; and
 6. atomically appends every surviving group/ordinal pair to a bounded result
    buffer.
+
+The production beta stores its 56 key planes in plane-major SLM shared by a
+64-work-item group. Its operation object requests Intel's automatic GRF size as
+a per-kernel property, allowing the compiler to choose the supported register
+allocation for each target without a global environment variable. This can
+reduce spills at the cost of fewer resident hardware threads, so it is a beta
+policy to gather physical Arc evidence rather than a universal performance
+claim. The performance sidecar retains the private WG128 kernel with both the
+compiler-default and automatic GRF policies, plus compiler-default-GRF SLM
+kernels at work-group sizes 64, 128 and 256.
 
 The SYCL primitive must initially use ordinary portable integer operations.
 NVIDIA `lop3.b32`, CUDA launch bounds and CUDA shared-memory declarations remain
@@ -193,7 +210,7 @@ provider_version: sycl-bitslice-v1
 The configuration fingerprint is a bounded, deterministic string containing:
 
 ```text
-sycl-bitslice-v1;ze=<driver-version>;class=<vendor-id>:<device-id>;wg=<work-group-size>
+sycl-bitslice-v1;ze=<driver-version>;class=<vendor-id>:<device-id>;wg=<work-group-size>;kernel=<kernel-variant>
 ```
 
 It includes only non-unique settings that can affect kernel correctness. The
@@ -301,17 +318,18 @@ performs:
 3. ABI query, diagnostic-buffer, invalid-input, and zero-device tests against
    the real shared library;
 4. deterministic non-zero positive and proven-negative searches through the
-   production kernel on oneAPI's CPU OpenCL runtime;
+   production SLM layout and work-group geometry on oneAPI's CPU OpenCL runtime
+   with its compiler-default GRF policy;
 5. fingerprint vectors and hostile device-result validation tests; and
 6. an ELF dependency, device-image, and RPATH inspection.
 
 The current Intel DPC++ compiler and Linux container are documented in Intel's
 [DPC++ getting-started guide](https://intel.github.io/llvm/GetStartedGuide.html)
 and [2026 compiler release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/oneapi-dpcpp/2026.html).
-CPU OpenCL execution checks the SYCL kernel source, command groups, memory
-ownership and host-side validation. It does not exercise the Level Zero backend,
-Intel GPU code generation or Xe hardware, and CI output must not call it hardware
-qualification.
+CPU OpenCL execution checks the SYCL kernel source, SLM command group, memory
+ownership and host-side validation. It does not exercise the GPU-only automatic
+GRF property, Level Zero backend, Intel GPU code generation or Xe hardware, and
+CI output must not call it hardware qualification.
 
 The AppImage places the provider and its reviewed redistributable runtime
 closure under an application-owned directory, for example:

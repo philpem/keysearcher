@@ -158,9 +158,16 @@ ctest --test-dir build-sycl --output-on-failure
 This produces `libkeysearcher_gpu_sycl.so`; installing it in the adjacent
 `keysearcher-providers/` directory makes it discoverable by the ordinary
 worker. Beta MultiGPU AppImages bundle its private runtime closure and licence
-notices. The production kernel is smoke-tested through oneAPI's CPU OpenCL
-runtime, but Intel Level Zero hardware qualification remains pending. The exact
-gates are documented in
+notices. The beta production kernel uses plane-major shared local memory with a
+64-work-item group and Intel's per-kernel automatic general register file
+(GRF) selection. The former private-memory kernel and compiler-default-GRF
+variants remain available to the offline performance capture for direct
+comparison and rollback evidence. The production SLM layout and work-group
+geometry are smoke-tested through oneAPI's CPU OpenCL runtime with its default
+GRF policy; that CPU compiler rejects the Intel GPU-only automatic-GRF option.
+The production option is compile-checked, but the complete new default still
+needs Intel Level Zero performance and correctness confirmation on physical
+hardware. The exact gates are documented in
 [`docs/intel-sycl-provider.md`](docs/intel-sycl-provider.md).
 
 Use the same build's durable network worker with a state directory. It discovers
@@ -220,8 +227,10 @@ rate sample, wall and HIP device time, available per-sample
 temperature/power/utilization, ordinary rate summaries, and paired comparison
 statistics. Providers using the older performance ABI continue to produce the
 fields they support. The log omits the local stable device ID and node identity.
-Experimental variants are never selected for campaign work merely because they
-win this diagnostic.
+The diagnostic never changes campaign policy at runtime merely because a
+variant wins its benchmark. The provider's compiled beta default is the
+plane-major shared-local-memory WG64 automatic-GRF variant; changing that
+default remains a reviewed release decision.
 
 ```sh
 ./keysearcher-multigpu-x86_64.AppImage \
@@ -257,7 +266,8 @@ chmod +x keysearcher-multigpu-x86_64.AppImage
 AMD and Intel support in this package is beta. Both providers run the common
 fixed and random positive/negative self-tests before campaign work. AMD has
 initial RX 7800 XT field qualification; Intel's production SYCL kernel has CPU
-OpenCL smoke coverage but still awaits Level Zero hardware evidence. An explicit
+OpenCL smoke coverage, but its new shared-local-memory WG64 automatic-GRF
+default still awaits Level Zero hardware evidence. An explicit
 offline diagnostic bundle can capture bounded
 failure evidence without stable GPU identifiers or campaign material.
 

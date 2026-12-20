@@ -16,14 +16,16 @@ int main()
     using keysearcher::sycl_provider::PerformanceVariant;
     const auto& variants =
         keysearcher::sycl_provider::performance_variants();
-    constexpr std::array<std::string_view, 4> kExpectedIds{{
-        "production-private-wg128",
+    constexpr std::array<std::string_view, 6> kExpectedIds{{
+        "slm-plane-major-wg64-auto-grf",
+        "private-wg128",
+        "private-wg128-auto-grf",
         "slm-plane-major-wg64",
         "slm-plane-major-wg128",
         "slm-plane-major-wg256",
     }};
-    constexpr std::array<std::uint32_t, 4> kExpectedWorkGroupSizes{{
-        128U, 64U, 128U, 256U,
+    constexpr std::array<std::uint32_t, 6> kExpectedWorkGroupSizes{{
+        64U, 128U, 128U, 64U, 128U, 256U,
     }};
 
     unsigned production_count = 0U;
@@ -40,7 +42,7 @@ int main()
         }
         production_count += variant.production ? 1U : 0U;
     }
-    if (production_count != 1U ||
+    if (production_count != 1U || !variants.front().production ||
         keysearcher::sycl_provider::find_performance_variant("unknown") !=
             nullptr) {
         std::cerr << "SYCL performance variant lookup contract failed\n";
