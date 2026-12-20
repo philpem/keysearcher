@@ -42,6 +42,6 @@ std::string configuration_fingerprint(std::string_view driver_version,
                                       NonUniqueDeviceClass device_class,
                                       std::uint32_t work_group_size,
                                       std::string_view kernel_variant =
-                                          "production-private-wg128");
+                                          "slm-plane-major-wg64-auto-grf");
 
 }  // namespace keysearcher::sycl_provider

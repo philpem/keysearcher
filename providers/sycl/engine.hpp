@@ -40,12 +40,14 @@ struct SearchResult {
     std::uint64_t candidates_found;
 };
 
-/* Performance variants are diagnostic-only kernel configurations. Campaign
- * work always constructs the production variant through the ordinary provider
- * ABI; the optional performance sidecar may construct the alternatives for
- * correctness qualification and measurement. */
+/* The performance ABI enumerates the production kernel and diagnostic
+ * alternatives. Campaign work always constructs the production variant
+ * through the ordinary provider ABI; the optional performance sidecar may
+ * construct every variant for correctness qualification and measurement. */
 enum class KernelVariant : std::uint32_t {
-    production_private_128,
+    production_slm_plane_major_64_auto_grf,
+    private_128,
+    private_128_auto_grf,
     slm_plane_major_64,
     slm_plane_major_128,
     slm_plane_major_256,
@@ -59,7 +61,7 @@ struct PerformanceVariant {
     bool production;
 };
 
-const std::array<PerformanceVariant, 4>& performance_variants() noexcept;
+const std::array<PerformanceVariant, 6>& performance_variants() noexcept;
 const PerformanceVariant* find_performance_variant(
     std::string_view id) noexcept;
 
@@ -81,7 +83,8 @@ class SyclBackend {
 public:
     explicit SyclBackend(
         std::uint32_t provider_index,
-        KernelVariant variant = KernelVariant::production_private_128);
+        KernelVariant variant =
+            KernelVariant::production_slm_plane_major_64_auto_grf);
     ~SyclBackend();
     SyclBackend(const SyclBackend&) = delete;
     SyclBackend& operator=(const SyclBackend&) = delete;
@@ -94,12 +97,13 @@ public:
                         const ProgressCallback& progress_callback,
                         const BatchCallback& batch_callback);
 
-    /* Construct the production kernel engine on the SYCL device selected by
-     * the process environment. This bypasses Intel Level Zero discovery only
-     * for provider-private kernel tests, allowing the same kernels to execute
-     * through the oneAPI CPU OpenCL runtime. */
+    /* Construct a kernel engine on the SYCL device selected by the process
+     * environment. This bypasses Intel Level Zero discovery exclusively for
+     * provider-private kernel tests. The default retains the production SLM
+     * layout and work-group size but omits automatic GRF selection, whose
+     * GPU-only backend option is rejected by the CPU OpenCL test compiler. */
     static std::unique_ptr<SyclBackend> create_for_kernel_test(
-        KernelVariant variant = KernelVariant::production_private_128);
+        KernelVariant variant = KernelVariant::slm_plane_major_64);
 
 private:
     struct KernelTestDevice {};

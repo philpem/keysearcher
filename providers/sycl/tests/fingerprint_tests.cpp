@@ -81,17 +81,17 @@ int main(int argc, char** argv)
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(first_identity),
-            128U);
+            64U);
     const std::string repeated =
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(second_identity),
-            128U);
+            64U);
     const std::string changed_driver =
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.4",
             keysearcher::sycl_provider::non_unique_device_class(first_identity),
-            128U);
+            64U);
     keysearcher::sycl_provider::LocalDeviceIdentity different_class =
         first_identity;
     ++different_class.device_id;
@@ -99,23 +99,29 @@ int main(int argc, char** argv)
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(different_class),
-            128U);
+            64U);
     const std::string changed_work_group =
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(first_identity),
-            256U);
+            128U);
     const std::string changed_kernel_variant =
         keysearcher::sycl_provider::configuration_fingerprint(
             "1.2.3",
             keysearcher::sycl_provider::non_unique_device_class(first_identity),
-            128U, "slm-plane-major-wg128");
+            64U, "slm-plane-major-wg128");
+    const std::string changed_register_policy =
+        keysearcher::sycl_provider::configuration_fingerprint(
+            "1.2.3",
+            keysearcher::sycl_provider::non_unique_device_class(first_identity),
+            64U, "slm-plane-major-wg64");
     if (first != repeated) {
         std::cerr << "local device UUID changed the server-visible fingerprint\n";
         return 1;
     }
     if (first == changed_driver || first == changed_device_class ||
         first == changed_work_group || first == changed_kernel_variant ||
+        first == changed_register_policy ||
         first.size() >= 64U ||
         first.rfind("sycl1-", 0U) != 0U) {
         std::cerr << "SYCL configuration fingerprint contract failed\n";
