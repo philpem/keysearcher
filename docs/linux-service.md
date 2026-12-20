@@ -106,7 +106,7 @@ sudo install -m 0755 systemd/program-xilinx-fpga \
 sudo install -m 0644 systemd/keysearcher-fpga-program@.service \
   /etc/systemd/system/keysearcher-fpga-program@.service
 sudo install -m 0644 \
-  fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit \
+  fpga/bitstreams/cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit \
   /opt/keysearcher/fpga/bitstreams/
 sudo install -m 0600 systemd/keysearcher-fpga-program.env.example \
   /etc/keysearcher/fpga-program-main.env

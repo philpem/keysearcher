@@ -16,17 +16,29 @@ import unittest
 ROOT = pathlib.Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts" / "validate-release-promotion.py"
 POLICY = ROOT / "packaging" / "release-qualification-policy.json"
-LEGACY_FPGA_BITFILE = (
+PREVIOUS_FPGA_FILENAME = (
+    "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
+)
+PREVIOUS_FPGA_BITFILE = (
     ROOT
     / "fpga"
     / "bitstreams"
-    / "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
+    / PREVIOUS_FPGA_FILENAME
+)
+FPGA_FILENAME = (
+    "cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_"
+    "00020015.bit"
 )
 FPGA_BITFILE = (
     ROOT
     / "fpga"
     / "bitstreams"
-    / "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
+    / FPGA_FILENAME
+)
+FPGA_PROVIDER_VERSION = "fpga-uart-v3.build-00020015"
+FPGA_CONFIGURATION_CLASS = (
+    "fpga-uart-v3.build-00020015.tiles-4.lanes-304.clocks-"
+    "100000000-280000000.features-0000007f"
 )
 SPEC = importlib.util.spec_from_file_location("validate_release_promotion", SCRIPT)
 if SPEC is None or SPEC.loader is None:
@@ -78,11 +90,8 @@ def qualification_report(kind: str, digest: str) -> dict:
     else:
         configuration_names = ["selected"]
         if kind == "fpga":
-            provider_version = "fpga-uart-v3.build-0002000b"
-            configuration_class = (
-                "fpga-uart-v3.build-0002000b.tiles-5.lanes-400.clocks-"
-                "100000000-150000000.features-0000007f"
-            )
+            provider_version = FPGA_PROVIDER_VERSION
+            configuration_class = FPGA_CONFIGURATION_CLASS
         else:
             provider_version = f"{kind}-provider-v1"
             configuration_class = f"{kind}-class-v1"
@@ -132,7 +141,7 @@ def qualification_report(kind: str, digest: str) -> dict:
 
 def create_archive(
     directory: pathlib.Path, bitfile: pathlib.Path = FPGA_BITFILE,
-    include_legacy_bitfile: bool = False,
+    include_previous_bitfile: bool = False,
 ) -> pathlib.Path:
     root = directory / "keysearcher-v1.2.3-linux-x86_64"
     root.mkdir()
@@ -145,17 +154,13 @@ def create_archive(
         package.add(root, arcname=root.name)
         package.add(
             bitfile,
-            arcname=(
-                f"{root.name}/fpga/bitstreams/"
-                "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
-            ),
+            arcname=f"{root.name}/fpga/bitstreams/{FPGA_FILENAME}",
         )
-        if include_legacy_bitfile:
+        if include_previous_bitfile:
             package.add(
-                LEGACY_FPGA_BITFILE,
+                PREVIOUS_FPGA_BITFILE,
                 arcname=(
-                    f"{root.name}/fpga/bitstreams/"
-                    "cmd05_fibre_ctrl360_quad_protocol_v2_telemetry_00020008.bit"
+                    f"{root.name}/fpga/bitstreams/{PREVIOUS_FPGA_FILENAME}"
                 ),
             )
     return archive
@@ -279,8 +284,8 @@ class ReleasePromotionTests(unittest.TestCase):
 
     def test_required_fpga_identity_and_bitfile_are_enforced(self) -> None:
         mutations = {
-            "provider_version": "fpga-uart-v3.build-0002000a",
-            "configuration_class": "fpga-uart-v3.build-0002000b.tiles-4",
+            "provider_version": "fpga-uart-v3.build-0002000b",
+            "configuration_class": "fpga-uart-v3.build-00020015.tiles-5",
         }
         for field, value in mutations.items():
             with self.subTest(field=field):
@@ -313,18 +318,20 @@ class ReleasePromotionTests(unittest.TestCase):
                 POLICY, bad_archive, TAG, SOURCE_REVISION, bad_reports
             )
 
-    def test_archive_rejects_an_extra_legacy_fpga_bitfile(self) -> None:
-        legacy_directory = self.directory / "legacy-archive"
-        legacy_directory.mkdir()
-        legacy_archive = create_archive(
-            legacy_directory, include_legacy_bitfile=True
+    def test_archive_rejects_the_previous_fpga_bitfile(self) -> None:
+        previous_directory = self.directory / "previous-archive"
+        previous_directory.mkdir()
+        previous_archive = create_archive(
+            previous_directory, include_previous_bitfile=True
         )
-        legacy_digest = hashlib.sha256(legacy_archive.read_bytes()).hexdigest()
-        legacy_reports = [
+        previous_digest = hashlib.sha256(
+            previous_archive.read_bytes()
+        ).hexdigest()
+        previous_reports = [
             write_report(
                 self.directory,
-                f"legacy-{kind}",
-                qualification_report(kind, legacy_digest),
+                f"previous-{kind}",
+                qualification_report(kind, previous_digest),
             )
             for kind in ("cpu", "cuda", "fpga")
         ]
@@ -332,7 +339,8 @@ class ReleasePromotionTests(unittest.TestCase):
             promotion.PromotionError, "FPGA bitfiles differ from policy"
         ):
             promotion.validate_evidence_set(
-                POLICY, legacy_archive, TAG, SOURCE_REVISION, legacy_reports
+                POLICY, previous_archive, TAG, SOURCE_REVISION,
+                previous_reports,
             )
 
     def test_policy_schema_requires_identity_and_archive_controls(self) -> None:

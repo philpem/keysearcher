@@ -74,8 +74,8 @@ main() {
     # image so an operator cannot accidentally choose an obsolete fallback.
     mkdir -p "$output_directory/fpga/bitstreams"
     cp fpga/bitstreams/README.md \
-       fpga/bitstreams/CLIENT_HANDOVER_0002000B.md \
-       fpga/bitstreams/cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit \
+       fpga/bitstreams/CLIENT_HANDOVER_00020015.md \
+       fpga/bitstreams/cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit \
        "$output_directory/fpga/bitstreams/"
     (
         cd "$output_directory/fpga/bitstreams"

@@ -4,25 +4,25 @@ The client supports versions 2 and 3 of the CMD05 UART protocol. It discovers
 the running image's protocol, geometry and clocks; it does not require an
 image-specific client build.
 
-Protocol v3 reports the first matching 80-candidate batch for each tile. The
+Protocol v3 reports the first matching consumer-lane batch for each tile. The
+batch width is the image's reported lane count divided by its tile count. The
 client treats this only as a hint and verifies that bounded interval on the CPU.
 If the FPGA reports matches in more than one batch, the overflow flag makes the
-client verify the complete fibre instead. Protocol-v2 matches continue to select
-complete fibres.
+client verify the complete fibre instead. Protocol-v2 matches continue to
+select complete fibres.
 
 | Current release image | Protocol and geometry | Expected throughput | Timing slack | Qualification | SHA-256 |
 |---|---|---:|---:|---|---|
-| `cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit` | v3, 5 x 80 lanes | 6.86 million candidates/s measured | +0.154 ns at 100 MHz, +0.391 ns at 150 MHz | Board-qualified production image | `e903a809f3418249584fb6da4c44195c79d05d0dbd7a0f0065619d3539125b5b` |
+| `cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit` | v3, 4 x 76 consumer lanes | 7.49 million candidates/s measured | +0.094 ns at 100 MHz, +0.013 ns at 280 MHz | Board-qualified production image | `69c6641de1731918e1e04030341bbfecb13872f27093624efb4a5143cbb26f5e` |
 
-Build `0x0002000B` was built from `keysearcher-fpga` source/image commit
-`6152807`; handover commit `6a64d95` records the retained image. Its retained
-hardware run measured 6,863,174 candidates/s across five tiles. The
-non-retrying suite covered boundary and runtime-target positives, immediate
-target changes, partial masks, simultaneous matches, matching-batch CPU
-confirmation, telemetry interleaving and an 82,906,875-candidate throughput
-batch. See
-[`CLIENT_HANDOVER_0002000B.md`](CLIENT_HANDOVER_0002000B.md) for framing,
-matching-batch validation, implementation evidence and qualification details.
+Build `0x00020015` was built and qualified in `keysearcher-fpga` commit
+`b479246`. Its retained five-run hardware mean was 7,492,761 candidates/s
+across four tiles. The non-retrying suite covered boundary and runtime-target
+positives, immediate target changes, partial masks, simultaneous matches,
+matching-batch CPU confirmation, telemetry interleaving and five
+66,325,500-candidate throughput runs. See
+[`CLIENT_HANDOVER_00020015.md`](CLIENT_HANDOVER_00020015.md) for framing,
+shared-A geometry, implementation evidence and qualification details.
 
 The source repository retains earlier images and handovers as historical
 provenance and for protocol-compatibility development. Release packages contain
