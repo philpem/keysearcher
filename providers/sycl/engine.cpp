@@ -308,8 +308,10 @@ std::size_t required_local_memory(const PerformanceVariant& variant)
 }
 
 /* Return the index of the least-significant set bit. The search kernel calls
- * this helper only while its active-lane mask is non-zero. */
-std::uint32_t first_set_bit(std::uint32_t value)
+ * this helper only while its active-lane mask is non-zero. The host half of
+ * IntelLLVM's split Release compilation does not retain the device-only call
+ * sites. */
+[[maybe_unused]] std::uint32_t first_set_bit(std::uint32_t value)
 {
     std::uint32_t bit = 0U;
     while (((value >> bit) & 1U) == 0U) {
