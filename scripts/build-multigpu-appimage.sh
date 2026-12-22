@@ -5,6 +5,8 @@
 # preserves the convenient complete local build without requiring host SDKs.
 set -euo pipefail
 
+source scripts/build-identity.sh
+
 build_temporary_directory=
 
 cleanup() {
@@ -42,32 +44,6 @@ docker_cache_arguments() {
             "--cache-from=type=gha,scope=$scope" \
             "--cache-to=type=gha,mode=max,scope=$scope"
     fi
-}
-
-resolve_source_revision() {
-    local revision=${KEYSEARCHER_SOURCE_REVISION:-}
-    if [[ -z "$revision" ]]; then
-        revision=$(git rev-parse HEAD)
-    fi
-    if [[ ! "$revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-        echo "invalid source revision: $revision" >&2
-        return 2
-    fi
-    printf '%s\n' "$revision"
-}
-
-resolve_version() {
-    local version=${KEYSEARCHER_VERSION:-}
-    if [[ -z "$version" ]]; then
-        version=$(sed -nE \
-            's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
-            CMakeLists.txt)
-    fi
-    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-        echo "invalid release version: $version" >&2
-        return 2
-    fi
-    printf '%s\n' "$version"
 }
 
 build_provider() {
@@ -179,7 +155,7 @@ build_complete_appimage() {
 
 main() {
     local source_revision
-    source_revision=$(resolve_source_revision)
+    source_revision=$(keysearcher_resolve_source_revision)
     case "${1:-}" in
         --provider)
             if [[ $# -ne 3 ]]; then
@@ -194,7 +170,7 @@ main() {
                 return 2
             fi
             local version
-            version=$(resolve_version)
+            version=$(keysearcher_resolve_worker_version "$source_revision")
             assemble_appimage \
                 "$2" "$3" "$4" "$5" "$source_revision" "$version"
             ;;
@@ -204,7 +180,7 @@ main() {
                 return 2
             fi
             local version
-            version=$(resolve_version)
+            version=$(keysearcher_resolve_worker_version "$source_revision")
             build_complete_appimage \
                 "${1:-dist/multigpu}" "${2:-}" "$source_revision" "$version"
             ;;

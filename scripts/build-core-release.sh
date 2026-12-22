@@ -3,6 +3,8 @@
 # directory must be absent or empty so stale artefacts cannot enter a release.
 set -euo pipefail
 
+source scripts/build-identity.sh
+
 main() {
     if [[ $# -gt 1 ]]; then
         echo "usage: $0 [OUTPUT-DIRECTORY]" >&2
@@ -22,27 +24,10 @@ main() {
     mkdir -p "$output_directory"
 
     # The executable reports the same immutable revision recorded beside it.
-    local source_revision=${KEYSEARCHER_SOURCE_REVISION:-}
-    if [[ -z "$source_revision" ]]; then
-        source_revision=$(git rev-parse HEAD)
-    fi
-    if [[ ! "$source_revision" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-        echo "invalid source revision: $source_revision" >&2
-        return 2
-    fi
-
-    # Release workflows supply the tag-derived version. Local and continuous
-    # integration builds default to the base version declared by CMake.
-    local version=${KEYSEARCHER_VERSION:-}
-    if [[ -z "$version" ]]; then
-        version=$(sed -nE \
-            's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
-            CMakeLists.txt)
-    fi
-    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
-        echo "invalid release version: $version" >&2
-        return 2
-    fi
+    local source_revision
+    source_revision=$(keysearcher_resolve_source_revision)
+    local version
+    version=$(keysearcher_resolve_worker_version "$source_revision")
 
     local -a cache_arguments=()
     if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then

@@ -34,6 +34,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+An ordinary checkout build reports its complete Git revision as build metadata,
+for example `0.8.0+g012345...`, when registering with the server. Git source
+archives carry the same revision through `.git_archival.txt`; official release
+builds supply their tag-derived version explicitly and retain that version.
+
 On an Apple Silicon Mac, Homebrew can provide the host dependencies and Xcode
 provides the offline Metal compiler. The explicit prefix list avoids depending
 on which SDK versions expose system curl and SQLite development metadata:
