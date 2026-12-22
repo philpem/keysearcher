@@ -36,6 +36,9 @@ fi
 temporary_directory=$(mktemp -d)
 trap 'rm -rf -- "$temporary_directory"' EXIT
 archive_revision=1111111111111111111111111111111111111111
+# The archive fixture tests automatic discovery, independently of any source
+# revision override inherited from the build or packaging environment.
+unset KEYSEARCHER_SOURCE_REVISION
 printf '%s\n' 'project(keysearcher VERSION 0.8.0 LANGUAGES CXX)' \
     >"$temporary_directory/CMakeLists.txt"
 printf 'node: %s\n' "$archive_revision" \
