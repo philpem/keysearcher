@@ -130,9 +130,10 @@ exported symbol, runtime dependencies and origin-relative runpath. Absence of
 an AMD device is compile-only evidence, not successful on-target qualification.
 
 Beta packages use ROCm's family-generic `gfx9`, `gfx10.1`, `gfx10.3`, `gfx11`
-and `gfx12` code objects, plus an RX 7800 XT-specific `gfx1101` image. The
-generic images continue to cover sibling products such as `gfx1102`
-without requiring the tester's exact device to have been named at build time.
+and `gfx12` code objects for broad compatibility. Exact `gfx1030`, `gfx1100`,
+`gfx1101`, `gfx1102`, `gfx1200` and `gfx1201` images cover common supported
+discrete Radeon targets from RDNA 2 through RDNA 4 without restricting other
+family members to a package that omits their compatible generic image.
 An unsupported architecture is reported as a provider failure and does not
 disable CPU, FPGA, NVIDIA or Intel executors.
 

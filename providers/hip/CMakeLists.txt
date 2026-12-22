@@ -1,17 +1,24 @@
 cmake_minimum_required(VERSION 3.21)
 
 if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
-    # Family-generic code objects avoid silently excluding sibling products.
-    # The exact gfx1101 image improves RX 7800 XT code generation while its
-    # gfx11-generic sibling preserves support for every other RDNA 3 target.
-    # Packaging may still override this list for a narrower deployment.
+    # Family-generic code objects retain broad compatibility. Exact objects
+    # let the compiler use target-specific features for common supported
+    # discrete Radeon families: gfx1030 (RX 6800/6900), gfx1100 (RX 7900),
+    # gfx1101 (RX 7700/7800), gfx1102 (RX 7600), gfx1200 (RX 9060), and
+    # gfx1201 (RX 9070). Packaging may override this list for a deliberately
+    # narrower deployment.
     set(CMAKE_HIP_ARCHITECTURES
         gfx9-generic
         gfx10-1-generic
         gfx10-3-generic
         gfx11-generic
-        gfx1101
         gfx12-generic
+        gfx1030
+        gfx1100
+        gfx1101
+        gfx1102
+        gfx1200
+        gfx1201
     )
 endif()
 
