@@ -11,24 +11,30 @@ endif()
 
 include("${KEYSEARCHER_SOURCE_DIR}/cmake/BuildIdentity.cmake")
 
-find_package(Git REQUIRED)
-execute_process(
-    COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
-    WORKING_DIRECTORY "${KEYSEARCHER_SOURCE_DIR}"
-    RESULT_VARIABLE git_status
-    OUTPUT_VARIABLE expected_checkout_revision
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-if(NOT git_status EQUAL 0)
-    message(FATAL_ERROR "cannot read checkout revision for build identity test")
-endif()
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --verify HEAD
+        WORKING_DIRECTORY "${KEYSEARCHER_SOURCE_DIR}"
+        RESULT_VARIABLE git_status
+        OUTPUT_VARIABLE expected_checkout_revision
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(NOT git_status EQUAL 0)
+        message(FATAL_ERROR
+            "cannot read checkout revision for build identity test")
+    endif()
 
-keysearcher_resolve_source_revision(
-    checkout_revision "${KEYSEARCHER_SOURCE_DIR}")
-if(NOT checkout_revision STREQUAL expected_checkout_revision)
-    message(FATAL_ERROR
-        "checkout revision mismatch: expected ${expected_checkout_revision}, "
-        "got ${checkout_revision}")
+    keysearcher_resolve_source_revision(
+        checkout_revision "${KEYSEARCHER_SOURCE_DIR}")
+    if(NOT checkout_revision STREQUAL expected_checkout_revision)
+        message(FATAL_ERROR
+            "checkout revision mismatch: expected ${expected_checkout_revision}, "
+            "got ${checkout_revision}")
+    endif()
+else()
+    message(STATUS
+        "Git is unavailable; skipping checkout build identity test case")
 endif()
 
 set(archive_directory "${KEYSEARCHER_TEST_TEMP_DIR}/archive")

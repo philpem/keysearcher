@@ -13,20 +13,24 @@ source_directory=$1
 source "$source_directory/scripts/build-identity.sh"
 
 cd "$source_directory"
-expected_revision=$(git rev-parse HEAD)
-actual_revision=$(keysearcher_resolve_source_revision)
-if [[ "$actual_revision" != "$expected_revision" ]]; then
-    echo "checkout revision mismatch: expected $expected_revision, got $actual_revision" >&2
-    exit 1
-fi
-base_version=$(sed -nE \
-    's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
-    CMakeLists.txt)
-expected_version="${base_version}+g${expected_revision}"
-actual_version=$(keysearcher_resolve_worker_version "$actual_revision")
-if [[ "$actual_version" != "$expected_version" ]]; then
-    echo "checkout version mismatch: expected $expected_version, got $actual_version" >&2
-    exit 1
+if command -v git >/dev/null 2>&1; then
+    expected_revision=$(git rev-parse HEAD)
+    actual_revision=$(keysearcher_resolve_source_revision)
+    if [[ "$actual_revision" != "$expected_revision" ]]; then
+        echo "checkout revision mismatch: expected $expected_revision, got $actual_revision" >&2
+        exit 1
+    fi
+    base_version=$(sed -nE \
+        's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
+        CMakeLists.txt)
+    expected_version="${base_version}+g${expected_revision}"
+    actual_version=$(keysearcher_resolve_worker_version "$actual_revision")
+    if [[ "$actual_version" != "$expected_version" ]]; then
+        echo "checkout version mismatch: expected $expected_version, got $actual_version" >&2
+        exit 1
+    fi
+else
+    echo "Git is unavailable; skipping checkout build identity test case"
 fi
 
 temporary_directory=$(mktemp -d)
