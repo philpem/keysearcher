@@ -3,7 +3,7 @@
 # providers/ ensures the core client never discovers oneAPI at configure time.
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher_sycl_provider VERSION 0.8.0 LANGUAGES CXX)
+project(keysearcher_sycl_provider LANGUAGES CXX)
 
 set(KEYSEARCHER_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../.." CACHE PATH
     "Path to the keysearcher source checkout")

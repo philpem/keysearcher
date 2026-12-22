@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Prerelease tag whose hardware qualification has passed
+        description: Release tag currently published as a qualified prerelease
         required: true
         type: string
 
@@ -35,14 +35,22 @@ jobs:
           is_prerelease="$(gh release view "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)"
           if [[ "$is_prerelease" != true ]]; then
-            echo "release is not an unpromoted prerelease: $RELEASE_TAG" >&2
+            echo "release is not currently published as a prerelease: $RELEASE_TAG" >&2
             exit 2
           fi
 
-      - name: Promote qualified prerelease
+      - name: Mark qualified prerelease as stable
         shell: bash
         run: >-
           gh release edit "$RELEASE_TAG"
           --prerelease=false
+          --repo "$GITHUB_REPOSITORY"
+
+      # GitHub evaluates Latest eligibility against the release's current
+      # state, so assign it only after the stable-state edit has completed.
+      - name: Mark qualified release as latest
+        shell: bash
+        run: >-
+          gh release edit "$RELEASE_TAG"
           --latest
           --repo "$GITHUB_REPOSITORY"
