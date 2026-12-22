@@ -2,23 +2,33 @@ cmake_minimum_required(VERSION 3.20)
 
 project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
 
-set(KEYSEARCHER_VERSION "${PROJECT_VERSION}" CACHE STRING
-    "User-visible worker version, including an optional prerelease suffix")
-if(NOT KEYSEARCHER_VERSION MATCHES
-        "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$")
-    message(FATAL_ERROR
-        "KEYSEARCHER_VERSION must be a version such as 0.8.0 or 0.8.0-beta.6")
-endif()
+include(cmake/BuildIdentity.cmake)
 
-set(KEYSEARCHER_SOURCE_REVISION "unknown" CACHE STRING
-    "Git revision embedded in field diagnostic reports")
-string(LENGTH "${KEYSEARCHER_SOURCE_REVISION}" KEYSEARCHER_SOURCE_REVISION_LENGTH)
+set(KEYSEARCHER_SOURCE_REVISION "" CACHE STRING
+    "Source revision override; empty detects Git checkout or archive identity")
+if(KEYSEARCHER_SOURCE_REVISION STREQUAL "")
+    keysearcher_resolve_source_revision(
+        KEYSEARCHER_SOURCE_REVISION "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+string(LENGTH "${KEYSEARCHER_SOURCE_REVISION}"
+    KEYSEARCHER_SOURCE_REVISION_LENGTH)
 if(NOT KEYSEARCHER_SOURCE_REVISION STREQUAL "unknown" AND
         (NOT KEYSEARCHER_SOURCE_REVISION MATCHES "^[0-9a-f]+$" OR
          (NOT KEYSEARCHER_SOURCE_REVISION_LENGTH EQUAL 40 AND
           NOT KEYSEARCHER_SOURCE_REVISION_LENGTH EQUAL 64)))
     message(FATAL_ERROR
         "KEYSEARCHER_SOURCE_REVISION must be unknown or a Git object ID")
+endif()
+
+set(KEYSEARCHER_VERSION "" CACHE STRING
+    "Worker version override; empty appends the detected source revision")
+keysearcher_resolve_worker_version(
+    KEYSEARCHER_VERSION "${PROJECT_VERSION}" "${KEYSEARCHER_VERSION}"
+    "${KEYSEARCHER_SOURCE_REVISION}")
+if(NOT KEYSEARCHER_VERSION MATCHES
+        "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?(\\+[0-9A-Za-z][0-9A-Za-z.-]*)?$")
+    message(FATAL_ERROR
+        "KEYSEARCHER_VERSION must be a version such as 0.8.0, 0.8.0-beta.6, or 0.8.0+g<revision>")
 endif()
 
 if(WIN32)
@@ -1006,6 +1016,16 @@ if(BUILD_TESTING)
         COMMAND keysearcher_performance_log_tests)
     add_test(NAME keysearcher_field_diagnostics
         COMMAND keysearcher_field_diagnostics_tests)
+    add_test(NAME keysearcher_build_identity
+        COMMAND ${CMAKE_COMMAND}
+            -DKEYSEARCHER_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DKEYSEARCHER_TEST_TEMP_DIR=${CMAKE_CURRENT_BINARY_DIR}/build-identity-test
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_identity_tests.cmake)
+    if(UNIX)
+        add_test(NAME keysearcher_build_identity_shell
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_identity_tests.sh
+                ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # This runner qualifies the Linux release archive. Its subprocess
         # fixtures are therefore executable POSIX files, not Windows binaries.
