@@ -33,7 +33,7 @@ Run the NVIDIA qualification from a clean download as follows:
 
 ```sh
 python3 scripts/qualify-release.py \
-  keysearcher-v0.8.0-beta.1-linux-x86_64.tar.gz \
+  keysearcher-v0.8.1-linux-x86_64.tar.gz \
   --backend-kind cuda \
   --runtime-label 580.196.07 \
   --report cuda-qualification.json
@@ -113,7 +113,7 @@ the packaged client on the controlled hardware.
 Create and publish a prerelease. Do not publish the tag as a full release:
 
 ```sh
-tag=v0.9.0-beta.1
+tag=v0.8.1
 gh release create "$tag" --verify-tag --prerelease \
   --title "$tag" --generate-notes
 ```

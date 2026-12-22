@@ -1,8 +1,33 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.8.0 LANGUAGES CXX)
+project(keysearcher VERSION 0.8.1 LANGUAGES CXX)
 
 include(cmake/BuildIdentity.cmake)
+
+# vcpkg requires a literal manifest version, but the CMake project remains the
+# authoritative release version. Reject drift before it reaches package
+# metadata or a tagged Windows build.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json" KEYSEARCHER_VCPKG_MANIFEST)
+string(JSON KEYSEARCHER_VCPKG_VERSION GET
+    "${KEYSEARCHER_VCPKG_MANIFEST}" version-string)
+if(NOT "${KEYSEARCHER_VCPKG_VERSION}" STREQUAL "${PROJECT_VERSION}")
+    message(FATAL_ERROR
+        "vcpkg.json version ${KEYSEARCHER_VCPKG_VERSION} does not match "
+        "project version ${PROJECT_VERSION}")
+endif()
+
+# Builds configured before revision-qualified identity stored the derived
+# defaults in these cache entries. That legacy pair is not an explicit user
+# override; discard it once so an existing build directory adopts the current
+# project version and checkout revision. Reapplying either -D override after
+# this migration remains authoritative.
+if(DEFINED CACHE{KEYSEARCHER_VERSION} AND
+        DEFINED CACHE{KEYSEARCHER_SOURCE_REVISION} AND
+        "$CACHE{KEYSEARCHER_VERSION}" STREQUAL "0.8.0" AND
+        "$CACHE{KEYSEARCHER_SOURCE_REVISION}" STREQUAL "unknown")
+    unset(KEYSEARCHER_VERSION CACHE)
+    unset(KEYSEARCHER_SOURCE_REVISION CACHE)
+endif()
 
 set(KEYSEARCHER_SOURCE_REVISION "" CACHE STRING
     "Source revision override; empty detects Git checkout or archive identity")
@@ -28,7 +53,7 @@ keysearcher_resolve_worker_version(
 if(NOT KEYSEARCHER_VERSION MATCHES
         "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?(\\+[0-9A-Za-z][0-9A-Za-z.-]*)?$")
     message(FATAL_ERROR
-        "KEYSEARCHER_VERSION must be a version such as 0.8.0, 0.8.0-beta.6, or 0.8.0+g<revision>")
+        "KEYSEARCHER_VERSION must be a version such as 0.8.1, 0.8.1-beta.1, or 0.8.1+g<revision>")
 endif()
 
 if(WIN32)
