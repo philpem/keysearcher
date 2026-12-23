@@ -315,11 +315,7 @@ jobs:
           Copy-Item LICENSE "$packageDirectory/LICENSE.txt"
           Copy-Item packaging/windows/THIRD_PARTY.md `
             "$packageDirectory/THIRD_PARTY.md"
-          $cudaEula = Join-Path $env:CUDA_PATH 'EULA.txt'
-          if (-not (Test-Path -LiteralPath $cudaEula -PathType Leaf)) {
-            throw "CUDA Toolkit EULA is missing from $env:CUDA_PATH"
-          }
-          Copy-Item -LiteralPath $cudaEula `
+          Copy-Item packaging/windows/NVIDIA-CUDA-EULA.txt `
             "$packageDirectory/NVIDIA-CUDA-EULA.txt"
           $env:RELEASE_TAG.Substring(1) | Set-Content -Encoding ascii `
             "$packageDirectory/VERSION.txt"
