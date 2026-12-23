@@ -129,6 +129,12 @@ if(KEYSEARCHER_BUILD_CUDA)
     if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
         set(CMAKE_CUDA_ARCHITECTURES 75)
     endif()
+    if(WIN32 AND NOT DEFINED CMAKE_CUDA_RUNTIME_LIBRARY)
+        # Windows packages are single executables. Static cudart keeps startup
+        # independent of a Toolkit DLL while CUDA availability remains a
+        # runtime discovery result during GPU enumeration.
+        set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
+    endif()
     enable_language(CUDA)
 endif()
 
@@ -748,7 +754,6 @@ endif()
 
 if(KEYSEARCHER_BUILD_CUDA)
     add_library(keysearcher_cuda STATIC
-        src/gpu/linux_hwmon_telemetry.cpp
         src/cuda/backend_adapter.cpp
         src/cuda/diagnostic_cli.cpp
         src/cuda/engine.cpp
@@ -758,6 +763,11 @@ if(KEYSEARCHER_BUILD_CUDA)
         src/cuda/regression.cu
         src/cuda/scalar_core.cu
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(keysearcher_cuda PRIVATE
+            src/gpu/linux_hwmon_telemetry.cpp
+        )
+    endif()
     set_target_properties(keysearcher_cuda PROPERTIES
         CUDA_STANDARD 17
         CUDA_STANDARD_REQUIRED ON
@@ -776,6 +786,14 @@ if(KEYSEARCHER_BUILD_CUDA)
     )
     target_link_libraries(keysearcher_cuda PRIVATE ${CMAKE_DL_LIBS})
     keysearcher_enable_warnings(keysearcher_cuda)
+    if(CMAKE_CUDA_ARCHITECTURES MATCHES "(^|;)61(;|$)")
+        # CUDA 12.9 retains Pascal code generation but reports its planned
+        # removal as a warning. Pascal is an intentional release target, so do
+        # not let that vendor lifecycle warning defeat warnings-as-errors.
+        target_compile_options(keysearcher_cuda PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:-Wno-deprecated-gpu-targets>
+        )
+    endif()
 
     # The diagnostic CLI calls into the engine already compiled for the worker
     # library. This avoids a second, expensive NVCC pass over the same kernels.

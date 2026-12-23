@@ -200,9 +200,9 @@ jobs:
           retention-days: 7
 
   build-windows:
-    name: Build Windows CPU candidate
+    name: Build Windows CPU + NVIDIA candidate
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       RELEASE_TAG: >-
         ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
@@ -212,6 +212,13 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
+
+      - name: Install pinned Windows CUDA build toolkit
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: '12.9.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "visual_studio_integration"]'
 
       - name: Prepare vcpkg binary cache
         shell: pwsh
@@ -250,7 +257,10 @@ jobs:
             -DKEYSEARCHER_SOURCE_REVISION="$sourceRevision" `
             -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON `
             -DKEYSEARCHER_BUILD_WORKER=ON `
+            -DKEYSEARCHER_BUILD_CUDA=ON `
             -DKEYSEARCHER_BUILD_FPGA=OFF `
+            -DCMAKE_CUDA_ARCHITECTURES="61;75;86;89" `
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Static `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static
 
@@ -303,6 +313,14 @@ jobs:
           Copy-Item build/Release/keysearcher_worker.exe `
             "$packageDirectory/keysearcher-windows-x86_64.exe"
           Copy-Item LICENSE "$packageDirectory/LICENSE.txt"
+          Copy-Item packaging/windows/THIRD_PARTY.md `
+            "$packageDirectory/THIRD_PARTY.md"
+          $cudaEula = Join-Path $env:CUDA_PATH 'EULA.txt'
+          if (-not (Test-Path -LiteralPath $cudaEula -PathType Leaf)) {
+            throw "CUDA Toolkit EULA is missing from $env:CUDA_PATH"
+          }
+          Copy-Item -LiteralPath $cudaEula `
+            "$packageDirectory/NVIDIA-CUDA-EULA.txt"
           $env:RELEASE_TAG.Substring(1) | Set-Content -Encoding ascii `
             "$packageDirectory/VERSION.txt"
           git rev-parse HEAD | Set-Content -Encoding ascii `
@@ -313,7 +331,7 @@ jobs:
           $dependencies | Set-Content -Encoding ascii `
             "$packageDirectory/DEPENDENCIES.txt"
           if ($dependencies -match `
-              '(keysearcher|libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+              '(keysearcher|libcurl|sqlite3|libssl|libcrypto|cudart).*\.dll') {
             throw 'Windows worker unexpectedly depends on a non-system runtime DLL'
           }
           $archive = "dist/release/$packageName.zip"

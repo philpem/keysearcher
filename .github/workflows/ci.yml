@@ -23,6 +23,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Windows CUDA build toolkit
+        if: runner.os == 'Windows'
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: '12.9.1'
+          method: network
+          sub-packages: '["nvcc", "cudart", "visual_studio_integration"]'
+      - name: Verify Windows CUDA build toolkit
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (& nvcc --version | Out-String)
+          $version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch 'release 12\.9') {
+            throw 'CUDA 12.9 compiler is unavailable after toolkit installation'
+          }
+          $cudaEula = Join-Path $env:CUDA_PATH 'EULA.txt'
+          if (-not (Test-Path -LiteralPath $cudaEula -PathType Leaf)) {
+            throw "CUDA Toolkit EULA is missing from $env:CUDA_PATH"
+          }
       - name: Install Linux worker dependencies
         if: runner.os == 'Linux'
         run: >-
@@ -105,7 +125,10 @@ jobs:
           cmake -S . -B build
           -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON
           -DKEYSEARCHER_BUILD_WORKER=ON
+          -DKEYSEARCHER_BUILD_CUDA=ON
           -DKEYSEARCHER_BUILD_FPGA=OFF
+          -DCMAKE_CUDA_ARCHITECTURES="61;75;86;89"
+          -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows-static
       - name: Configure macOS arm64
@@ -234,10 +257,10 @@ jobs:
             build/Release/keysearcher_worker.exe
           $dependencies
           if ($dependencies -match `
-              '(keysearcher|libcurl|sqlite3|libssl|libcrypto).*\.dll') {
+              '(keysearcher|libcurl|sqlite3|libssl|libcrypto|cudart).*\.dll') {
             throw 'Windows worker unexpectedly depends on a non-system runtime DLL'
           }
-      - name: Package Windows CPU worker
+      - name: Package Windows worker
         if: >-
           runner.os == 'Windows' && github.event_name == 'push' &&
           github.ref == 'refs/heads/master'
@@ -246,19 +269,26 @@ jobs:
           New-Item -ItemType Directory -Path dist/windows
           Copy-Item build/Release/keysearcher_worker.exe dist/windows/
           Copy-Item LICENSE dist/windows/
+          Copy-Item packaging/windows/THIRD_PARTY.md dist/windows/
+          $cudaEula = Join-Path $env:CUDA_PATH 'EULA.txt'
+          if (-not (Test-Path -LiteralPath $cudaEula -PathType Leaf)) {
+            throw "CUDA Toolkit EULA is missing from $env:CUDA_PATH"
+          }
+          Copy-Item -LiteralPath $cudaEula `
+            dist/windows/NVIDIA-CUDA-EULA.txt
           & $env:KEYSEARCHER_DUMPBIN /dependents `
             dist/windows/keysearcher_worker.exe |
             Set-Content -Encoding ascii dist/windows/DEPENDENCIES.txt
           Get-FileHash dist/windows/keysearcher_worker.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  keysearcher_worker.exe" } |
             Set-Content -Encoding ascii dist/windows/SHA256SUMS
-      - name: Upload Windows CPU worker
+      - name: Upload Windows worker
         if: >-
           runner.os == 'Windows' && github.event_name == 'push' &&
           github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: keysearcher-cpu-windows-x86_64
+          name: keysearcher-windows-x86_64
           path: dist/windows/
           if-no-files-found: error
 

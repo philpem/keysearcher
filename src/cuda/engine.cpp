@@ -9,7 +9,9 @@
 #include "internal.hpp"
 #include "native_backend.hpp"
 #include "nvml_telemetry.hpp"
+#if defined(__linux__)
 #include "../gpu/linux_hwmon_telemetry.hpp"
+#endif
 
 #include <cuda_runtime.h>
 
@@ -126,6 +128,7 @@ public:
                 result = *nvml;
             }
         }
+#if defined(__linux__)
         const std::optional<gpu::LinuxHwmonTelemetry> sample =
             gpu::read_linux_hwmon_telemetry(pci_address_);
         if (sample && !result.temperature_celsius &&
@@ -143,6 +146,7 @@ public:
             result.utilization_percent =
                 static_cast<double>(*sample->utilization_permille) / 10.0;
         }
+#endif
         if (!result.temperature_celsius && !result.power_watts &&
             !result.utilization_percent) {
             return std::nullopt;
