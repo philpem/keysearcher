@@ -857,6 +857,13 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     keysearcher_enable_warnings(keysearcher_metal_ternary_tests)
+    if(MSVC)
+        # The shared Metal/C++ header intentionally uses ordinary branches:
+        # Metal does not provide the C++17 if-constexpr construct. On the host,
+        # every condition is a template constant and MSVC reports C4127 even
+        # though that compile-time selection is the behaviour under test.
+        target_compile_options(keysearcher_metal_ternary_tests PRIVATE /wd4127)
+    endif()
     add_test(NAME keysearcher_metal_ternary
              COMMAND keysearcher_metal_ternary_tests)
 
