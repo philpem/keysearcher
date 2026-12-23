@@ -50,6 +50,12 @@ SPEC.loader.exec_module(promotion)
 TAG = "v1.2.3"
 SOURCE_REVISION = "1" * 40
 PROFILE = "core-linux-x86_64"
+WORKER_VERSION = "1.2.3"
+QUALIFICATION_GENERATIONS = {
+    "cpu": "cpu-bitslice-v1",
+    "cuda": "cuda-word-bitsliced-v1",
+    "fpga": "fpga-uart-v3-build-00020015",
+}
 
 
 def conformance_evidence() -> dict:
@@ -101,18 +107,19 @@ def qualification_report(kind: str, digest: str) -> dict:
             "configuration_class": configuration_class,
         }]
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": "2026-12-14T00:00:00Z",
         "status": "pass",
         "qualification_state": "hardware-conformance-tested",
         "artifact": {
             "sha256": digest,
             "source_revision": SOURCE_REVISION,
-            "worker_version": "0.8.0",
+            "worker_version": WORKER_VERSION,
             "profile": PROFILE,
         },
         "backend": {
             "kind": kind,
+            "qualification_generation": QUALIFICATION_GENERATIONS[kind],
             "provider_version": provider_version,
             "configuration_class": configuration_class,
             "tested_configurations": metadata,
@@ -139,15 +146,32 @@ def qualification_report(kind: str, digest: str) -> dict:
     }
 
 
+def legacy_qualification_report(
+    kind: str, source_revision: str, worker_version: str
+) -> dict:
+    """Build a schema-v1 report from an explicitly allowlisted release."""
+    document = qualification_report(kind, "2" * 64)
+    document["schema_version"] = 1
+    document["artifact"]["source_revision"] = source_revision
+    document["artifact"]["worker_version"] = worker_version
+    document["backend"].pop("qualification_generation")
+    return document
+
+
 def create_archive(
     directory: pathlib.Path, bitfile: pathlib.Path = FPGA_BITFILE,
     include_previous_bitfile: bool = False,
+    qualification_policy: pathlib.Path = POLICY,
 ) -> pathlib.Path:
     root = directory / "keysearcher-v1.2.3-linux-x86_64"
     root.mkdir()
     (root / "RELEASE_PROFILE").write_text(PROFILE + "\n", encoding="ascii")
     (root / "SOURCE_REVISION").write_text(
         SOURCE_REVISION + "\n", encoding="ascii"
+    )
+    (root / "VERSION").write_text(WORKER_VERSION + "\n", encoding="ascii")
+    (root / "RELEASE_QUALIFICATION_POLICY.json").write_bytes(
+        qualification_policy.read_bytes()
     )
     archive = directory / "keysearcher-v1.2.3-linux-x86_64.tar.gz"
     with tarfile.open(archive, "w:gz") as package:
@@ -240,6 +264,85 @@ class ReleasePromotionTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(promotion.PromotionError, "duplicate"):
             self.validate(list(self.paths.values()) + [duplicate])
+
+    def test_unchanged_generations_can_inherit_legacy_evidence(self) -> None:
+        cpu = write_report(
+            self.directory,
+            "legacy-cpu",
+            legacy_qualification_report(
+                "cpu", "d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"
+            ),
+        )
+        cuda = write_report(
+            self.directory,
+            "legacy-cuda",
+            legacy_qualification_report(
+                "cuda", "d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"
+            ),
+        )
+        inherited = [
+            promotion.InheritedReport("v0.8.1", cpu),
+            promotion.InheritedReport("v0.8.1", cuda),
+        ]
+
+        policy, artifact, digest, evidence = promotion.validate_evidence_set(
+            POLICY,
+            self.archive,
+            TAG,
+            SOURCE_REVISION,
+            [self.paths["fpga"]],
+            inherited,
+        )
+        attestation = promotion.build_attestation(
+            policy, artifact, self.archive.name, digest, TAG, evidence
+        )
+        reports = {
+            report["backend_kind"]: report for report in attestation["reports"]
+        }
+        self.assertEqual(reports["cpu"]["evidence_basis"], "inherited")
+        self.assertEqual(reports["cpu"]["source"]["release_tag"], "v0.8.1")
+        self.assertEqual(reports["cuda"]["evidence_basis"], "inherited")
+        self.assertEqual(reports["fpga"]["evidence_basis"], "fresh")
+        self.assertEqual(
+            reports["cpu"]["qualification_generation"], "cpu-bitslice-v1"
+        )
+
+    def test_inheritance_fails_closed_on_generation_or_legacy_source(self) -> None:
+        changed_generation = copy.deepcopy(self.documents["cuda"])
+        changed_generation["backend"]["qualification_generation"] = "cuda-v2"
+        changed_path = write_report(
+            self.directory, "changed-generation", changed_generation
+        )
+        with self.assertRaisesRegex(promotion.PromotionError, "generation"):
+            promotion.validate_evidence_set(
+                POLICY,
+                self.archive,
+                TAG,
+                SOURCE_REVISION,
+                [self.paths["cpu"], self.paths["fpga"]],
+                [promotion.InheritedReport("v1.2.2", changed_path)],
+            )
+
+        legacy_sources = (
+            ("d349b5e57f7ae92bc03dc84b5ce290225fcf8530", "0.8.0"),
+            ("d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"),
+        )
+        for index, (revision, version) in enumerate(legacy_sources):
+            with self.subTest(revision=revision):
+                legacy = write_report(
+                    self.directory,
+                    f"unapproved-legacy-{index}",
+                    legacy_qualification_report("cuda", revision, version),
+                )
+                with self.assertRaisesRegex(promotion.PromotionError, "not approved"):
+                    promotion.validate_evidence_set(
+                        POLICY,
+                        self.archive,
+                        TAG,
+                        SOURCE_REVISION,
+                        [self.paths["cpu"], self.paths["fpga"]],
+                        [promotion.InheritedReport("v0.8.0-beta.5", legacy)],
+                    )
 
     def test_mismatched_artifact_fields_are_rejected(self) -> None:
         mutations = {
@@ -354,6 +457,23 @@ class ReleasePromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(promotion.PromotionError, "fields differ"):
             promotion.load_policy(incomplete_policy, PROFILE)
 
+    def test_packaged_policy_must_match_promotion_policy(self) -> None:
+        policy_document = json.loads(POLICY.read_text(encoding="utf-8"))
+        policy_document["profiles"][PROFILE]["qualification_generations"]["cpu"][
+            "id"
+        ] = "cpu-different-generation"
+        different_policy = self.directory / "different-policy.json"
+        different_policy.write_text(json.dumps(policy_document), encoding="utf-8")
+        archive_directory = self.directory / "different-policy-archive"
+        archive_directory.mkdir()
+        archive = create_archive(
+            archive_directory, qualification_policy=different_policy
+        )
+        with self.assertRaisesRegex(promotion.PromotionError, "differs"):
+            promotion.validate_evidence_set(
+                POLICY, archive, TAG, SOURCE_REVISION, list(self.paths.values())
+            )
+
     def test_short_soak_and_incomplete_conformance_are_rejected(self) -> None:
         document = copy.deepcopy(self.documents["cuda"])
         document["tests"][1]["requested_seconds"] = 599
@@ -397,12 +517,27 @@ class ReleasePromotionTests(unittest.TestCase):
         )
         attestation = self.directory / "release-qualification.json"
         attestation.write_text(json.dumps(document), encoding="utf-8")
-        promotion.validate_attestation_binding(attestation, self.archive, TAG)
+        promotion.validate_attestation_binding(attestation, self.archive, TAG, POLICY)
 
         document["release"]["artifact_sha256"] = "2" * 64
         attestation.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(promotion.PromotionError, "artifact digest"):
-            promotion.validate_attestation_binding(attestation, self.archive, TAG)
+            promotion.validate_attestation_binding(
+                attestation, self.archive, TAG, POLICY
+            )
+
+    def test_attestation_binding_requires_complete_backend_lineage(self) -> None:
+        policy, artifact, digest, evidence = self.validate()
+        document = promotion.build_attestation(
+            policy, artifact, self.archive.name, digest, TAG, evidence
+        )
+        document["reports"].pop()
+        attestation = self.directory / "incomplete-attestation.json"
+        attestation.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(promotion.PromotionError, "required backends"):
+            promotion.validate_attestation_binding(
+                attestation, self.archive, TAG, POLICY
+            )
 
 
 if __name__ == "__main__":

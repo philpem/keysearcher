@@ -25,6 +25,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
+      - name: Check out release policy and verifier
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
       - name: Validate prerelease tag
         shell: bash
         run: |
@@ -38,6 +44,25 @@ jobs:
             echo "release is not currently published as a prerelease: $RELEASE_TAG" >&2
             exit 2
           fi
+
+      - name: Download candidate and qualification attestation
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$package_name.tar.gz" \
+            --pattern "$package_name.release-qualification.json"
+
+      - name: Verify qualification attestation binding
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          python3 scripts/validate-release-promotion.py verify-binding \
+            --archive "$package_name.tar.gz" \
+            --tag "$RELEASE_TAG" \
+            --policy packaging/release-qualification-policy.json \
+            "$package_name.release-qualification.json"
 
       - name: Mark qualified prerelease as stable
         shell: bash

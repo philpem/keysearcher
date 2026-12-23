@@ -98,7 +98,10 @@ pinned core build and compile tests, packages the result with its licences and
 software bill of materials, and attaches the archive and its SHA-256 checksum
 to that prerelease. A full release is a separate operator-approved promotion
 after the downloaded archive passes the documented hardware checks.
-Qualification reports are local diagnostic output and are not release assets.
+Raw qualification reports are local diagnostic output and are not release
+assets. Promotion requires the privacy-bounded aggregate qualification
+attestation as a release asset; it records whether each backend result was
+fresh or inherited from an unchanged qualification generation.
 The archive contains only the latest hardware-qualified protocol-v3 production
 FPGA image and its operator handover. That bitfile and its checksum are also
 attached as standalone assets so an FPGA host does not need to download the
@@ -112,8 +115,10 @@ gh workflow run release.yml --ref master -f tag=v0.8.2
 
 The manual path replaces assets with the same names, which makes a failed or
 expired candidate build recoverable without moving the tag. The replacement
-must be qualified again. The workflow refuses a release which is no longer
-marked as a prerelease. Qualification and promotion commands are documented in
+needs a new aggregate attestation; physical runs may be inherited for backend
+qualification generations which have not changed. The workflow refuses a
+release which is no longer marked as a prerelease. Qualification and promotion
+commands are documented in
 [`docs/release-qualification.md`](docs/release-qualification.md).
 
 ### CUDA engine from source

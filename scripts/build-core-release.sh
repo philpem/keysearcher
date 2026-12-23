@@ -53,6 +53,9 @@ main() {
     # checkouts use the checked-out commit rather than a branch name.
     printf '%s\n' "$source_revision" > "$output_directory/SOURCE_REVISION"
     printf '%s\n' 'core-linux-x86_64' > "$output_directory/RELEASE_PROFILE"
+    printf '%s\n' "$version" > "$output_directory/VERSION"
+    cp packaging/release-qualification-policy.json \
+       "$output_directory/RELEASE_QUALIFICATION_POLICY.json"
 
     # FPGA programming images are release inputs rather than products of the
     # client container build. Ship only the current board-qualified production
@@ -80,6 +83,7 @@ main() {
     (
         cd "$output_directory"
         sha256sum keysearcher-linux-x86_64 SOURCE_REVISION RELEASE_PROFILE \
+            VERSION RELEASE_QUALIFICATION_POLICY.json \
             systemd/* \
             > SHA256SUMS
         sha256sum --check SHA256SUMS
