@@ -1,1 +1,2 @@
 .git_archival.txt export-subst
+packaging/windows/NVIDIA-CUDA-EULA.txt whitespace=-blank-at-eol,-space-before-tab

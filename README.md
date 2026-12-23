@@ -3,8 +3,8 @@
 Portable worker and reference code for the distributed CMD05 key search. It
 contains the independent canonical transform, runtime-selected AVX2/SSE2 CPU
 backends, the CUDA backend, the version-2 FPGA UART backend, and Linux, macOS
-and Windows CPU workers that register, benchmark, lease work, report candidates
-and complete work through worker API v1.
+and Windows workers that register, benchmark, lease work, report candidates and
+complete work through worker API v1.
 
 The worker execution and ELF/AppImage distribution model are maintained in the
 control-plane repository's [worker execution specification](https://github.com/philpem/keysearcher-dash/blob/master/docs/worker-execution.md).
@@ -18,9 +18,9 @@ The network worker requires libcurl and SQLite development headers. Linux and
 Windows x86-64 builds use AVX2 where available and otherwise use the baseline
 SSE2 instruction set. macOS arm64 builds use the portable CPU implementation
 and can include the native Metal backend for Apple7 (M1) and newer GPUs. Linux
-also supports the CUDA and FPGA backends. Windows and macOS have
-native identity and credential-storage boundaries; network TLS remains owned
-by the selected libcurl build.
+supports the CUDA and FPGA backends; Windows supports CUDA. Windows and macOS
+have native identity and credential-storage boundaries; network TLS remains
+owned by the selected libcurl build.
 
 On Debian or Ubuntu, install the worker dependency with:
 
@@ -407,7 +407,7 @@ At startup and with the existing 30-second assignment progress report, GPU
 executors log any available temperature, board-power and busy-percentage
 measurements. HIP reads Linux DRM hwmon files matched by PCI address. CUDA
 dynamically loads NVIDIA Management Library (NVML) and matches its device by
-PCI bus ID, then fills any missing fields from Linux hwmon when available.
+PCI bus ID; Linux builds fill any missing fields from hwmon when available.
 NVML is not a required runtime dependency. A driver may expose only some
 fields. SYCL/Level Zero and systems without a usable management source report
 telemetry as unavailable and continue computing. Keysearcher never changes a
@@ -552,14 +552,21 @@ The legacy `--state FILE` form remains CPU-only by default. On a single-GPU host
 `--backend cuda` retains the old one-GPU state-file mode. Multiple executors
 require `--state-dir` so each can recover its own assignment.
 
-### Windows CPU worker
+### Windows CPU and NVIDIA worker
 
-The Windows x86-64 build supports the CPU network worker and uses the same
-server protocol and durable SQLite recovery as Linux. FPGA and CUDA transports
-are not part of this build. Windows always requires `--state-dir`: the worker
-creates or verifies a protected, owner-only directory so the node credential,
-database and SQLite sidecars share one access-control boundary. Reparse points
-are rejected for the directory, node identity and database.
+The Windows x86-64 build supports CPU and NVIDIA CUDA execution and uses the
+same server protocol and durable SQLite recovery as Linux. The worker always
+requires `--state-dir` on Windows and creates or verifies a protected,
+owner-only directory so the node credential, database and SQLite sidecars share
+one access-control boundary. Reparse points are rejected for the directory,
+node identity and database.
+
+The release is built with CUDA Toolkit 12.9.1 for compute capabilities 6.1,
+7.5, 8.6 and 8.9. The CUDA runtime is statically linked, so users do not install
+the Toolkit or place a CUDA DLL beside the executable. CUDA availability is
+checked during GPU enumeration. A missing or incompatible NVIDIA driver emits a
+warning and leaves CPU execution available; explicit CUDA selection still fails
+when no CUDA device is usable.
 
 ```powershell
 .\keysearcher_worker.exe `
@@ -568,20 +575,23 @@ are rejected for the directory, node identity and database.
   --no-gpus --cpu-threads 4 --cpu-priority idle
 ```
 
-CI and tagged releases build and test this executable with MSVC on
-`windows-2025`. Dependencies
+CI and tagged releases build and test this executable with MSVC and the pinned
+CUDA 12.9.1 toolkit on `windows-2022`. Dependencies
 come from the repository's pinned vcpkg manifest. The portable CMD05 reference,
 curl and SQLite are statically linked, while curl uses Windows Schannel for TLS
 and the native Windows certificate store. Certificate and hostname verification
 remain enabled; the worker has no private certificate bundle or insecure
 fallback. CI inspects the final executable's dynamic dependencies to prevent an
-accidental project, curl, SQLite or OpenSSL runtime DLL dependency. Successful
-pushes to `master` publish
-`keysearcher-cpu-windows-x86_64`, including a SHA-256 checksum and dependency
+accidental project, curl, SQLite, OpenSSL or CUDA runtime DLL dependency.
+Successful pushes to `master` publish
+`keysearcher-windows-x86_64`, including a SHA-256 checksum and dependency
 report, as a GitHub Actions artifact. Tagged prereleases additionally attach a
 versioned Windows ZIP and its SHA-256 checksum alongside the Linux assets. The
 tagged workflow repeats `--version`, help, device-list and CPU self-test smoke
-checks against the packaged executable before publication.
+checks against the packaged executable before publication. Hosted CI has no
+NVIDIA device, so its CUDA contract test skips after proving that missing driver
+support does not prevent worker startup. Physical Windows CUDA qualification
+depends on user hardware reports.
 
 The first CI run for a new Windows dependency graph compiles the pinned vcpkg
 packages and saves their binary archives. Later runs restore those archives by

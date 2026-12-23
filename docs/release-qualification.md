@@ -120,12 +120,15 @@ gh release create "$tag" --verify-tag --prerelease \
 
 The `Build release candidate` workflow checks out that tag and builds the core
 package. It then assembles the AMD and Intel beta providers in the pinned SDK
-containers and builds the CPU worker with the pinned Windows dependency
-manifest. Publication is atomic across all three builds: the workflow attaches
-the core archive, latest FPGA image, MultiGPU AppImage, Windows ZIP, SPDX
-inventory, third-party notices and checksums only after every build passes. It
-refuses a release which is not marked as a prerelease. Wait for that workflow
-to pass, then download and verify the candidate:
+containers and builds the CPU and NVIDIA worker with the pinned Windows CUDA
+toolkit and dependency manifest. Hosted Windows CI proves compilation, CPU
+fallback and package dependency closure but has no NVIDIA device; Windows CUDA
+kernel execution therefore remains user-tested rather than release-qualified.
+Publication is atomic across all three builds: the workflow attaches the core
+archive, latest FPGA image, MultiGPU AppImage, Windows ZIP, SPDX inventory,
+third-party notices and checksums only after every build passes. It refuses a
+release which is not marked as a prerelease. Wait for that workflow to pass,
+then download and verify the candidate:
 
 ```sh
 package="keysearcher-${tag}-linux-x86_64"
