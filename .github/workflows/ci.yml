@@ -16,7 +16,9 @@ jobs:
         include:
           - os: ubuntu-24.04
             worker: ON
-          - os: windows-2025
+          # CUDA 12.9 supports the MSVC toolset on the Visual Studio 2022
+          # image; windows-2025 currently selects an unsupported VS generator.
+          - os: windows-2022
             worker: ON
           - os: macos-15
             worker: ON

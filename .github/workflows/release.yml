@@ -201,7 +201,8 @@ jobs:
 
   build-windows:
     name: Build Windows CPU + NVIDIA candidate
-    runs-on: windows-2025
+    # CUDA 12.9 supports the MSVC toolset on the Visual Studio 2022 image.
+    runs-on: windows-2022
     timeout-minutes: 75
     env:
       RELEASE_TAG: >-
