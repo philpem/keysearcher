@@ -103,7 +103,7 @@ bool test_recovery_and_idempotency()
         keysearcher::WorkerState state(database);
         state.store_identity(identity);
         state.store_assignment(assignment);
-        state.checkpoint(1U, 1U, 0U);
+        state.checkpoint(1U, 1U, 0U, 1234U);
         const std::string key = state.idempotency_key(
             "completion", "POST", "/completion", "{}", "generated-key");
         if (key != "generated-key") {
@@ -126,6 +126,7 @@ bool test_recovery_and_idempotency()
         recovered_identity->backend_kind != identity.backend_kind ||
         !recovered_assignment || recovered_assignment->groups_completed != 1U ||
         recovered_assignment->candidates_tested != 1U ||
+        recovered_assignment->elapsed_ms != 1234U ||
         recovered_assignment->campaign_id != assignment.campaign_id ||
         recovered_assignment->campaign_version != assignment.campaign_version ||
         recovered_assignment->generator_version != assignment.generator_version ||
@@ -417,7 +418,7 @@ bool test_legacy_assignment_migrated()
         "INSERT INTO assignment VALUES(1,"
         "'00000000-0000-4000-8000-000000000001',"
         "'00000000-0000-4000-8000-000000000002',"
-        "0,1,1,60,X'EEF6B057F92C7692',0,0,0);";
+        "0,1,1,60,X'EEF6B057F92C7692',1,1,0);";
     char* message = nullptr;
     const int status = sqlite3_exec(handle, setup, nullptr, nullptr, &message);
     const std::string detail = message == nullptr ? "" : message;
@@ -436,7 +437,7 @@ bool test_legacy_assignment_migrated()
     if (!assignment || !assignment->campaign_id.empty() ||
         assignment->campaign_version != 1U ||
         assignment->generator_version != 1U ||
-        !assignment->lease_expires_at.empty()) {
+        !assignment->lease_expires_at.empty() || assignment->elapsed_ms) {
         std::cerr << "legacy assignment metadata was not migrated conservatively\n";
         return false;
     }

@@ -122,37 +122,41 @@ public:
                        200);
     }
 
-    bool replay_deferred_reports()
+    void replay_deferred_reports()
     {
-        bool benchmark_replayed = false;
         for (const keysearcher::PendingRequest& request :
              state_.pending_operations()) {
             const bool benchmark = request.operation == "benchmark" ||
                                    request.operation.rfind("benchmark:", 0) == 0;
             const bool diagnostic =
                 request.operation.rfind("diagnostic:", 0) == 0;
-            if (!benchmark && !diagnostic) {
+            if (benchmark) {
+                // A retained benchmark belongs to the previous process
+                // session. Registration already started a new server session,
+                // so discard stale timing and let the caller benchmark the
+                // current backend rather than replaying or skipping it.
+                state_.complete_operation(request.operation);
+                log_.status(context_,
+                            "Discarded a deferred benchmark from a previous "
+                            "process session.");
+                continue;
+            }
+            if (!diagnostic) {
                 continue;
             }
             const HttpResponse response = wait_for_control_plane(
                 [&](bool single_attempt) {
                     return http_.replay(request, single_attempt);
                 });
-            require_status(response, 200, diagnostic ? 201 : -1);
-            if (diagnostic &&
-                !keysearcher::worker_protocol::parse_diagnostic_passed(
+            require_status(response, 200, 201);
+            if (!keysearcher::worker_protocol::parse_diagnostic_passed(
                     response.body)) {
                 throw std::runtime_error(
                     "backend failed a retained server diagnostic");
             }
             state_.complete_operation(request.operation);
-            benchmark_replayed = benchmark_replayed || benchmark;
-            log_.status(context_,
-                        std::string("Submitted retained ") +
-                            (benchmark ? "benchmark" : "diagnostic result") +
-                            ".");
+            log_.status(context_, "Submitted retained diagnostic result.");
         }
-        return benchmark_replayed;
     }
 
     AssignmentResult run_assignment()
@@ -201,9 +205,24 @@ public:
 
         resume_groups_ = assignment->groups_completed;
         resume_candidates_ = assignment->candidates_tested;
+        resume_elapsed_ms_ = assignment->elapsed_ms.value_or(0U);
         active_candidates_found_ = assignment->candidates_found;
         active_candidates_tested_ = resume_candidates_;
         active_groups_completed_ = resume_groups_;
+        if (!assignment->elapsed_ms && resume_candidates_ != 0U) {
+            // The previous release did not retain active time. Completing its
+            // partial assignment would divide total coverage by only this
+            // process's time, so release it without contributing a rate.
+            log_.warning(
+                context_, "Releasing a legacy partial assignment because its "
+                          "prior active search time is unavailable.");
+            current_assignment_ = &*assignment;
+            const bool released = report_abandonment(
+                *assignment, std::chrono::steady_clock::duration::zero());
+            current_assignment_ = nullptr;
+            return released ? AssignmentResult::released
+                            : AssignmentResult::abandoned;
+        }
         if (keysearcher::platform::shutdown_request() !=
             keysearcher::platform::ShutdownRequest::none) {
             report_abandonment(*assignment, std::chrono::milliseconds(1));
@@ -242,17 +261,16 @@ public:
         const auto elapsed = std::chrono::steady_clock::now() - start;
         current_assignment_ = nullptr;
 
-        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    elapsed)
-                                    .count();
         const std::uint64_t total_candidates = resume_candidates_ +
                                                result.candidates_tested;
         if (total_candidates != assignment->candidate_count) {
             throw std::runtime_error(std::string(backend_.kind()) +
                                      " backend did not search the complete work unit");
         }
-        const std::uint64_t reported_elapsed =
-            elapsed_ms == 0 ? 1U : static_cast<std::uint64_t>(elapsed_ms);
+        const std::uint64_t run_elapsed =
+            std::max<std::uint64_t>(1U, elapsed_milliseconds(elapsed));
+        const std::uint64_t reported_elapsed = std::max<std::uint64_t>(
+            1U, total_elapsed_milliseconds(elapsed));
         const std::string completion =
             keysearcher::worker_protocol::serialize_completion(
                 active_candidates_found_ != 0U
@@ -277,13 +295,13 @@ public:
         current_assignment_ = nullptr;
         state_.clear_assignment();
         const std::uint64_t measured_rate =
-            average_rate(result.candidates_tested, reported_elapsed);
+            average_rate(result.candidates_tested, run_elapsed);
         log_.status(context_,
                     "Completed assignment " + assignment->assignment_id + ": " +
                         format_count(total_candidates) + " total candidates; " +
                         format_count(result.candidates_tested) +
                         " searched in this run in " +
-                        std::to_string(reported_elapsed) + " ms (" +
+                        std::to_string(run_elapsed) + " ms (" +
                         format_count(measured_rate) +
                         " candidates/s); found " +
                         format_count(active_candidates_found_) + ".");
@@ -490,7 +508,18 @@ private:
     {
         const auto milliseconds =
             std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-        return milliseconds <= 0 ? 1U : static_cast<std::uint64_t>(milliseconds);
+        return milliseconds <= 0 ? 0U : static_cast<std::uint64_t>(milliseconds);
+    }
+
+    std::uint64_t total_elapsed_milliseconds(
+        std::chrono::steady_clock::duration run_elapsed) const
+    {
+        const std::uint64_t segment = elapsed_milliseconds(run_elapsed);
+        if (segment > std::numeric_limits<std::uint64_t>::max() -
+                          resume_elapsed_ms_) {
+            return std::numeric_limits<std::uint64_t>::max();
+        }
+        return resume_elapsed_ms_ + segment;
     }
 
     static void abandon_if_requested()
@@ -501,7 +530,9 @@ private:
         }
     }
 
-    void report_abandonment(
+    // Return true only when the server accepted the release and its local
+    // assignment state was cleared. Ambiguous failures remain replayable.
+    bool report_abandonment(
         const keysearcher::StoredAssignment& assignment,
         std::chrono::steady_clock::duration elapsed)
     {
@@ -513,9 +544,10 @@ private:
                 context_,
                 "Could not submit retained assignment evidence before shutdown. "
                 "Its local checkpoint was retained for recovery.");
-            return;
+            return false;
         }
-        const std::uint64_t reported_elapsed = elapsed_milliseconds(elapsed);
+        const std::uint64_t reported_elapsed = std::max<std::uint64_t>(
+            1U, total_elapsed_milliseconds(elapsed));
         const std::string completion =
             keysearcher::worker_protocol::serialize_completion(
                 keysearcher::worker_protocol::CompletionOutcome::execution_error,
@@ -532,12 +564,14 @@ private:
                                       assignment.assignment_id + " after " +
                                       format_count(active_candidates_tested_) +
                                       " completed candidates.");
+            return true;
         } catch (const std::exception& error) {
             log_.warning(context_, "Could not release assignment " +
                                        assignment.assignment_id + ": " +
                                        error.what() +
                                        ". Its local checkpoint was retained for "
                                        "recovery.");
+            return false;
         }
     }
 
@@ -746,14 +780,16 @@ private:
         const std::uint64_t newly_tested = keysearcher::cmd05::candidate_count(
             current_assignment_->first_group + resume_groups_,
             current_assignment_->first_group + total_groups);
-        state_.checkpoint(total_groups, resume_candidates_ + newly_tested,
-                          active_candidates_found_);
+        const auto now = std::chrono::steady_clock::now();
+        state_.checkpoint(
+            total_groups, resume_candidates_ + newly_tested,
+            active_candidates_found_,
+            total_elapsed_milliseconds(now - assignment_started_));
         watchdog->progress();
         active_candidates_tested_ = resume_candidates_ + newly_tested;
         active_groups_completed_ = total_groups;
         abandon_if_requested();
 
-        const auto now = std::chrono::steady_clock::now();
         if (now >= next_operator_progress_) {
             report_operator_progress(now);
             next_operator_progress_ = now + kOperatorProgressInterval;
@@ -843,6 +879,7 @@ private:
     const keysearcher::StoredAssignment* current_assignment_ = nullptr;
     std::uint64_t resume_groups_ = 0;
     std::uint64_t resume_candidates_ = 0;
+    std::uint64_t resume_elapsed_ms_ = 0;
     std::uint64_t active_candidates_found_ = 0;
     std::uint64_t active_candidates_tested_ = 0;
     std::uint64_t active_groups_completed_ = 0;
@@ -886,9 +923,9 @@ void CampaignWorker::report_benchmark(
     impl_->report_benchmark(display_name, measured_rate);
 }
 
-bool CampaignWorker::replay_deferred_reports()
+void CampaignWorker::replay_deferred_reports()
 {
-    return impl_->replay_deferred_reports();
+    impl_->replay_deferred_reports();
 }
 
 CampaignWorker::AssignmentResult CampaignWorker::run_assignment()

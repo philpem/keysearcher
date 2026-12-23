@@ -35,6 +35,8 @@ public:
     enum class AssignmentResult {
         no_work,
         completed,
+        // A recoverable assignment was returned without a valid rate sample.
+        released,
         abandoned,
     };
 
@@ -53,7 +55,7 @@ public:
     void report_benchmark(
         std::string_view display_name,
         std::optional<std::uint64_t> measured_rate = std::nullopt);
-    bool replay_deferred_reports();
+    void replay_deferred_reports();
     AssignmentResult run_assignment();
 
 private:
