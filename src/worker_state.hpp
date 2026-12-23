@@ -47,6 +47,10 @@ struct StoredAssignment {
     std::uint64_t groups_completed = 0;
     std::uint64_t candidates_tested = 0;
     std::uint64_t candidates_found = 0;
+    // Active search time accumulated across process invocations. Completion
+    // timing includes work completed before a restart so throughput remains
+    // proportional to the assignment's total candidate count.
+    std::uint64_t elapsed_ms = 0;
 };
 
 // Exact durable HTTP request. Replaying this value preserves both request
@@ -85,7 +89,8 @@ public:
     void store_assignment(const StoredAssignment& assignment);
     void checkpoint(std::uint64_t groups_completed,
                     std::uint64_t candidates_tested,
-                    std::uint64_t candidates_found);
+                    std::uint64_t candidates_found,
+                    std::uint64_t elapsed_ms);
     void clear_assignment();
 
     bool persist_candidate(std::string_view assignment_id,
@@ -108,6 +113,8 @@ public:
                                 std::string_view body,
                                 std::string_view generated_key);
     std::vector<PendingRequest> pending_operations() const;
+    // Remove a pending outbox operation, either because it was acknowledged
+    // or because it belongs to an obsolete process session.
     void complete_operation(std::string_view operation);
 
 private:

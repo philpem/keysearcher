@@ -235,11 +235,9 @@ bool run_executor_attempt(ExecutorRun& run,
             }
         }
         if (!run.register_only) {
-            const bool benchmark_replayed = worker.replay_deferred_reports();
-            if (!benchmark_replayed) {
-                worker.report_benchmark(
-                    run.presentation.display_name, measured_rate);
-            }
+            worker.replay_deferred_reports();
+            worker.report_benchmark(
+                run.presentation.display_name, measured_rate);
             for (;;) {
                 if (keysearcher::platform::shutdown_request() !=
                     keysearcher::platform::ShutdownRequest::none) {

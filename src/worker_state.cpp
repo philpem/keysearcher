@@ -180,7 +180,8 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             "candidate_count INTEGER NOT NULL, heartbeat_seconds INTEGER NOT NULL,"
             "target BLOB NOT NULL, groups_completed INTEGER NOT NULL DEFAULT 0,"
             "candidates_tested INTEGER NOT NULL DEFAULT 0,"
-            "candidates_found INTEGER NOT NULL DEFAULT 0)"
+            "candidates_found INTEGER NOT NULL DEFAULT 0,"
+            "elapsed_ms INTEGER NOT NULL DEFAULT 0)"
         );
         if (!table_has_column(database_, "assignment", "campaign_id") ||
             !table_has_column(database_, "assignment", "campaign_version") ||
@@ -215,6 +216,12 @@ WorkerState::WorkerState(const std::filesystem::path& path)
                 rollback_noexcept(database_);
                 throw;
             }
+        }
+        if (!table_has_column(database_, "assignment", "elapsed_ms")) {
+            // Older releases did not persist active search time, so a resumed
+            // assignment could report only its final process invocation.
+            execute("ALTER TABLE assignment ADD COLUMN elapsed_ms INTEGER "
+                    "NOT NULL DEFAULT 0");
         }
         execute(
             "CREATE TABLE IF NOT EXISTS outbox ("
@@ -298,7 +305,8 @@ std::optional<StoredAssignment> WorkerState::assignment() const
         "SELECT assignment_id, work_unit_id, campaign_id, campaign_version, "
         "generator_version, lease_expires_at, first_group, end_group, "
         "candidate_count, heartbeat_seconds, target, groups_completed, "
-        "candidates_tested, candidates_found FROM assignment WHERE singleton = 1");
+        "candidates_tested, candidates_found, elapsed_ms "
+        "FROM assignment WHERE singleton = 1");
     const int status = sqlite3_step(query.get());
     if (status == SQLITE_DONE) {
         return std::nullopt;
@@ -326,6 +334,7 @@ std::optional<StoredAssignment> WorkerState::assignment() const
         column_u64(query.get(), 11),
         column_u64(query.get(), 12),
         column_u64(query.get(), 13),
+        column_u64(query.get(), 14),
     };
     std::memcpy(result.target.data(), target, result.target.size());
     return result;
@@ -340,8 +349,8 @@ void WorkerState::store_assignment(const StoredAssignment& assignment)
             database_,
             "INSERT INTO assignment(singleton, assignment_id, work_unit_id, "
             "campaign_id, campaign_version, generator_version, lease_expires_at, "
-            "first_group, end_group, candidate_count, heartbeat_seconds, target) "
-            "VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            "first_group, end_group, candidate_count, heartbeat_seconds, target, "
+            "elapsed_ms) VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         bind_text(insert.get(), 1, assignment.assignment_id);
         bind_text(insert.get(), 2, assignment.work_unit_id);
         bind_text(insert.get(), 3, assignment.campaign_id);
@@ -357,6 +366,7 @@ void WorkerState::store_assignment(const StoredAssignment& assignment)
                               SQLITE_TRANSIENT) != SQLITE_OK) {
             throw std::runtime_error("cannot bind worker assignment target");
         }
+        bind_u64(insert.get(), 12, assignment.elapsed_ms);
         insert.expect_done();
         execute("COMMIT");
     } catch (...) {
@@ -367,15 +377,17 @@ void WorkerState::store_assignment(const StoredAssignment& assignment)
 
 void WorkerState::checkpoint(std::uint64_t groups_completed,
                              std::uint64_t candidates_tested,
-                             std::uint64_t candidates_found)
+                             std::uint64_t candidates_found,
+                             std::uint64_t elapsed_ms)
 {
     Statement update(database_,
                      "UPDATE assignment SET groups_completed = ?, "
-                     "candidates_tested = ?, candidates_found = ? "
+                     "candidates_tested = ?, candidates_found = ?, elapsed_ms = ? "
                      "WHERE singleton = 1");
     bind_u64(update.get(), 1, groups_completed);
     bind_u64(update.get(), 2, candidates_tested);
     bind_u64(update.get(), 3, candidates_found);
+    bind_u64(update.get(), 4, elapsed_ms);
     update.expect_done();
     if (sqlite3_changes(database_) != 1) {
         throw std::runtime_error("cannot checkpoint absent worker assignment");

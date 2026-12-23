@@ -27,6 +27,8 @@ import time
 # Enough complete fibres to observe durable progress, while remaining practical
 # under AddressSanitizer's deliberately slow CPU-search instrumentation.
 GROUP_COUNT = 16
+STALE_BENCHMARK_KEY = "00000000-0000-4000-8000-000000000009"
+STALE_BENCHMARK_BODY = {"candidates_per_second": 987654321}
 
 
 class ApiState:
@@ -36,6 +38,8 @@ class ApiState:
         self.second_work = threading.Event()
         self.requests: list[str] = []
         self.executor_bodies: list[dict[str, object]] = []
+        self.executor_path: str | None = None
+        self.benchmark_attempts: list[tuple[str | None, dict[str, object]]] = []
         self.candidate_body: dict[str, object] | None = None
         self.completion_attempts: list[tuple[str | None, dict[str, object]]] = []
         self.lock = threading.Lock()
@@ -81,6 +85,7 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         body = self.read_json()
         self.server.state.executor_bodies.append(body)
+        self.server.state.executor_path = self.path
         self.server.state.record(self.path)
         self.send_json(201, {})
 
@@ -98,6 +103,8 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
                 )
             })
         elif self.path.endswith("/benchmark"):
+            state.benchmark_attempts.append(
+                (self.headers.get("Idempotency-Key"), body))
             self.send_json(200, {})
         elif self.path.endswith("/work") and not state.first_work.is_set():
             state.first_work.set()
@@ -232,6 +239,17 @@ def main() -> int:
             # are durable but before either can reach the server.
             process.kill()
             first_stdout, first_stderr = process.communicate(timeout=10)
+            assert state.executor_path is not None
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "INSERT INTO outbox(operation, idempotency_key, method, path, body) "
+                    "VALUES('benchmark', ?, 'POST', ?, ?)",
+                    (
+                        STALE_BENCHMARK_KEY,
+                        state.executor_path + "/benchmark",
+                        json.dumps(STALE_BENCHMARK_BODY),
+                    ),
+                )
             process = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             # Synchronize with the outer reconnect state rather than startup
@@ -274,6 +292,20 @@ def main() -> int:
             raise RuntimeError("worker did not report the node profile link")
         if not state.executor_bodies:
             raise RuntimeError("worker did not register an executor")
+        with state.lock:
+            benchmark_attempts = list(state.benchmark_attempts)
+        if any(
+            key == STALE_BENCHMARK_KEY or body == STALE_BENCHMARK_BODY
+            for key, body in benchmark_attempts
+        ):
+            raise RuntimeError(
+                f"worker replayed a stale benchmark after restart: {benchmark_attempts}"
+            )
+        if len(benchmark_attempts) < 2:
+            raise RuntimeError(
+                "worker did not submit a fresh benchmark after restart: "
+                f"{benchmark_attempts}"
+            )
         for registration in state.executor_bodies:
             hardware_model = registration.get("hardware_model")
             if not isinstance(hardware_model, str) or not hardware_model:

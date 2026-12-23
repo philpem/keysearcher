@@ -103,7 +103,7 @@ bool test_recovery_and_idempotency()
         keysearcher::WorkerState state(database);
         state.store_identity(identity);
         state.store_assignment(assignment);
-        state.checkpoint(1U, 1U, 0U);
+        state.checkpoint(1U, 1U, 0U, 1234U);
         const std::string key = state.idempotency_key(
             "completion", "POST", "/completion", "{}", "generated-key");
         if (key != "generated-key") {
@@ -126,6 +126,7 @@ bool test_recovery_and_idempotency()
         recovered_identity->backend_kind != identity.backend_kind ||
         !recovered_assignment || recovered_assignment->groups_completed != 1U ||
         recovered_assignment->candidates_tested != 1U ||
+        recovered_assignment->elapsed_ms != 1234U ||
         recovered_assignment->campaign_id != assignment.campaign_id ||
         recovered_assignment->campaign_version != assignment.campaign_version ||
         recovered_assignment->generator_version != assignment.generator_version ||
@@ -436,7 +437,8 @@ bool test_legacy_assignment_migrated()
     if (!assignment || !assignment->campaign_id.empty() ||
         assignment->campaign_version != 1U ||
         assignment->generator_version != 1U ||
-        !assignment->lease_expires_at.empty()) {
+        !assignment->lease_expires_at.empty() ||
+        assignment->elapsed_ms != 0U) {
         std::cerr << "legacy assignment metadata was not migrated conservatively\n";
         return false;
     }
