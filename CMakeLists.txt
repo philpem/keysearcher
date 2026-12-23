@@ -1323,7 +1323,11 @@ if(BUILD_TESTING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_reconnect_integration.py
             $<TARGET_FILE:keysearcher_worker>)
-    set_tests_properties(worker_reconnect_integration PROPERTIES TIMEOUT 90)
+    # This fixture covers three independently bounded process-lifecycle
+    # scenarios. AddressSanitizer makes their real CPU searches substantially
+    # slower, so the CTest envelope must cover the complete fixture rather than
+    # expiring during a healthy instrumented search.
+    set_tests_properties(worker_reconnect_integration PROPERTIES TIMEOUT 240)
     # This integration distinguishes immediate CPU-admission shutdown from the
     # FPGA reconstruction policy's own ten-second escalation. Instrumented CPU
     # startup exceeds that window, while the underlying policies and shutdown
