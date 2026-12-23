@@ -35,7 +35,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 An ordinary checkout build reports its complete Git revision as build metadata,
-for example `0.8.1+g012345...`, when registering with the server. Git source
+for example `0.8.2+g012345...`, when registering with the server. Git source
 archives carry the same revision through `.git_archival.txt`; official release
 builds supply their tag-derived version explicitly and retain that version.
 
@@ -107,7 +107,7 @@ choices.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh
-gh workflow run release.yml --ref master -f tag=v0.8.1
+gh workflow run release.yml --ref master -f tag=v0.8.2
 ```
 
 The manual path replaces assets with the same names, which makes a failed or

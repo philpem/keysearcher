@@ -60,19 +60,19 @@ if(NOT unexpanded_archive_revision STREQUAL "unknown")
 endif()
 
 keysearcher_resolve_worker_version(
-    checkout_version "0.8.1" "" "${archive_revision}")
-if(NOT checkout_version STREQUAL "0.8.1+g${archive_revision}")
+    checkout_version "0.8.2" "" "${archive_revision}")
+if(NOT checkout_version STREQUAL "0.8.2+g${archive_revision}")
     message(FATAL_ERROR "checkout worker version was not revision-qualified")
 endif()
 
 keysearcher_resolve_worker_version(
-    unknown_version "0.8.1" "" "unknown")
-if(NOT unknown_version STREQUAL "0.8.1")
+    unknown_version "0.8.2" "" "unknown")
+if(NOT unknown_version STREQUAL "0.8.2")
     message(FATAL_ERROR "unknown revision changed the worker version")
 endif()
 
 keysearcher_resolve_worker_version(
-    release_version "0.8.1" "0.8.1" "${archive_revision}")
-if(NOT release_version STREQUAL "0.8.1")
+    release_version "0.8.2" "0.8.2" "${archive_revision}")
+if(NOT release_version STREQUAL "0.8.2")
     message(FATAL_ERROR "explicit release version was not preserved")
 endif()
