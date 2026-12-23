@@ -576,7 +576,7 @@ when no CUDA device is usable.
 ```
 
 CI and tagged releases build and test this executable with MSVC and the pinned
-CUDA 12.9.1 toolkit on `windows-2025`. Dependencies
+CUDA 12.9.1 toolkit on `windows-2022`. Dependencies
 come from the repository's pinned vcpkg manifest. The portable CMD05 reference,
 curl and SQLite are statically linked, while curl uses Windows Schannel for TLS
 and the native Windows certificate store. Certificate and hostname verification
