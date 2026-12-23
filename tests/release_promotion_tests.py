@@ -11,11 +11,13 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts" / "validate-release-promotion.py"
 POLICY = ROOT / "packaging" / "release-qualification-policy.json"
+PROMOTION_WORKFLOW = ROOT / ".github" / "workflows" / "promote-release.yml"
 PREVIOUS_FPGA_FILENAME = (
     "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
 )
@@ -56,6 +58,17 @@ QUALIFICATION_GENERATIONS = {
     "cuda": "cuda-word-bitsliced-v1",
     "fpga": "fpga-uart-v3-build-00020015",
 }
+V081_REVISION = "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
+BETA5_REVISION = "d349b5e57f7ae92bc03dc84b5ce290225fcf8530"
+TEST_TAG_REVISIONS = {
+    "v0.8.0-beta.5": BETA5_REVISION,
+    "v0.8.1": V081_REVISION,
+    "v1.2.2": SOURCE_REVISION,
+}
+
+
+def test_tag_revision(tag: str) -> str:
+    return TEST_TAG_REVISIONS[tag]
 
 
 def conformance_evidence() -> dict:
@@ -241,6 +254,33 @@ class ReleasePromotionTests(unittest.TestCase):
         self.paths[kind] = path
         return path
 
+    def test_tag_resolution_uses_fully_qualified_ref(self) -> None:
+        completed = promotion.subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=SOURCE_REVISION + "\n", stderr=""
+        )
+        with mock.patch.object(
+            promotion.subprocess, "run", return_value=completed
+        ) as run:
+            self.assertEqual(
+                promotion.resolve_tag_revision(TAG, ROOT), SOURCE_REVISION
+            )
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "rev-parse",
+                "--verify",
+                f"refs/tags/{TAG}^{{commit}}",
+            ],
+        )
+
+    def test_promotion_workflow_checks_out_exact_tag_and_passes_revision(self) -> None:
+        workflow = PROMOTION_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("ref: refs/tags/${{ inputs.tag }}", workflow)
+        self.assertIn("--source-revision \"$source_revision\"", workflow)
+
     def test_complete_policy_writes_release_qualified_attestation(self) -> None:
         policy, artifact, digest, evidence = self.validate()
         attestation = promotion.build_attestation(
@@ -270,14 +310,14 @@ class ReleasePromotionTests(unittest.TestCase):
             self.directory,
             "legacy-cpu",
             legacy_qualification_report(
-                "cpu", "d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"
+                "cpu", V081_REVISION, "0.8.1"
             ),
         )
         cuda = write_report(
             self.directory,
             "legacy-cuda",
             legacy_qualification_report(
-                "cuda", "d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"
+                "cuda", V081_REVISION, "0.8.1"
             ),
         )
         inherited = [
@@ -292,6 +332,7 @@ class ReleasePromotionTests(unittest.TestCase):
             SOURCE_REVISION,
             [self.paths["fpga"]],
             inherited,
+            test_tag_revision,
         )
         attestation = promotion.build_attestation(
             policy, artifact, self.archive.name, digest, TAG, evidence
@@ -321,28 +362,39 @@ class ReleasePromotionTests(unittest.TestCase):
                 SOURCE_REVISION,
                 [self.paths["cpu"], self.paths["fpga"]],
                 [promotion.InheritedReport("v1.2.2", changed_path)],
+                test_tag_revision,
             )
 
-        legacy_sources = (
-            ("d349b5e57f7ae92bc03dc84b5ce290225fcf8530", "0.8.0"),
-            ("d19d2e6c945c6f0a6b0381932f5df159e6621fb6", "0.8.1"),
+        stale_legacy = write_report(
+            self.directory,
+            "unapproved-legacy",
+            legacy_qualification_report("cuda", BETA5_REVISION, "0.8.0"),
         )
-        for index, (revision, version) in enumerate(legacy_sources):
-            with self.subTest(revision=revision):
-                legacy = write_report(
-                    self.directory,
-                    f"unapproved-legacy-{index}",
-                    legacy_qualification_report("cuda", revision, version),
-                )
-                with self.assertRaisesRegex(promotion.PromotionError, "not approved"):
-                    promotion.validate_evidence_set(
-                        POLICY,
-                        self.archive,
-                        TAG,
-                        SOURCE_REVISION,
-                        [self.paths["cpu"], self.paths["fpga"]],
-                        [promotion.InheritedReport("v0.8.0-beta.5", legacy)],
-                    )
+        with self.assertRaisesRegex(promotion.PromotionError, "not approved"):
+            promotion.validate_evidence_set(
+                POLICY,
+                self.archive,
+                TAG,
+                SOURCE_REVISION,
+                [self.paths["cpu"], self.paths["fpga"]],
+                [promotion.InheritedReport("v0.8.0-beta.5", stale_legacy)],
+                test_tag_revision,
+            )
+
+    def test_inherited_report_revision_must_match_source_tag(self) -> None:
+        inherited = write_report(
+            self.directory, "inherited-v2", self.documents["cuda"]
+        )
+        with self.assertRaisesRegex(promotion.PromotionError, "does not match"):
+            promotion.validate_evidence_set(
+                POLICY,
+                self.archive,
+                TAG,
+                SOURCE_REVISION,
+                [self.paths["cpu"], self.paths["fpga"]],
+                [promotion.InheritedReport("v0.8.0-beta.5", inherited)],
+                test_tag_revision,
+            )
 
     def test_mismatched_artifact_fields_are_rejected(self) -> None:
         mutations = {
@@ -517,13 +569,27 @@ class ReleasePromotionTests(unittest.TestCase):
         )
         attestation = self.directory / "release-qualification.json"
         attestation.write_text(json.dumps(document), encoding="utf-8")
-        promotion.validate_attestation_binding(attestation, self.archive, TAG, POLICY)
+        promotion.validate_attestation_binding(
+            attestation, self.archive, TAG, SOURCE_REVISION, POLICY
+        )
 
         document["release"]["artifact_sha256"] = "2" * 64
         attestation.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(promotion.PromotionError, "artifact digest"):
             promotion.validate_attestation_binding(
-                attestation, self.archive, TAG, POLICY
+                attestation, self.archive, TAG, SOURCE_REVISION, POLICY
+            )
+
+    def test_attestation_binding_requires_tag_commit(self) -> None:
+        policy, artifact, digest, evidence = self.validate()
+        document = promotion.build_attestation(
+            policy, artifact, self.archive.name, digest, TAG, evidence
+        )
+        attestation = self.directory / "wrong-tag-commit-attestation.json"
+        attestation.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(promotion.PromotionError, "release tag"):
+            promotion.validate_attestation_binding(
+                attestation, self.archive, TAG, "2" * 40, POLICY
             )
 
     def test_attestation_binding_requires_complete_backend_lineage(self) -> None:
@@ -536,7 +602,7 @@ class ReleasePromotionTests(unittest.TestCase):
         attestation.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(promotion.PromotionError, "required backends"):
             promotion.validate_attestation_binding(
-                attestation, self.archive, TAG, POLICY
+                attestation, self.archive, TAG, SOURCE_REVISION, POLICY
             )
 
 

@@ -212,16 +212,18 @@ unexpected skip, warning or configuration difference as a failed release check.
 Aggregate the fresh reports and any compatible earlier reports. Pass fresh
 reports as positional arguments. Pass inherited reports as
 `--inherit SOURCE-TAG=REPORT`; the validator rejects a changed generation,
-unapproved schema-v1 source mapping, duplicate backend or missing backend. For
-example, this command carries CPU and CUDA evidence forward while requiring a
-fresh FPGA report:
+an inherited report whose source revision does not match the exact local Git
+tag, an unapproved schema-v1 source mapping, a duplicate backend or a missing
+backend. Ensure the source release tags are present in the local repository
+before running the command. For example, this command carries CPU and CUDA
+evidence forward while requiring a fresh FPGA report:
 
 ```sh
 python3 scripts/validate-release-promotion.py aggregate \
   --policy packaging/release-qualification-policy.json \
   --archive "$package.tar.gz" \
   --tag "$tag" \
-  --source-revision "$(git rev-parse "$tag^{commit}")" \
+  --source-revision "$(git rev-parse --verify "refs/tags/${tag}^{commit}")" \
   --output "$package.release-qualification.json" \
   --inherit "v0.8.1=keysearcher-v0.8.1-linux-x86_64.cpu.qualification.json" \
   --inherit "v0.8.1=keysearcher-v0.8.1-linux-x86_64.cuda.qualification.json" \
@@ -242,7 +244,9 @@ gh workflow run promote-release.yml --ref master -f tag="$tag"
 
 The promotion workflow downloads the candidate and aggregate attestation and
 refuses promotion unless their tag, archive digest, packaged source revision,
-worker version and qualification policy agree. It records the trusted
+worker version and qualification policy agree. It checks out the fully
+qualified tag ref and independently requires the packaged source revision to
+match that tag's commit. It records the trusted
 administrator's decision; it does not repeat the physical hardware tests.
 Requalify only backend generations changed since their source reports. Keep the
 source reports at least as long as a release attestation inherits them, because

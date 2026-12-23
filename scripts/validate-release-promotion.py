@@ -12,14 +12,16 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import math
 import pathlib
 import re
+import subprocess
 import sys
 import tarfile
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 
 POLICY_SCHEMA_VERSION = 2
@@ -100,6 +102,9 @@ class InheritedReport:
     path: pathlib.Path
 
 
+TagRevisionResolver = Callable[[str], str]
+
+
 # Policy and packaged-artifact inputs
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -125,6 +130,37 @@ def load_json(path: pathlib.Path, description: str) -> dict[str, Any]:
     if not isinstance(document, dict):
         raise PromotionError(f"{description} {path.name} is not a JSON object")
     return document
+
+
+def resolve_tag_revision(tag: str, repository_path: pathlib.Path) -> str:
+    """Resolve an exact local tag ref to the commit it identifies.
+
+    Short ref names are deliberately excluded: a branch with the same name as
+    a release tag must never become qualification lineage by ref ambiguity.
+    """
+    if not TAG_PATTERN.fullmatch(tag):
+        raise PromotionError(f"release tag {tag!r} is invalid")
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository_path),
+                "rev-parse",
+                "--verify",
+                f"refs/tags/{tag}^{{commit}}",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PromotionError(f"cannot resolve release tag {tag!r}: {error}") from error
+    revision = completed.stdout.strip()
+    if completed.returncode != 0 or not REVISION_PATTERN.fullmatch(revision):
+        raise PromotionError(f"cannot resolve release tag {tag!r} to a commit")
+    return revision
 
 
 def require_exact_keys(
@@ -733,6 +769,7 @@ def validate_report(
     policy: ProfilePolicy,
     basis: str = "fresh",
     source_release_tag: str | None = None,
+    source_tag_revision: str | None = None,
 ) -> Evidence:
     """Validate fresh or explicitly inherited backend hardware evidence."""
     raw_document = load_json(path, "qualification report")
@@ -766,6 +803,14 @@ def validate_report(
     artifact_record = validate_report_artifact(
         document["artifact"], path.name, basis, artifact_digest, artifact
     )
+    if (
+        basis == "inherited"
+        and artifact_record["source_revision"] != source_tag_revision
+    ):
+        raise PromotionError(
+            f"report {path.name} source revision does not match "
+            f"release tag {source_release_tag!r}"
+        )
 
     backend_fields = {
         "kind", "provider_version", "configuration_class",
@@ -880,6 +925,7 @@ def validate_evidence_set(
     expected_revision: str,
     report_paths: Sequence[pathlib.Path],
     inherited_reports: Sequence[InheritedReport] = (),
+    tag_revision_resolver: TagRevisionResolver | None = None,
 ) -> tuple[ProfilePolicy, ArtifactMetadata, str, list[Evidence]]:
     """Validate current packaging plus a complete backend evidence lineage."""
     if not TAG_PATTERN.fullmatch(tag):
@@ -904,17 +950,24 @@ def validate_evidence_set(
     evidence = [
         validate_report(path, digest, artifact, policy) for path in report_paths
     ]
-    evidence.extend(
-        validate_report(
-            inherited.path,
-            digest,
-            artifact,
-            policy,
-            basis="inherited",
-            source_release_tag=inherited.source_release_tag,
+    if tag_revision_resolver is None:
+        tag_revision_resolver = functools.partial(
+            resolve_tag_revision, repository_path=policy_path.parent
         )
-        for inherited in inherited_reports
-    )
+    for inherited in inherited_reports:
+        evidence.append(
+            validate_report(
+                inherited.path,
+                digest,
+                artifact,
+                policy,
+                basis="inherited",
+                source_release_tag=inherited.source_release_tag,
+                source_tag_revision=tag_revision_resolver(
+                    inherited.source_release_tag
+                ),
+            )
+        )
     kinds = [item.document["backend"]["kind"] for item in evidence]
     duplicates = sorted(kind for kind in set(kinds) if kinds.count(kind) > 1)
     if duplicates:
@@ -1091,11 +1144,14 @@ def validate_attestation_binding(
     attestation_path: pathlib.Path,
     archive: pathlib.Path,
     tag: str,
+    expected_revision: str,
     policy_path: pathlib.Path,
 ) -> None:
     """Confirm that a staged aggregate names the candidate and full policy."""
     if not TAG_PATTERN.fullmatch(tag):
         raise PromotionError("release tag is invalid")
+    if not REVISION_PATTERN.fullmatch(expected_revision):
+        raise PromotionError("expected source revision is invalid")
     attestation = require_exact_keys(
         load_json(attestation_path, "release attestation"),
         {
@@ -1133,6 +1189,8 @@ def validate_attestation_binding(
         "release attestation artifact",
     )
     artifact = read_artifact_metadata(archive)
+    if artifact.source_revision != expected_revision:
+        raise PromotionError("packaged source revision does not match release tag")
     policy = load_policy(policy_path, artifact.profile)
     if artifact.policy_sha256 != sha256_file(policy_path):
         raise PromotionError("packaged release policy differs from promotion policy")
@@ -1194,6 +1252,7 @@ def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     verify.add_argument("--archive", required=True, type=pathlib.Path)
     verify.add_argument("--tag", required=True)
+    verify.add_argument("--source-revision", required=True)
     verify.add_argument("--policy", required=True, type=pathlib.Path)
     verify.add_argument("attestation", type=pathlib.Path)
     return parser.parse_args(argv)
@@ -1207,6 +1266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arguments.attestation,
                 arguments.archive,
                 arguments.tag,
+                arguments.source_revision,
                 arguments.policy,
             )
             return 0
