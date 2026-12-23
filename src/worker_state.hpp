@@ -47,10 +47,10 @@ struct StoredAssignment {
     std::uint64_t groups_completed = 0;
     std::uint64_t candidates_tested = 0;
     std::uint64_t candidates_found = 0;
-    // Active search time accumulated across process invocations. Completion
-    // timing includes work completed before a restart so throughput remains
-    // proportional to the assignment's total candidate count.
-    std::uint64_t elapsed_ms = 0;
+    // Active search time accumulated across process invocations. A missing
+    // value identifies progress migrated from a release which did not retain
+    // timing; that assignment cannot produce a valid throughput sample.
+    std::optional<std::uint64_t> elapsed_ms = 0U;
 };
 
 // Exact durable HTTP request. Replaying this value preserves both request

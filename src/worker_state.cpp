@@ -99,6 +99,15 @@ std::uint64_t column_u64(sqlite3_stmt* statement, int column)
     return static_cast<std::uint64_t>(value);
 }
 
+std::optional<std::uint64_t> column_optional_u64(
+    sqlite3_stmt* statement, int column)
+{
+    if (sqlite3_column_type(statement, column) == SQLITE_NULL) {
+        return std::nullopt;
+    }
+    return column_u64(statement, column);
+}
+
 bool table_has_column(sqlite3* database, const char* table, const char* column)
 {
     const std::string sql = "PRAGMA table_info(" + std::string(table) + ")";
@@ -218,10 +227,10 @@ WorkerState::WorkerState(const std::filesystem::path& path)
             }
         }
         if (!table_has_column(database_, "assignment", "elapsed_ms")) {
-            // Older releases did not persist active search time, so a resumed
-            // assignment could report only its final process invocation.
-            execute("ALTER TABLE assignment ADD COLUMN elapsed_ms INTEGER "
-                    "NOT NULL DEFAULT 0");
+            // Retain NULL for an in-progress legacy assignment: its prior
+            // active time is unknowable and must not become a rate sample.
+            // Assignments created by this release always store a value.
+            execute("ALTER TABLE assignment ADD COLUMN elapsed_ms INTEGER");
         }
         execute(
             "CREATE TABLE IF NOT EXISTS outbox ("
@@ -334,7 +343,7 @@ std::optional<StoredAssignment> WorkerState::assignment() const
         column_u64(query.get(), 11),
         column_u64(query.get(), 12),
         column_u64(query.get(), 13),
-        column_u64(query.get(), 14),
+        column_optional_u64(query.get(), 14),
     };
     std::memcpy(result.target.data(), target, result.target.size());
     return result;
@@ -366,7 +375,11 @@ void WorkerState::store_assignment(const StoredAssignment& assignment)
                               SQLITE_TRANSIENT) != SQLITE_OK) {
             throw std::runtime_error("cannot bind worker assignment target");
         }
-        bind_u64(insert.get(), 12, assignment.elapsed_ms);
+        if (!assignment.elapsed_ms) {
+            throw std::runtime_error(
+                "cannot store a new assignment without timing state");
+        }
+        bind_u64(insert.get(), 12, *assignment.elapsed_ms);
         insert.expect_done();
         execute("COMMIT");
     } catch (...) {

@@ -418,7 +418,7 @@ bool test_legacy_assignment_migrated()
         "INSERT INTO assignment VALUES(1,"
         "'00000000-0000-4000-8000-000000000001',"
         "'00000000-0000-4000-8000-000000000002',"
-        "0,1,1,60,X'EEF6B057F92C7692',0,0,0);";
+        "0,1,1,60,X'EEF6B057F92C7692',1,1,0);";
     char* message = nullptr;
     const int status = sqlite3_exec(handle, setup, nullptr, nullptr, &message);
     const std::string detail = message == nullptr ? "" : message;
@@ -437,8 +437,7 @@ bool test_legacy_assignment_migrated()
     if (!assignment || !assignment->campaign_id.empty() ||
         assignment->campaign_version != 1U ||
         assignment->generator_version != 1U ||
-        !assignment->lease_expires_at.empty() ||
-        assignment->elapsed_ms != 0U) {
+        !assignment->lease_expires_at.empty() || assignment->elapsed_ms) {
         std::cerr << "legacy assignment metadata was not migrated conservatively\n";
         return false;
     }

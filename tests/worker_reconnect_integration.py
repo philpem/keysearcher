@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Verify durable assignment completion across a real HTTP outage and crash.
+"""Verify durable assignment completion across outages and process restarts.
 
 The fixture removes the listening socket immediately after issuing work. The
 worker must finish and checkpoint the assignment while no server exists. A new
 process then reopens the state, waits through an unavailable registration path,
 and submits candidate evidence before an exactly replayed completion when the
-same origin returns. The final work poll also verifies interruptible idle drain.
+same origin returns. A second scenario resumes a seeded partial assignment and
+verifies that its completion includes active time from the previous process.
+The final work poll also verifies interruptible idle drain.
 """
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import pathlib
@@ -22,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 
 
 # Enough complete fibres to observe durable progress, while remaining practical
@@ -29,6 +33,7 @@ import time
 GROUP_COUNT = 16
 STALE_BENCHMARK_KEY = "00000000-0000-4000-8000-000000000009"
 STALE_BENCHMARK_BODY = {"candidates_per_second": 987654321}
+RESUMED_ELAPSED_MS = 123456
 
 
 class ApiState:
@@ -204,6 +209,164 @@ def wait_for_stderr_message(
     )
 
 
+@contextlib.contextmanager
+def registered_recovery_worker(
+    executable: str,
+) -> Iterator[tuple[ApiState, pathlib.Path, list[str]]]:
+    """Create a registered worker database and a recovery-only API server."""
+    state = ApiState()
+    state.first_work.set()
+    server = WorkerApiServer(("127.0.0.1", 0), state)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = pathlib.Path(temporary) / "worker.db"
+            base_command = [
+                executable, "--server", f"http://127.0.0.1:{server.server_port}",
+                "--state", str(database), "--backend", "cpu", "--cpu-threads", "1",
+                "--cpu-min-rate", "0",
+            ]
+            subprocess.run(
+                [*base_command, "--register-only"], check=True,
+                capture_output=True, text=True, timeout=30,
+            )
+            yield state, database, base_command
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join()
+
+
+def verify_cumulative_resume_timing(executable: str) -> None:
+    """Resume known durable progress and verify candidate/time pairing."""
+    with registered_recovery_worker(executable) as (state, database, base_command):
+        # Seed the exact checkpoint that a previous process would have written
+        # after completing half of this one-candidate-per-group assignment. Its
+        # known match has already been acknowledged.
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "INSERT INTO assignment("
+                "singleton, assignment_id, work_unit_id, campaign_id, "
+                "campaign_version, generator_version, lease_expires_at, "
+                "first_group, end_group, candidate_count, heartbeat_seconds, "
+                "target, groups_completed, candidates_tested, candidates_found, "
+                "elapsed_ms) VALUES(1, ?, ?, ?, 1, 1, ?, 0, ?, ?, 1, ?, ?, ?, 1, ?)",
+                (
+                    "00000000-0000-4000-8000-000000000001",
+                    "00000000-0000-4000-8000-000000000002",
+                    "00000000-0000-4000-8000-000000000003",
+                    "2099-01-01T00:00:00+00:00",
+                    GROUP_COUNT,
+                    GROUP_COUNT,
+                    bytes.fromhex("eef6b057f92c7692"),
+                    GROUP_COUNT // 2,
+                    GROUP_COUNT // 2,
+                    RESUMED_ELAPSED_MS,
+                ),
+            )
+        completed = subprocess.run(
+            [*base_command, "--once"], capture_output=True, text=True,
+            timeout=30,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "resumed worker failed\n"
+                f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+            )
+        if len(state.completion_attempts) < 2 or \
+                state.completion_attempts[0] != state.completion_attempts[1]:
+            raise RuntimeError(
+                "resumed completion was not replayed exactly: "
+                f"{state.completion_attempts}"
+            )
+        completion = state.completion_attempts[0][1]
+        if completion.get("candidates_tested") != GROUP_COUNT:
+            raise RuntimeError(
+                f"resumed completion reported incorrect coverage: {completion}"
+            )
+        elapsed_ms = completion.get("elapsed_ms")
+        if not isinstance(elapsed_ms, int) or elapsed_ms < RESUMED_ELAPSED_MS:
+            raise RuntimeError(
+                f"resumed completion omitted accumulated active time: {completion}"
+            )
+
+
+def verify_legacy_partial_assignment_released(executable: str) -> None:
+    """Reject a rate sample when migrated progress has no prior timing."""
+    with registered_recovery_worker(executable) as (state, database, base_command):
+        # Recreate the v0.8.1 assignment schema so opening the worker state
+        # exercises the real migration rather than inserting an artificial
+        # NULL into the new NOT NULL column.
+        with sqlite3.connect(database) as connection:
+            connection.executescript(
+                "DROP TABLE assignment;"
+                "CREATE TABLE assignment("
+                "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
+                "assignment_id TEXT NOT NULL, work_unit_id TEXT NOT NULL,"
+                "campaign_id TEXT NOT NULL, campaign_version INTEGER NOT NULL,"
+                "generator_version INTEGER NOT NULL, lease_expires_at TEXT NOT NULL,"
+                "first_group INTEGER NOT NULL, end_group INTEGER NOT NULL,"
+                "candidate_count INTEGER NOT NULL, heartbeat_seconds INTEGER NOT NULL,"
+                "target BLOB NOT NULL, groups_completed INTEGER NOT NULL DEFAULT 0,"
+                "candidates_tested INTEGER NOT NULL DEFAULT 0,"
+                "candidates_found INTEGER NOT NULL DEFAULT 0);"
+            )
+            connection.execute(
+                "INSERT INTO assignment VALUES(1, ?, ?, ?, 1, 1, ?, 0, ?, ?, 1, ?, ?, ?, 1)",
+                (
+                    "00000000-0000-4000-8000-000000000001",
+                    "00000000-0000-4000-8000-000000000002",
+                    "00000000-0000-4000-8000-000000000003",
+                    "2099-01-01T00:00:00+00:00",
+                    GROUP_COUNT,
+                    GROUP_COUNT,
+                    bytes.fromhex("eef6b057f92c7692"),
+                    GROUP_COUNT // 2,
+                    GROUP_COUNT // 2,
+                ),
+            )
+        completed = subprocess.run(
+            [*base_command, "--once"], capture_output=True, text=True,
+            timeout=30,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(
+                "legacy-resume worker failed\n"
+                f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+            )
+        # The bounded release path deliberately retains state after an
+        # ambiguous response. A second process must replay the identical
+        # execution-error completion and then clear the assignment.
+        replayed = subprocess.run(
+            [*base_command, "--once"], capture_output=True, text=True,
+            timeout=30,
+        )
+        if replayed.returncode != 0:
+            raise RuntimeError(
+                "legacy-release replay failed\n"
+                f"stdout:\n{replayed.stdout}\nstderr:\n{replayed.stderr}"
+            )
+        combined_stderr = completed.stderr + replayed.stderr
+        if "prior active search time is unavailable" not in combined_stderr:
+            raise RuntimeError(
+                "worker did not explain the legacy assignment release:\n"
+                f"{combined_stderr}"
+            )
+        if len(state.completion_attempts) < 2 or \
+                state.completion_attempts[0] != state.completion_attempts[1]:
+            raise RuntimeError(
+                "legacy release was not replayed exactly: "
+                f"{state.completion_attempts}"
+            )
+        completion = state.completion_attempts[0][1]
+        if completion.get("outcome") != "execution_error" or \
+                completion.get("candidates_tested") != GROUP_COUNT // 2:
+            raise RuntimeError(
+                f"legacy partial assignment produced a rate-bearing completion: {completion}"
+            )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise RuntimeError("expected the keysearcher_worker executable path")
@@ -360,6 +523,8 @@ def main() -> int:
                 raise RuntimeError(
                     f"worker lifecycle output omitted {expected!r}:\n{stderr}"
                 )
+        verify_cumulative_resume_timing(sys.argv[1])
+        verify_legacy_partial_assignment_released(sys.argv[1])
         return 0
     finally:
         if process is not None and process.poll() is None:

@@ -205,10 +205,24 @@ public:
 
         resume_groups_ = assignment->groups_completed;
         resume_candidates_ = assignment->candidates_tested;
-        resume_elapsed_ms_ = assignment->elapsed_ms;
+        resume_elapsed_ms_ = assignment->elapsed_ms.value_or(0U);
         active_candidates_found_ = assignment->candidates_found;
         active_candidates_tested_ = resume_candidates_;
         active_groups_completed_ = resume_groups_;
+        if (!assignment->elapsed_ms && resume_candidates_ != 0U) {
+            // The previous release did not retain active time. Completing its
+            // partial assignment would divide total coverage by only this
+            // process's time, so release it without contributing a rate.
+            log_.warning(
+                context_, "Releasing a legacy partial assignment because its "
+                          "prior active search time is unavailable.");
+            current_assignment_ = &*assignment;
+            const bool released = report_abandonment(
+                *assignment, std::chrono::steady_clock::duration::zero());
+            current_assignment_ = nullptr;
+            return released ? AssignmentResult::released
+                            : AssignmentResult::abandoned;
+        }
         if (keysearcher::platform::shutdown_request() !=
             keysearcher::platform::ShutdownRequest::none) {
             report_abandonment(*assignment, std::chrono::milliseconds(1));
@@ -516,7 +530,9 @@ private:
         }
     }
 
-    void report_abandonment(
+    // Return true only when the server accepted the release and its local
+    // assignment state was cleared. Ambiguous failures remain replayable.
+    bool report_abandonment(
         const keysearcher::StoredAssignment& assignment,
         std::chrono::steady_clock::duration elapsed)
     {
@@ -528,7 +544,7 @@ private:
                 context_,
                 "Could not submit retained assignment evidence before shutdown. "
                 "Its local checkpoint was retained for recovery.");
-            return;
+            return false;
         }
         const std::uint64_t reported_elapsed = std::max<std::uint64_t>(
             1U, total_elapsed_milliseconds(elapsed));
@@ -548,12 +564,14 @@ private:
                                       assignment.assignment_id + " after " +
                                       format_count(active_candidates_tested_) +
                                       " completed candidates.");
+            return true;
         } catch (const std::exception& error) {
             log_.warning(context_, "Could not release assignment " +
                                        assignment.assignment_id + ": " +
                                        error.what() +
                                        ". Its local checkpoint was retained for "
                                        "recovery.");
+            return false;
         }
     }
 
