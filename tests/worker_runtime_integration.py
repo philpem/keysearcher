@@ -60,6 +60,9 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory() as state_directory:
             started = time.monotonic()
+            # This fixture tests process lifetime rather than CPU admission.
+            # The portable macOS backend is intentionally below the normal
+            # campaign-rate threshold on hosted runners.
             result = subprocess.run(
                 [
                     sys.argv[1],
@@ -70,6 +73,8 @@ def main() -> int:
                     "--no-gpus",
                     "--cpu-threads",
                     "1",
+                    "--cpu-min-rate",
+                    "0",
                     "--max-run-time",
                     "1",
                 ],
