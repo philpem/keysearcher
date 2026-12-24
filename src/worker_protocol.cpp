@@ -588,6 +588,11 @@ std::string parse_assignment_state(std::string_view response,
     return string_property(object, "state");
 }
 
+std::string parse_problem_code(std::string_view response)
+{
+    return string_property(JsonObject(response), "code");
+}
+
 bool parse_diagnostic_passed(std::string_view response)
 {
     return boolean_property(JsonObject(response), "passed");

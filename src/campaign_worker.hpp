@@ -36,7 +36,8 @@ public:
     enum class AssignmentResult {
         no_work,
         completed,
-        // A recoverable assignment was returned without a valid rate sample.
+        // Assignment processing ended without a valid completion rate; the
+        // executor may continue with another work request.
         released,
         abandoned,
     };

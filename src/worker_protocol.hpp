@@ -46,6 +46,9 @@ using Work = std::variant<StoredAssignment, Diagnostic>;
 Work parse_work(std::string_view response);
 std::string parse_assignment_state(std::string_view response,
                                    std::string_view expected_assignment_id);
+/* Decode the stable machine-readable identifier from an RFC 9457-style
+ * problem response. Callers use this only after checking the HTTP status. */
+std::string parse_problem_code(std::string_view response);
 bool parse_diagnostic_passed(std::string_view response);
 std::string parse_profile_path(std::string_view response,
                                std::string_view expected_node_id);
