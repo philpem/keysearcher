@@ -41,6 +41,10 @@ class ApiState:
         self.first_work = threading.Event()
         self.completion = threading.Event()
         self.second_work = threading.Event()
+        self.inactive_rejection = threading.Event()
+        self.fresh_work_after_rejection = threading.Event()
+        self.reject_assignment_evidence = False
+        self.return_no_work_after_rejection = False
         self.requests: list[str] = []
         self.executor_bodies: list[dict[str, object]] = []
         self.executor_path: str | None = None
@@ -135,7 +139,16 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
             state.candidate_body = body
             self.send_json(201, {})
         elif self.path.endswith("/heartbeat"):
-            self.send_json(200, {})
+            if state.reject_assignment_evidence:
+                state.inactive_rejection.set()
+                self.send_json(409, {
+                    "code": "assignment_not_active",
+                    "status": 409,
+                    "title": "Assignment is not active",
+                    "type": "about:blank#assignment_not_active",
+                })
+            else:
+                self.send_json(200, {})
         elif self.path.endswith("/completion"):
             state.completion_attempts.append(
                 (self.headers.get("Idempotency-Key"), body))
@@ -148,12 +161,16 @@ class WorkerApiHandler(http.server.BaseHTTPRequestHandler):
             state.completion.set()
             self.send_json(201, {})
         elif self.path.endswith("/work"):
-            state.second_work.set()
-            # Leave the worker in its long-lived idle reconnect state. The
-            # first signal must interrupt that wait and exit normally.
-            self.server.socket.close()
-            self.connection.shutdown(socket.SHUT_RDWR)
-            self.connection.close()
+            if state.return_no_work_after_rejection:
+                state.fresh_work_after_rejection.set()
+                self.send_json(200, {})
+            else:
+                state.second_work.set()
+                # Leave the worker in its long-lived idle reconnect state. The
+                # first signal must interrupt that wait and exit normally.
+                self.server.socket.close()
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
         else:
             self.send_json(404, {"error": "unexpected test endpoint"})
 
@@ -367,6 +384,93 @@ def verify_legacy_partial_assignment_released(executable: str) -> None:
             )
 
 
+def verify_inactive_assignment_discarded(executable: str) -> None:
+    """Drop terminal assignment state and continue to a fresh work poll."""
+    with registered_recovery_worker(executable) as (state, database, base_command):
+        state.reject_assignment_evidence = True
+        state.return_no_work_after_rejection = True
+        assignment_id = "00000000-0000-4000-8000-000000000001"
+        assignment_path = (
+            "/api/worker/v1/nodes/00000000-0000-4000-8000-000000000001/"
+            f"assignments/{assignment_id}"
+        )
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "INSERT INTO assignment("
+                "singleton, assignment_id, work_unit_id, campaign_id, "
+                "campaign_version, generator_version, lease_expires_at, "
+                "first_group, end_group, candidate_count, heartbeat_seconds, "
+                "target, groups_completed, candidates_tested, candidates_found, "
+                "elapsed_ms) VALUES(1, ?, ?, ?, 1, 1, ?, 0, ?, ?, 1, ?, ?, ?, 0, ?)",
+                (
+                    assignment_id,
+                    "00000000-0000-4000-8000-000000000002",
+                    "00000000-0000-4000-8000-000000000003",
+                    "2099-01-01T00:00:00+00:00",
+                    GROUP_COUNT,
+                    GROUP_COUNT,
+                    bytes.fromhex("eef6b057f92c7692"),
+                    GROUP_COUNT // 2,
+                    GROUP_COUNT // 2,
+                    RESUMED_ELAPSED_MS,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO assignment_evidence("
+                "operation, assignment_id, kind, evidence_key, idempotency_key, "
+                "method, path, body) VALUES(?, ?, 1, 'latest', ?, 'POST', ?, ?)",
+                (
+                    f"heartbeat:{assignment_id}",
+                    assignment_id,
+                    "00000000-0000-4000-8000-000000000004",
+                    f"{assignment_path}/heartbeat",
+                    json.dumps({"groups_completed": GROUP_COUNT // 2}),
+                ),
+            )
+        process = subprocess.Popen(
+            base_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            captured_stderr = wait_for_stderr_message(
+                process, "Discarded inactive assignment", 30
+            )
+            if not state.inactive_rejection.is_set() or \
+                    not state.fresh_work_after_rejection.wait(30):
+                raise RuntimeError(
+                    "worker did not reject stale evidence then request fresh work\n"
+                    f"stderr:\n{captured_stderr}"
+                )
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=10)
+            stderr = captured_stderr + stderr
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        if process.returncode != 0:
+            raise RuntimeError(
+                "inactive-assignment recovery failed\n"
+                f"stdout:\n{stdout}\nstderr:\n{stderr}"
+            )
+        with sqlite3.connect(database) as connection:
+            assignments = connection.execute(
+                "SELECT COUNT(*) FROM assignment"
+            ).fetchone()
+            evidence = connection.execute(
+                "SELECT COUNT(*) FROM assignment_evidence"
+            ).fetchone()
+        if assignments != (0,) or evidence != (0,):
+            raise RuntimeError(
+                "inactive assignment or evidence remained durable: "
+                f"assignments={assignments}, evidence={evidence}"
+            )
+        if "Discarded inactive assignment" not in stderr:
+            raise RuntimeError(
+                "worker did not explain inactive assignment recovery:\n"
+                f"{stderr}"
+            )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise RuntimeError("expected the keysearcher_worker executable path")
@@ -525,6 +629,7 @@ def main() -> int:
                 )
         verify_cumulative_resume_timing(sys.argv[1])
         verify_legacy_partial_assignment_released(sys.argv[1])
+        verify_inactive_assignment_discarded(sys.argv[1])
         return 0
     finally:
         if process is not None and process.poll() is None:

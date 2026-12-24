@@ -258,6 +258,25 @@ bool test_profile_path()
     return false;
 }
 
+bool test_problem_code()
+{
+    const std::string response =
+        R"({"code":"assignment_not_active","status":409,"title":"Assignment is not active"})";
+    if (keysearcher::worker_protocol::parse_problem_code(response) !=
+        "assignment_not_active") {
+        std::cerr << "problem response decoded the wrong code\n";
+        return false;
+    }
+    try {
+        static_cast<void>(keysearcher::worker_protocol::parse_problem_code(
+            R"({"status":409})"));
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    std::cerr << "worker protocol accepted a problem response without a code\n";
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -274,6 +293,7 @@ int main(int argc, char** argv)
                 "00000000-0000-4000-8000-000000000001") != "leased" ||
             !keysearcher::worker_protocol::parse_diagnostic_passed(
                 "{\"passed\":true}") ||
+            !test_problem_code() ||
             !test_profile_path() ||
             !test_request_serialization(argv[4])) {
             return EXIT_FAILURE;

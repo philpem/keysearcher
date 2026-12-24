@@ -162,6 +162,20 @@ public:
 
     AssignmentResult run_assignment()
     {
+        try {
+            return run_assignment_once();
+        } catch (const AssignmentInactive&) {
+            current_assignment_ = nullptr;
+            return AssignmentResult::released;
+        }
+    }
+
+private:
+    class AssignmentAbandoned {};
+    class AssignmentInactive {};
+
+    AssignmentResult run_assignment_once()
+    {
         const std::string executor_path = "/api/worker/v1/nodes/" +
                                           identity_.node_id + "/executors/" +
                                           identity_.executor_id;
@@ -308,9 +322,6 @@ public:
                         format_count(active_candidates_found_) + ".");
         return AssignmentResult::completed;
     }
-
-private:
-    class AssignmentAbandoned {};
 
     class DiagnosticProgressReporter {
     public:
@@ -467,6 +478,14 @@ private:
             try {
                 const keysearcher::PendingRequest& request = evidence.request;
                 const HttpResponse response = http_.replay(request, single_attempt);
+                if (response.status == 409 &&
+                    keysearcher::worker_protocol::parse_problem_code(
+                        response.body) == "assignment_not_active") {
+                    record_control_plane_success();
+                    discard_inactive_assignment(assignment,
+                                                "the server rejected its evidence");
+                    throw AssignmentInactive{};
+                }
                 const bool allows_created =
                     evidence.kind != keysearcher::AssignmentEvidenceKind::heartbeat;
                 require_status(response, 200,
@@ -608,7 +627,12 @@ private:
             state_.clear_assignment();
             return std::nullopt;
         }
-        if (remote_state != "leased" && remote_state != "expired") {
+        if (remote_state == "expired") {
+            discard_inactive_assignment(*assignment,
+                                        "the server reports that it expired");
+            return std::nullopt;
+        }
+        if (remote_state != "leased") {
             throw std::runtime_error("server returned unsupported assignment state: " +
                                      remote_state);
         }
@@ -617,6 +641,21 @@ private:
                                   format_count(assignment->groups_completed) +
                                   " completed fibre groups.");
         return assignment;
+    }
+
+    /* Once the server declares an assignment inactive, its incomplete coverage
+     * is server-owned and eligible for reassignment. Remove the checkpoint and
+     * all queued evidence in one WorkerState transaction so this executor cannot
+     * resume or replay the dead assignment after a restart. */
+    void discard_inactive_assignment(
+        const keysearcher::StoredAssignment& assignment,
+        std::string_view reason)
+    {
+        state_.clear_assignment();
+        log_.warning(context_, "Discarded inactive assignment " +
+                                   assignment.assignment_id + " because " +
+                                   std::string(reason) +
+                                   "; requesting fresh work.");
     }
 
     std::optional<keysearcher::StoredAssignment> request_assignment(
