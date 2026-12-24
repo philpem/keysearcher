@@ -12,6 +12,11 @@ fi
 source_directory=$1
 source "$source_directory/scripts/build-identity.sh"
 
+# Automatic discovery cases must not inherit identity overrides from the
+# surrounding build or packaging environment.
+unset KEYSEARCHER_SOURCE_REVISION
+unset KEYSEARCHER_VERSION
+
 cd "$source_directory"
 if command -v git >/dev/null 2>&1; then
     expected_revision=$(git rev-parse HEAD)
@@ -36,9 +41,6 @@ fi
 temporary_directory=$(mktemp -d)
 trap 'rm -rf -- "$temporary_directory"' EXIT
 archive_revision=1111111111111111111111111111111111111111
-# The archive fixture tests automatic discovery, independently of any source
-# revision override inherited from the build or packaging environment.
-unset KEYSEARCHER_SOURCE_REVISION
 printf '%s\n' 'project(keysearcher VERSION 0.8.3 LANGUAGES CXX)' \
     >"$temporary_directory/CMakeLists.txt"
 printf 'node: %s\n' "$archive_revision" \
