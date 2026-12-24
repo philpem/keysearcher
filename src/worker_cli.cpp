@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -130,6 +131,22 @@ std::uint64_t parse_cpu_minimum_rate(std::string_view value)
     return rate;
 }
 
+std::chrono::seconds parse_maximum_run_time(std::string_view value)
+{
+    std::uint64_t seconds = 0U;
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), value.data() + value.size(), seconds);
+    constexpr std::uint64_t maximum_seconds =
+        static_cast<std::uint64_t>(
+            std::numeric_limits<std::chrono::seconds::rep>::max());
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+        seconds == 0U || seconds > maximum_seconds) {
+        throw std::invalid_argument(
+            "--max-run-time must be a positive integer number of seconds");
+    }
+    return std::chrono::seconds(seconds);
+}
+
 bool option_requires_value(std::string_view argument)
 {
     return argument == "--server" || argument == "--state" ||
@@ -138,6 +155,7 @@ bool option_requires_value(std::string_view argument)
            argument == "--gpu-duty-cycle" ||
            argument == "--backend" || argument == "--cpu-threads" ||
            argument == "--cpu-priority" || argument == "--cpu-min-rate" ||
+           argument == "--max-run-time" ||
            argument == "--qualification-backend" ||
            argument == "--qualification-cpu-implementation" ||
            argument == "--diagnostic-bundle" ||
@@ -247,6 +265,12 @@ Options parse_options(int argc, char** argv)
                 options.executor_selection.minimum_cpu_rate =
                     parse_cpu_minimum_rate(value);
                 options.cpu_options_set = true;
+            } else if (argument == "--max-run-time") {
+                if (options.maximum_run_time) {
+                    throw std::invalid_argument(
+                        "--max-run-time was specified more than once");
+                }
+                options.maximum_run_time = parse_maximum_run_time(value);
             } else {
                 if (value != "normal" && value != "idle") {
                     throw std::invalid_argument(
@@ -467,6 +491,11 @@ Options parse_options(int argc, char** argv)
     const bool campaign_mode = !options.list_devices &&
                                options.offline_test == OfflineTestMode::none &&
                                !diagnostic_mode && !gpu_capture_mode;
+    if (options.maximum_run_time &&
+        (!campaign_mode || options.register_only)) {
+        throw std::invalid_argument(
+            "--max-run-time is valid only when processing campaign work");
+    }
     if (campaign_mode) {
         if (options.server.empty()) {
             options.server = kDefaultServer;
@@ -497,6 +526,7 @@ void print_help(std::ostream& output)
         "  --state-dir DIRECTORY          Private node and executor state\n"
         "  --state FILE                   Legacy single-executor state file\n"
         "  --once                         Process at most one work response\n"
+        "  --max-run-time SECONDS         Stop leasing, then drain active work\n"
         "  --register-only                Register without requesting work\n"
         "\n"
         "Executor selection:\n"

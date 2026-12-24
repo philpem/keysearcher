@@ -210,6 +210,12 @@ bool test_request_serialization(const std::filesystem::path& fixture_directory)
                fixture_directory,
                keysearcher::worker_protocol::serialize_benchmark(35730092U),
                "worker-v1-benchmark.json") &&
+           keysearcher::worker_protocol::serialize_work_request(std::nullopt) ==
+               "{}" &&
+           request_matches_fixture(
+               fixture_directory,
+               keysearcher::worker_protocol::serialize_work_request(300U),
+               "worker-v1-work-request.json") &&
            request_matches_fixture(
                fixture_directory,
                keysearcher::worker_protocol::serialize_diagnostic_result(

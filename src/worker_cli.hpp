@@ -13,6 +13,7 @@
 
 #include "executor_config.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
@@ -57,6 +58,7 @@ struct Options {
     std::optional<CpuImplementation> qualification_cpu_implementation;
     bool register_only = false;
     bool once = false;
+    std::optional<std::chrono::seconds> maximum_run_time;
     std::filesystem::path diagnostic_bundle_path;
     std::filesystem::path gpu_performance_log_path;
     std::filesystem::path gpu_benchmark_path;

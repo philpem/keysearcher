@@ -21,9 +21,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -78,10 +80,74 @@ struct ExecutorRun {
     std::shared_ptr<std::atomic<bool>> profile_link_claimed;
     bool register_only;
     bool once;
+    std::optional<std::chrono::steady_clock::time_point> campaign_deadline;
     /* Accelerator initialization is completed before applying the automatic
      * CPU fallback policy. The first attempt consumes that backend; retries
      * construct a fresh instance through the normal provider path. */
     std::unique_ptr<keysearcher::SearchBackend> initial_backend;
+};
+
+/* Convert the configured duration into one process-wide steady-clock deadline.
+ * The supervising thread raises the existing graceful-drain request at expiry;
+ * active backends therefore finish their current assignment, while idle and
+ * reconnecting executors wake promptly instead of waiting for another poll. */
+class CampaignDeadline {
+public:
+    CampaignDeadline(std::optional<std::chrono::seconds> maximum_run_time,
+                     keysearcher::OperatorLog& log)
+    {
+        if (!maximum_run_time) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto available = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::time_point::max() - now);
+        if (*maximum_run_time > available) {
+            throw std::invalid_argument(
+                "--max-run-time exceeds the platform clock range");
+        }
+        deadline_ = now + *maximum_run_time;
+        supervisor_ = std::thread(&CampaignDeadline::wait, this, &log);
+    }
+
+    ~CampaignDeadline()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopped_ = true;
+        }
+        changed_.notify_one();
+        if (supervisor_.joinable()) {
+            supervisor_.join();
+        }
+    }
+
+    CampaignDeadline(const CampaignDeadline&) = delete;
+    CampaignDeadline& operator=(const CampaignDeadline&) = delete;
+
+    std::optional<std::chrono::steady_clock::time_point> deadline() const
+    {
+        return deadline_;
+    }
+
+private:
+    void wait(keysearcher::OperatorLog* log)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (changed_.wait_until(lock, *deadline_, [&] { return stopped_; })) {
+            return;
+        }
+        lock.unlock();
+        log->status("Maximum run time reached; finishing current work.");
+        keysearcher::platform::request_shutdown(
+            keysearcher::platform::ShutdownRequest::drain);
+    }
+
+    std::optional<std::chrono::steady_clock::time_point> deadline_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool stopped_ = false;
+    std::thread supervisor_;
 };
 
 enum class ExecutorOutcome {
@@ -213,7 +279,8 @@ bool run_executor_attempt(ExecutorRun& run,
     if (!run.shared_node) {
         log.status("Node UUID: " + identity.node_id + ".");
     }
-    CampaignWorker worker(run.server, identity, state, *backend, log, context);
+    CampaignWorker worker(run.server, identity, state, *backend, log, context,
+                          run.campaign_deadline);
     try {
         worker.register_worker(run.presentation.hardware_model);
         log.status(context, "Registered node " + identity.node_id +
@@ -444,6 +511,12 @@ void report_campaign_configuration(keysearcher::OperatorLog& log,
     log.status("State: " + state_location.string());
     log.status("Selected " + std::to_string(executors.size()) + " executor" +
                (executors.size() == 1U ? "." : "s."));
+    if (options.maximum_run_time) {
+        const auto seconds = options.maximum_run_time->count();
+        log.status("Maximum run time: " + std::to_string(seconds) +
+                   (seconds == 1 ? " second" : " seconds") +
+                   " (active work drains at the deadline).");
+    }
 
     bool cpu_selected = false;
     bool accelerator_selected = false;
@@ -472,6 +545,7 @@ bool run_campaign(
 {
     const CurlRuntime curl_runtime;
     keysearcher::platform::install_shutdown_handlers();
+    CampaignDeadline campaign_deadline(options.maximum_run_time, log);
     PreparedCampaignExecutors prepared = prepare_campaign_executors(
         log, executor_specs, discovered_gpus, gpu_providers);
     if (!options.state_path.empty() && prepared.specs.size() != 1U) {
@@ -494,6 +568,7 @@ bool run_campaign(
             profile_link_claimed,
             options.register_only,
             options.once,
+            campaign_deadline.deadline(),
             std::move(prepared.initial_backends.front()),
         });
         report_shutdown_complete(log);
@@ -522,6 +597,7 @@ bool run_campaign(
             profile_link_claimed,
             options.register_only,
             options.once,
+            campaign_deadline.deadline(),
             std::move(prepared.initial_backends[index]),
         };
         executors.push_back(

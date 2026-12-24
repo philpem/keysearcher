@@ -13,6 +13,7 @@
 #include "operator_log.hpp"
 #include "worker_state.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -42,7 +43,9 @@ public:
 
     CampaignWorker(std::string server, WorkerIdentity identity,
                    WorkerState& state, const SearchBackend& backend,
-                   OperatorLog& log, std::string context);
+                   OperatorLog& log, std::string context,
+                   std::optional<std::chrono::steady_clock::time_point>
+                       campaign_deadline = std::nullopt);
     ~CampaignWorker();
 
     CampaignWorker(const CampaignWorker&) = delete;

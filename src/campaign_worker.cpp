@@ -52,11 +52,12 @@ public:
     Impl(std::string server, keysearcher::WorkerIdentity identity,
          keysearcher::WorkerState& state,
          const keysearcher::SearchBackend& backend,
-         keysearcher::OperatorLog& log, std::string context)
+         keysearcher::OperatorLog& log, std::string context,
+         std::optional<std::chrono::steady_clock::time_point> campaign_deadline)
         : identity_(std::move(identity)),
           http_(std::move(server), identity_, state, log, context),
           state_(state), backend_(backend), log_(log),
-          context_(std::move(context))
+          context_(std::move(context)), campaign_deadline_(campaign_deadline)
     {
     }
 
@@ -626,8 +627,16 @@ private:
                 keysearcher::platform::ShutdownRequest::none) {
                 return std::nullopt;
             }
+            const std::optional<std::uint64_t> remaining_seconds =
+                remaining_campaign_seconds();
+            if (remaining_seconds && *remaining_seconds == 0U) {
+                return std::nullopt;
+            }
+            const std::string request =
+                keysearcher::worker_protocol::serialize_work_request(
+                    remaining_seconds);
             const HttpResponse work = wait_for_control_plane([&](bool single_attempt) {
-                return http_.post("request-work", executor_path + "/work", "{}",
+                return http_.post("request-work", executor_path + "/work", request,
                                   true, single_attempt);
             });
             require_status(work, 200, 201);
@@ -657,6 +666,23 @@ private:
                               " candidates.");
             return assignment;
         }
+    }
+
+    /* Round a positive remainder down to whole seconds so the scheduler never
+     * receives a more generous assignment budget than the process actually
+     * has. A sub-second remainder is too short to lease another work unit. */
+    std::optional<std::uint64_t> remaining_campaign_seconds() const
+    {
+        if (!campaign_deadline_) {
+            return std::nullopt;
+        }
+        const auto remaining = *campaign_deadline_ -
+                               std::chrono::steady_clock::now();
+        if (remaining < std::chrono::seconds(1)) {
+            return 0U;
+        }
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(remaining).count());
     }
 
     void run_diagnostic(
@@ -876,6 +902,7 @@ private:
     const keysearcher::SearchBackend& backend_;
     keysearcher::OperatorLog& log_;
     std::string context_;
+    std::optional<std::chrono::steady_clock::time_point> campaign_deadline_;
     const keysearcher::StoredAssignment* current_assignment_ = nullptr;
     std::uint64_t resume_groups_ = 0;
     std::uint64_t resume_candidates_ = 0;
@@ -897,10 +924,11 @@ private:
 
 CampaignWorker::CampaignWorker(
     std::string server, WorkerIdentity identity, WorkerState& state,
-    const SearchBackend& backend, OperatorLog& log, std::string context)
+    const SearchBackend& backend, OperatorLog& log, std::string context,
+    std::optional<std::chrono::steady_clock::time_point> campaign_deadline)
     : impl_(std::make_unique<Impl>(
           std::move(server), std::move(identity), state, backend, log,
-          std::move(context)))
+          std::move(context), campaign_deadline))
 {
 }
 

@@ -1319,6 +1319,12 @@ if(BUILD_TESTING AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
                 $<TARGET_FILE:keysearcher_worker>
     )
     set_tests_properties(worker_shutdown_integration PROPERTIES TIMEOUT 60)
+    add_test(NAME worker_runtime_integration
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_runtime_integration.py
+                $<TARGET_FILE:keysearcher_worker>
+    )
+    set_tests_properties(worker_runtime_integration PROPERTIES TIMEOUT 45)
     add_test(NAME worker_reconnect_integration
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/worker_reconnect_integration.py
