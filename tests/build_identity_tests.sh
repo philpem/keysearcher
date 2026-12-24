@@ -23,7 +23,7 @@ if command -v git >/dev/null 2>&1; then
     base_version=$(sed -nE \
         's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
         CMakeLists.txt)
-    expected_version="${base_version}+g${expected_revision}"
+    expected_version="${base_version}+g${expected_revision:0:7}"
     actual_version=$(keysearcher_resolve_worker_version "$actual_revision")
     if [[ "$actual_version" != "$expected_version" ]]; then
         echo "checkout version mismatch: expected $expected_version, got $actual_version" >&2
@@ -39,7 +39,7 @@ archive_revision=1111111111111111111111111111111111111111
 # The archive fixture tests automatic discovery, independently of any source
 # revision override inherited from the build or packaging environment.
 unset KEYSEARCHER_SOURCE_REVISION
-printf '%s\n' 'project(keysearcher VERSION 0.8.2 LANGUAGES CXX)' \
+printf '%s\n' 'project(keysearcher VERSION 0.8.3 LANGUAGES CXX)' \
     >"$temporary_directory/CMakeLists.txt"
 printf 'node: %s\n' "$archive_revision" \
     >"$temporary_directory/.git_archival.txt"
@@ -50,9 +50,15 @@ if [[ "$actual_revision" != "$archive_revision" ]]; then
     exit 1
 fi
 
-KEYSEARCHER_VERSION=0.8.2
 actual_version=$(keysearcher_resolve_worker_version "$archive_revision")
-if [[ "$actual_version" != "0.8.2" ]]; then
+if [[ "$actual_version" != "0.8.3+g1111111" ]]; then
+    echo "archive worker version was not abbreviated: $actual_version" >&2
+    exit 1
+fi
+
+KEYSEARCHER_VERSION=0.8.3
+actual_version=$(keysearcher_resolve_worker_version "$archive_revision")
+if [[ "$actual_version" != "0.8.3" ]]; then
     echo "explicit release version was not preserved: $actual_version" >&2
     exit 1
 fi

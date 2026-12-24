@@ -34,10 +34,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-An ordinary checkout build reports its complete Git revision as build metadata,
-for example `0.8.2+g012345...`, when registering with the server. Git source
-archives carry the same revision through `.git_archival.txt`; official release
-builds supply their tag-derived version explicitly and retain that version.
+An ordinary checkout build reports a seven-character Git revision in its
+human-facing worker version, for example `0.8.3+g0123456`, when registering
+with the server. Git source archives retain the complete revision through
+`.git_archival.txt`; official release builds supply their tag-derived version
+explicitly and retain that version.
 
 On an Apple Silicon Mac, Homebrew can provide the host dependencies and Xcode
 provides the offline Metal compiler. The explicit prefix list avoids depending
@@ -110,7 +111,7 @@ choices.
 An existing release can be rebuilt from the Actions page or with:
 
 ```sh
-gh workflow run release.yml --ref master -f tag=v0.8.2
+gh workflow run release.yml --ref master -f tag=v0.8.3
 ```
 
 The manual path replaces assets with the same names, which makes a failed or

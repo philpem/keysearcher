@@ -60,19 +60,27 @@ if(NOT unexpanded_archive_revision STREQUAL "unknown")
 endif()
 
 keysearcher_resolve_worker_version(
-    checkout_version "0.8.2" "" "${archive_revision}")
-if(NOT checkout_version STREQUAL "0.8.2+g${archive_revision}")
+    checkout_version "0.8.3" "" "${archive_revision}")
+if(NOT checkout_version STREQUAL "0.8.3+g1111111")
     message(FATAL_ERROR "checkout worker version was not revision-qualified")
 endif()
 
+set(sha256_revision
+    "2222222222222222222222222222222222222222222222222222222222222222")
 keysearcher_resolve_worker_version(
-    unknown_version "0.8.2" "" "unknown")
-if(NOT unknown_version STREQUAL "0.8.2")
+    sha256_version "0.8.3" "" "${sha256_revision}")
+if(NOT sha256_version STREQUAL "0.8.3+g2222222")
+    message(FATAL_ERROR "SHA-256 worker version was not abbreviated")
+endif()
+
+keysearcher_resolve_worker_version(
+    unknown_version "0.8.3" "" "unknown")
+if(NOT unknown_version STREQUAL "0.8.3")
     message(FATAL_ERROR "unknown revision changed the worker version")
 endif()
 
 keysearcher_resolve_worker_version(
-    release_version "0.8.2" "0.8.2" "${archive_revision}")
-if(NOT release_version STREQUAL "0.8.2")
+    release_version "0.8.3" "0.8.3" "${archive_revision}")
+if(NOT release_version STREQUAL "0.8.3")
     message(FATAL_ERROR "explicit release version was not preserved")
 endif()
