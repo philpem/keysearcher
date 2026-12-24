@@ -77,7 +77,9 @@ function(keysearcher_resolve_source_revision result source_directory)
 endfunction()
 
 # Preserve a non-empty release override. Ordinary source builds qualify the
-# base version with the full source revision used for server identification.
+# human-facing worker version with a seven-character revision. The separate
+# source revision remains the complete object ID for provenance and release
+# qualification.
 function(keysearcher_resolve_worker_version
         result base_version version_override source_revision)
     if(NOT version_override STREQUAL "")
@@ -85,7 +87,8 @@ function(keysearcher_resolve_worker_version
     elseif(source_revision STREQUAL "unknown")
         set(resolved_version "${base_version}")
     else()
-        set(resolved_version "${base_version}+g${source_revision}")
+        string(SUBSTRING "${source_revision}" 0 7 short_revision)
+        set(resolved_version "${base_version}+g${short_revision}")
     endif()
     set("${result}" "${resolved_version}" PARENT_SCOPE)
 endfunction()

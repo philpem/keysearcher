@@ -31,7 +31,7 @@ keysearcher_resolve_worker_version() {
         version=$(sed -nE \
             's/^project\(keysearcher VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' \
             CMakeLists.txt)
-        version="${version}+g${source_revision}"
+        version="${version}+g${source_revision:0:7}"
     fi
     local version_pattern=
     version_pattern='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?(\+[0-9A-Za-z][0-9A-Za-z.-]*)?$'
