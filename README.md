@@ -617,6 +617,13 @@ unexpectedly, the next invocation checks the server and resumes its stored
 assignment at the next complete fibre boundary. Expired assignments are still
 completed as useful late evidence.
 
+`--max-run-time SECONDS` bounds a campaign batch without discarding completed
+work. At the deadline the worker stops leasing assignments, finishes each
+active assignment and exits successfully. Work requests include the remaining
+runtime in `maximum_assignment_seconds`. A server which supports this field
+should cap the estimated duration of the returned assignment accordingly.
+Actual exit may still overrun the deadline while active work drains.
+
 Every synchronous backend startup, diagnostic, benchmark and assignment search
 has a 30-minute liveness deadline. Durable progress resets the assignment
 deadline. If a backend makes no progress for that period, the worker asks all

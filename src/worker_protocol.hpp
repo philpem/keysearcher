@@ -56,6 +56,11 @@ std::string serialize_executor_registration(
     std::string_view backend_version, std::string_view configuration_fingerprint,
     std::string_view hardware_model);
 std::string serialize_benchmark(std::uint64_t candidates_per_second);
+/* An absent limit preserves the original empty work request. A bounded request
+ * tells the scheduler how much campaign time remains, allowing it to shorten
+ * the next assignment without changing the worker's soft-drain semantics. */
+std::string serialize_work_request(
+    std::optional<std::uint64_t> maximum_assignment_seconds);
 std::string serialize_diagnostic_result(
     std::uint64_t configuration_generation,
     const std::optional<cmd05::Key>& candidate);

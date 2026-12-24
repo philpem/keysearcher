@@ -95,6 +95,7 @@ def expect_information_options(executable: str, expected_version: str) -> None:
         "--gpu-duty-cycle",
         "--gpu-performance-log",
         "--gpu-benchmark",
+        "--max-run-time",
         "--self-test",
     ):
         if expected not in help_result.stdout:
@@ -132,6 +133,16 @@ def main() -> int:
     expect_information_options(executable, expected_version)
     expect_startup_reporting(executable, expected_version)
     expect_rejected(executable, ["--server"], "--server requires a value")
+    expect_rejected(
+        executable,
+        ["--max-run-time", "0"],
+        "--max-run-time must be a positive integer number of seconds",
+    )
+    expect_rejected(
+        executable,
+        ["--max-run-time", "1", "--register-only"],
+        "--max-run-time is valid only when processing campaign work",
+    )
     expect_rejected(
         executable,
         ["--state", "first.db", "--state-dir", "second", "--list-devices"],

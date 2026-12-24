@@ -642,6 +642,16 @@ std::string serialize_benchmark(std::uint64_t candidates_per_second)
            std::to_string(candidates_per_second) + "}";
 }
 
+std::string serialize_work_request(
+    std::optional<std::uint64_t> maximum_assignment_seconds)
+{
+    if (!maximum_assignment_seconds) {
+        return "{}";
+    }
+    return "{\"maximum_assignment_seconds\":" +
+           std::to_string(*maximum_assignment_seconds) + "}";
+}
+
 std::string serialize_diagnostic_result(
     std::uint64_t configuration_generation,
     const std::optional<cmd05::Key>& candidate)
