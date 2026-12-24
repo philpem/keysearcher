@@ -26,13 +26,15 @@ import time
 from typing import Any, Sequence
 
 
-REPORT_SCHEMA_VERSION = 1
+POLICY_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 2
 SELF_TEST_SCHEMA_VERSION = 1
 MAXIMUM_FIBRE_CANDIDATES = 1 << 24
 RELEASE_SOAK_SECONDS = 600
 SOURCE_REVISION_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 RUNTIME_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,95}\Z")
 RELEASE_PROFILE_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+GENERATION_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,95}\Z")
 GPU_BACKENDS = frozenset({"cuda", "hip", "sycl"})
 
 
@@ -186,6 +188,46 @@ def read_release_profile(release_root: pathlib.Path) -> str:
     if not RELEASE_PROFILE_PATTERN.fullmatch(profile):
         raise QualificationError("packaged RELEASE_PROFILE is invalid")
     return profile
+
+
+def read_packaged_worker_version(release_root: pathlib.Path) -> str:
+    """Read the version declared by the release packaging step."""
+    path = release_root / "VERSION"
+    try:
+        version = path.read_text(encoding="ascii").strip()
+    except OSError as error:
+        raise QualificationError(f"cannot read packaged VERSION: {error}") from error
+    if not RUNTIME_VERSION_PATTERN.fullmatch(version):
+        raise QualificationError("packaged VERSION is invalid")
+    return version
+
+
+def read_qualification_generation(
+    release_root: pathlib.Path, profile: str, backend_kind: str
+) -> str:
+    """Read the backend compatibility generation embedded in the artifact.
+
+    The generation is release policy, not an operator input. Keeping the policy
+    in the archive makes a report self-describing and prevents an old hardware
+    result from being assigned to a changed backend at promotion time.
+    """
+    path = release_root / "RELEASE_QUALIFICATION_POLICY.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        generation = document["profiles"][profile]["qualification_generations"][
+            backend_kind
+        ]["id"]
+    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise QualificationError(
+            f"cannot read packaged qualification policy: {error}"
+        ) from error
+    if document.get("schema_version") != POLICY_SCHEMA_VERSION:
+        raise QualificationError(
+            "packaged qualification policy has unsupported schema"
+        )
+    if not isinstance(generation, str) or not GENERATION_PATTERN.fullmatch(generation):
+        raise QualificationError("packaged backend qualification generation is invalid")
+    return generation
 
 
 def base_client_command(arguments: Arguments, executable: pathlib.Path) -> list[str]:
@@ -381,6 +423,7 @@ def make_base_report(arguments: Arguments, digest: str | None) -> dict[str, Any]
         },
         "backend": {
             "kind": arguments.backend_kind,
+            "qualification_generation": None,
             "provider_version": None,
             "configuration_class": None,
             "tested_configurations": [],
@@ -481,7 +524,14 @@ def qualify(arguments: Arguments) -> int:
                 private_archive, extraction_directory
             )
             report["artifact"]["source_revision"] = read_source_revision(release_root)
-            report["artifact"]["profile"] = read_release_profile(release_root)
+            profile = read_release_profile(release_root)
+            report["artifact"]["profile"] = profile
+            packaged_worker_version = read_packaged_worker_version(release_root)
+            report["backend"]["qualification_generation"] = (
+                read_qualification_generation(
+                    release_root, profile, arguments.backend_kind
+                )
+            )
             executable = release_root / "keysearcher-linux-x86_64"
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise QualificationError("packaged worker is absent or not executable")
@@ -494,6 +544,10 @@ def qualify(arguments: Arguments) -> int:
             )
             iterations = 1
             first_evidence = first_results[0][1]
+            if first_evidence["worker_version"] != packaged_worker_version:
+                raise QualificationError(
+                    "worker self-test version disagrees with packaged VERSION"
+                )
             if any(
                 evidence["worker_version"] != first_evidence["worker_version"]
                 for _, evidence in first_results

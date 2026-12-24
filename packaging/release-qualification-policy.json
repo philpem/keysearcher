@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "profiles": {
     "core-linux-x86_64": {
       "artifact_name_template": "keysearcher-{tag}-linux-x86_64.tar.gz",
@@ -9,6 +9,34 @@
         "cuda",
         "fpga"
       ],
+      "qualification_generations": {
+        "cpu": {
+          "id": "cpu-bitslice-v1",
+          "legacy_sources": {
+            "v0.8.1": "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
+          }
+        },
+        "cuda": {
+          "id": "cuda-word-bitsliced-v1",
+          "legacy_sources": {
+            "v0.8.1": "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
+          }
+        },
+        "fpga": {
+          "id": "fpga-uart-v3-build-00020015",
+          "legacy_sources": {
+            "v0.8.1": "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
+          }
+        },
+        "hip": {
+          "id": "hip-word-bitsliced-v1",
+          "legacy_sources": {}
+        },
+        "sycl": {
+          "id": "sycl-word-bitsliced-v1",
+          "legacy_sources": {}
+        }
+      },
       "required_configurations": {
         "cpu": [
           "sse2-threads-1",

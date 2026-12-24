@@ -13,7 +13,9 @@ import tempfile
 import unittest
 
 
-SCRIPT = pathlib.Path(__file__).parents[1] / "scripts" / "qualify-release.py"
+ROOT = pathlib.Path(__file__).parents[1]
+SCRIPT = ROOT / "scripts" / "qualify-release.py"
+POLICY = ROOT / "packaging" / "release-qualification-policy.json"
 SPEC = importlib.util.spec_from_file_location("qualify_release", SCRIPT)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError("cannot load qualification runner")
@@ -64,6 +66,8 @@ def create_release_archive(
     root.mkdir()
     (root / "SOURCE_REVISION").write_text(SOURCE_REVISION + "\n", encoding="ascii")
     (root / "RELEASE_PROFILE").write_text("core-linux-x86_64\n", encoding="ascii")
+    (root / "VERSION").write_text("0.8.0\n", encoding="ascii")
+    (root / "RELEASE_QUALIFICATION_POLICY.json").write_bytes(POLICY.read_bytes())
     executable = root / "keysearcher-linux-x86_64"
     output = json.dumps(document) if document is not None else ""
     executable.write_text(
@@ -85,7 +89,7 @@ def arguments(archive: pathlib.Path, report: pathlib.Path, backend_kind: str = "
         report=report,
         soak_seconds=0,
         iteration_timeout_seconds=10,
-        gpu_id=LOCAL_GPU_ID if backend_kind in {"hip", "sycl"} else None,
+        gpu_id=LOCAL_GPU_ID if backend_kind in qualify_release.GPU_BACKENDS else None,
         fpga="qualification=uart:/dev/test-fpga" if backend_kind == "fpga" else None,
         cpu_multi_threads=4,
     )
@@ -128,6 +132,11 @@ class QualificationRunnerTests(unittest.TestCase):
             self.assertEqual(report["artifact"]["source_revision"], SOURCE_REVISION)
             self.assertEqual(report["artifact"]["profile"], "core-linux-x86_64")
             self.assertEqual(report["artifact"]["worker_version"], "0.8.0")
+            self.assertEqual(report["schema_version"], 2)
+            self.assertEqual(
+                report["backend"]["qualification_generation"],
+                "cuda-word-bitsliced-v1",
+            )
             self.assertEqual(report["tests"][0]["name"], "backend-conformance")
             self.assertEqual(
                 report["backend"]["tested_configurations"][0]["name"],
@@ -148,6 +157,20 @@ class QualificationRunnerTests(unittest.TestCase):
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["qualification_state"], "compile-tested")
             self.assertEqual(report["failure"]["category"], "QualificationError")
+
+    def test_worker_version_must_match_packaged_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            document = self_test_document("cuda")
+            document["worker_version"] = "0.8.1"
+            archive = create_release_archive(directory, document)
+            report_path = directory / "report.json"
+
+            self.assertEqual(
+                qualify_release.qualify(arguments(archive, report_path)), 1
+            )
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "fail")
 
     def test_full_conformance_shape_is_required(self) -> None:
         mutations = (
@@ -234,11 +257,11 @@ class QualificationRunnerTests(unittest.TestCase):
     def test_local_selection_and_forbidden_identity_fields_are_absent(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = pathlib.Path(temporary)
-            archive = create_release_archive(directory, self_test_document("hip"))
+            archive = create_release_archive(directory, self_test_document("cuda"))
             report_path = directory / "report.json"
 
             self.assertEqual(
-                qualify_release.qualify(arguments(archive, report_path, "hip")), 0
+                qualify_release.qualify(arguments(archive, report_path, "cuda")), 0
             )
 
             report_text = report_path.read_text(encoding="utf-8")

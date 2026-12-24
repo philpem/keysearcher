@@ -12,25 +12,29 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import math
 import pathlib
 import re
+import subprocess
 import sys
 import tarfile
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 
-POLICY_SCHEMA_VERSION = 1
-REPORT_SCHEMA_VERSION = 1
-ATTESTATION_SCHEMA_VERSION = 1
+POLICY_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 2
+LEGACY_REPORT_SCHEMA_VERSION = 1
+ATTESTATION_SCHEMA_VERSION = 2
 MAXIMUM_FIBRE_CANDIDATES = 1 << 24
 MAXIMUM_JSON_BYTES = 1 << 20
 MAXIMUM_ARCHIVE_MEMBERS = 4096
 TAG_PATTERN = re.compile(r"v[0-9A-Za-z][0-9A-Za-z._-]*\Z")
 REVISION_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 PROFILE_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+GENERATION_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,95}\Z")
 RUNTIME_LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,95}\Z")
 FORBIDDEN_REPORT_KEYS = frozenset({
     "uuid",
@@ -62,6 +66,7 @@ class ProfilePolicy:
     artifact_name_template: str
     minimum_soak_seconds: int
     required_backend_kinds: tuple[str, ...]
+    qualification_generations: dict[str, "QualificationGeneration"]
     required_configurations: dict[str, tuple[str, ...]]
     required_backend_identity: dict[str, dict[str, str]]
     required_archive_files: dict[str, str]
@@ -71,13 +76,33 @@ class ProfilePolicy:
 class ArtifactMetadata:
     profile: str
     source_revision: str
+    worker_version: str
     package_root: str
+    policy_sha256: str
+
+
+@dataclasses.dataclass(frozen=True)
+class QualificationGeneration:
+    identifier: str
+    legacy_sources: dict[str, str]
 
 
 @dataclasses.dataclass(frozen=True)
 class Evidence:
     path: pathlib.Path
     document: dict[str, Any]
+    basis: str
+    qualification_generation: str
+    source_release_tag: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class InheritedReport:
+    source_release_tag: str
+    path: pathlib.Path
+
+
+TagRevisionResolver = Callable[[str], str]
 
 
 # Policy and packaged-artifact inputs
@@ -105,6 +130,37 @@ def load_json(path: pathlib.Path, description: str) -> dict[str, Any]:
     if not isinstance(document, dict):
         raise PromotionError(f"{description} {path.name} is not a JSON object")
     return document
+
+
+def resolve_tag_revision(tag: str, repository_path: pathlib.Path) -> str:
+    """Resolve an exact local tag ref to the commit it identifies.
+
+    Short ref names are deliberately excluded: a branch with the same name as
+    a release tag must never become qualification lineage by ref ambiguity.
+    """
+    if not TAG_PATTERN.fullmatch(tag):
+        raise PromotionError(f"release tag {tag!r} is invalid")
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository_path),
+                "rev-parse",
+                "--verify",
+                f"refs/tags/{tag}^{{commit}}",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PromotionError(f"cannot resolve release tag {tag!r}: {error}") from error
+    revision = completed.stdout.strip()
+    if completed.returncode != 0 or not REVISION_PATTERN.fullmatch(revision):
+        raise PromotionError(f"cannot resolve release tag {tag!r} to a commit")
+    return revision
 
 
 def require_exact_keys(
@@ -141,6 +197,7 @@ def load_policy(path: pathlib.Path, profile_name: str) -> ProfilePolicy:
             "artifact_name_template",
             "minimum_soak_seconds",
             "required_backend_kinds",
+            "qualification_generations",
             "required_configurations",
             "required_backend_identity",
             "required_archive_files",
@@ -150,6 +207,7 @@ def load_policy(path: pathlib.Path, profile_name: str) -> ProfilePolicy:
     template = profile["artifact_name_template"]
     minimum_soak = profile["minimum_soak_seconds"]
     required = profile["required_backend_kinds"]
+    qualification_generations = profile["qualification_generations"]
     required_configurations = profile["required_configurations"]
     required_backend_identity = profile["required_backend_identity"]
     required_archive_files = profile["required_archive_files"]
@@ -193,6 +251,42 @@ def load_policy(path: pathlib.Path, profile_name: str) -> ProfilePolicy:
             )
         normalized_configurations[kind] = tuple(names)
     if (
+        not isinstance(qualification_generations, dict)
+        or not set(required).issubset(qualification_generations)
+    ):
+        raise PromotionError(
+            "release profile must define a generation for every backend"
+        )
+    normalized_generations = {}
+    for kind in qualification_generations:
+        if not isinstance(kind, str) or not kind:
+            raise PromotionError("release profile has an invalid backend generation")
+        generation = require_exact_keys(
+            qualification_generations[kind],
+            {"id", "legacy_sources"},
+            f"release profile qualification generation for {kind}",
+        )
+        identifier = generation["id"]
+        legacy_sources = generation["legacy_sources"]
+        if (
+            not isinstance(identifier, str)
+            or not GENERATION_PATTERN.fullmatch(identifier)
+            or not isinstance(legacy_sources, dict)
+            or any(
+                not isinstance(tag, str)
+                or not TAG_PATTERN.fullmatch(tag)
+                or not isinstance(revision, str)
+                or not REVISION_PATTERN.fullmatch(revision)
+                for tag, revision in legacy_sources.items()
+            )
+        ):
+            raise PromotionError(
+                f"release profile qualification generation for {kind} is invalid"
+            )
+        normalized_generations[kind] = QualificationGeneration(
+            identifier, dict(legacy_sources)
+        )
+    if (
         not isinstance(required_backend_identity, dict)
         or not set(required_backend_identity).issubset(set(required))
     ):
@@ -232,6 +326,7 @@ def load_policy(path: pathlib.Path, profile_name: str) -> ProfilePolicy:
         template,
         minimum_soak,
         tuple(required),
+        normalized_generations,
         normalized_configurations,
         normalized_identities,
         normalized_archive_files,
@@ -260,7 +355,7 @@ def read_small_archive_member(
 
 
 def read_artifact_metadata(archive: pathlib.Path) -> ArtifactMetadata:
-    """Read profile and revision from a safe, single-root release archive."""
+    """Read release identity and embedded policy from a safe archive."""
     try:
         with tarfile.open(archive, "r:gz") as package:
             members = package.getmembers()
@@ -289,16 +384,43 @@ def read_artifact_metadata(archive: pathlib.Path) -> ArtifactMetadata:
                 for member in members
                 if pathlib.PurePosixPath(member.name).name == "SOURCE_REVISION"
             ]
-            if len(profile_members) != 1 or len(revision_members) != 1:
+            version_members = [
+                member
+                for member in members
+                if pathlib.PurePosixPath(member.name).name == "VERSION"
+            ]
+            policy_members = [
+                member
+                for member in members
+                if pathlib.PurePosixPath(member.name).name
+                == "RELEASE_QUALIFICATION_POLICY.json"
+            ]
+            if any(
+                len(selected) != 1
+                for selected in (
+                    profile_members,
+                    revision_members,
+                    version_members,
+                    policy_members,
+                )
+            ):
                 raise PromotionError(
-                    "archive must contain one RELEASE_PROFILE and SOURCE_REVISION"
+                    "archive must contain one profile, revision, version and policy"
                 )
             profile_member = profile_members[0]
             revision_member = revision_members[0]
-            if (
-                pathlib.PurePosixPath(profile_member.name).parent
-                != pathlib.PurePosixPath(revision_member.name).parent
-            ):
+            version_member = version_members[0]
+            policy_member = policy_members[0]
+            metadata_parents = {
+                pathlib.PurePosixPath(member.name).parent
+                for member in (
+                    profile_member,
+                    revision_member,
+                    version_member,
+                    policy_member,
+                )
+            }
+            if len(metadata_parents) != 1:
                 raise PromotionError("packaged metadata has different roots")
             profile = read_small_archive_member(
                 package, profile_member, "RELEASE_PROFILE"
@@ -306,13 +428,30 @@ def read_artifact_metadata(archive: pathlib.Path) -> ArtifactMetadata:
             revision = read_small_archive_member(
                 package, revision_member, "SOURCE_REVISION"
             )
+            worker_version = read_small_archive_member(
+                package, version_member, "VERSION"
+            )
+            if not policy_member.isfile() or policy_member.size > MAXIMUM_JSON_BYTES:
+                raise PromotionError("packaged release policy has an invalid entry")
+            policy_source = package.extractfile(policy_member)
+            if policy_source is None:
+                raise PromotionError("cannot read packaged release policy")
+            policy_sha256 = hashlib.sha256(policy_source.read()).hexdigest()
     except (OSError, tarfile.TarError) as error:
         raise PromotionError(f"cannot inspect release archive: {error}") from error
     if not PROFILE_PATTERN.fullmatch(profile):
         raise PromotionError("packaged release profile is invalid")
     if not REVISION_PATTERN.fullmatch(revision):
         raise PromotionError("packaged source revision is invalid")
-    return ArtifactMetadata(profile, revision, next(iter(roots)))
+    if not RUNTIME_LABEL_PATTERN.fullmatch(worker_version):
+        raise PromotionError("packaged worker version is invalid")
+    return ArtifactMetadata(
+        profile,
+        revision,
+        worker_version,
+        next(iter(roots)),
+        policy_sha256,
+    )
 
 
 def validate_required_archive_files(
@@ -560,15 +699,82 @@ def named_tests(value: Any, report_name: str) -> dict[str, dict[str, Any]]:
     return tests
 
 
+def validate_report_artifact(
+    value: Any,
+    report_name: str,
+    basis: str,
+    artifact_digest: str,
+    current_artifact: ArtifactMetadata,
+) -> dict[str, Any]:
+    """Validate a report's source artifact and any current-artifact binding."""
+    artifact = require_exact_keys(
+        value,
+        {"sha256", "source_revision", "worker_version", "profile"},
+        f"report {report_name} artifact",
+    )
+    if (
+        not isinstance(artifact["sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"])
+        or not isinstance(artifact["source_revision"], str)
+        or not REVISION_PATTERN.fullmatch(artifact["source_revision"])
+        or not isinstance(artifact["worker_version"], str)
+        or not RUNTIME_LABEL_PATTERN.fullmatch(artifact["worker_version"])
+    ):
+        raise PromotionError(f"report {report_name} has invalid artifact identity")
+    if artifact["profile"] != current_artifact.profile:
+        raise PromotionError(f"report {report_name} has the wrong release profile")
+    if basis == "fresh":
+        if artifact["sha256"] != artifact_digest:
+            raise PromotionError(f"report {report_name} has the wrong artifact digest")
+        if artifact["source_revision"] != current_artifact.source_revision:
+            raise PromotionError(f"report {report_name} has the wrong source revision")
+        if artifact["worker_version"] != current_artifact.worker_version:
+            raise PromotionError(f"report {report_name} has the wrong worker version")
+    return artifact
+
+
+def validate_report_generation(
+    backend: dict[str, Any],
+    schema_version: int,
+    artifact: dict[str, Any],
+    policy: ProfilePolicy,
+    report_name: str,
+    source_release_tag: str | None,
+) -> str:
+    """Resolve a report generation, including the bounded schema-v1 bridge."""
+    kind = backend["kind"]
+    generation_policy = policy.qualification_generations[kind]
+    if schema_version == REPORT_SCHEMA_VERSION:
+        generation = backend["qualification_generation"]
+        if generation != generation_policy.identifier:
+            raise PromotionError(
+                f"report {report_name} has the wrong {kind} qualification generation"
+            )
+        return generation
+    if (
+        source_release_tag is None
+        or generation_policy.legacy_sources.get(source_release_tag)
+        != artifact["source_revision"]
+    ):
+        raise PromotionError(
+            f"legacy report {report_name} is not approved for the {kind} generation"
+        )
+    return generation_policy.identifier
+
+
 def validate_report(
     path: pathlib.Path,
     artifact_digest: str,
     artifact: ArtifactMetadata,
     policy: ProfilePolicy,
+    basis: str = "fresh",
+    source_release_tag: str | None = None,
+    source_tag_revision: str | None = None,
 ) -> Evidence:
-    """Validate one backend report against the artifact and profile policy."""
+    """Validate fresh or explicitly inherited backend hardware evidence."""
+    raw_document = load_json(path, "qualification report")
     document = require_exact_keys(
-        load_json(path, "qualification report"),
+        raw_document,
         {
             "schema_version", "generated_at", "status", "qualification_state",
             "artifact", "backend", "tests", "failure",
@@ -576,8 +782,17 @@ def validate_report(
         f"qualification report {path.name}",
     )
     reject_forbidden_keys(document)
-    if document["schema_version"] != REPORT_SCHEMA_VERSION:
+    schema_version = document["schema_version"]
+    if schema_version not in (LEGACY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION):
         raise PromotionError(f"report {path.name} has unsupported schema")
+    if basis not in ("fresh", "inherited"):
+        raise PromotionError(f"report {path.name} has invalid evidence basis")
+    if basis == "fresh" and schema_version != REPORT_SCHEMA_VERSION:
+        raise PromotionError(f"fresh report {path.name} uses a legacy schema")
+    if basis == "inherited" and (
+        source_release_tag is None or not TAG_PATTERN.fullmatch(source_release_tag)
+    ):
+        raise PromotionError(f"report {path.name} has an invalid source release tag")
     if not isinstance(document["generated_at"], str) or not document["generated_at"]:
         raise PromotionError(f"report {path.name} omits generated_at")
     if document["status"] != "pass" or document["failure"] is not None:
@@ -585,34 +800,40 @@ def validate_report(
     if document["qualification_state"] != "hardware-conformance-tested":
         raise PromotionError(f"report {path.name} has the wrong qualification state")
 
-    artifact_record = require_exact_keys(
-        document["artifact"],
-        {"sha256", "source_revision", "worker_version", "profile"},
-        f"report {path.name} artifact",
+    artifact_record = validate_report_artifact(
+        document["artifact"], path.name, basis, artifact_digest, artifact
     )
-    if artifact_record["sha256"] != artifact_digest:
-        raise PromotionError(f"report {path.name} has the wrong artifact digest")
-    if artifact_record["source_revision"] != artifact.source_revision:
-        raise PromotionError(f"report {path.name} has the wrong source revision")
-    if artifact_record["profile"] != artifact.profile:
-        raise PromotionError(f"report {path.name} has the wrong release profile")
     if (
-        not isinstance(artifact_record["worker_version"], str)
-        or not artifact_record["worker_version"]
+        basis == "inherited"
+        and artifact_record["source_revision"] != source_tag_revision
     ):
-        raise PromotionError(f"report {path.name} omits worker version")
+        raise PromotionError(
+            f"report {path.name} source revision does not match "
+            f"release tag {source_release_tag!r}"
+        )
 
+    backend_fields = {
+        "kind", "provider_version", "configuration_class",
+        "tested_configurations", "runtime_label",
+    }
+    if schema_version == REPORT_SCHEMA_VERSION:
+        backend_fields.add("qualification_generation")
     backend = require_exact_keys(
         document["backend"],
-        {
-            "kind", "provider_version", "configuration_class",
-            "tested_configurations", "runtime_label",
-        },
+        backend_fields,
         f"report {path.name} backend",
     )
     kind = backend["kind"]
     if kind not in policy.required_backend_kinds:
         raise PromotionError(f"report {path.name} has unexpected backend {kind!r}")
+    qualification_generation = validate_report_generation(
+        backend,
+        schema_version,
+        artifact_record,
+        policy,
+        path.name,
+        source_release_tag,
+    )
     if (
         not isinstance(backend["runtime_label"], str)
         or not RUNTIME_LABEL_PATTERN.fullmatch(backend["runtime_label"])
@@ -686,7 +907,13 @@ def validate_report(
         or iterations < 1
     ):
         raise PromotionError(f"report {path.name} has invalid soak iterations")
-    return Evidence(path, document)
+    return Evidence(
+        path,
+        document,
+        basis,
+        qualification_generation,
+        source_release_tag,
+    )
 
 
 # Complete evidence set and aggregate release attestation
@@ -697,8 +924,10 @@ def validate_evidence_set(
     tag: str,
     expected_revision: str,
     report_paths: Sequence[pathlib.Path],
+    inherited_reports: Sequence[InheritedReport] = (),
+    tag_revision_resolver: TagRevisionResolver | None = None,
 ) -> tuple[ProfilePolicy, ArtifactMetadata, str, list[Evidence]]:
-    """Validate one complete, artifact-bound set of backend evidence."""
+    """Validate current packaging plus a complete backend evidence lineage."""
     if not TAG_PATTERN.fullmatch(tag):
         raise PromotionError("release tag is invalid")
     if not REVISION_PATTERN.fullmatch(expected_revision):
@@ -707,6 +936,8 @@ def validate_evidence_set(
     if artifact.source_revision != expected_revision:
         raise PromotionError("packaged source revision does not match release tag")
     policy = load_policy(policy_path, artifact.profile)
+    if artifact.policy_sha256 != sha256_file(policy_path):
+        raise PromotionError("packaged release policy differs from promotion policy")
     validate_required_archive_files(
         archive, artifact, policy.required_archive_files
     )
@@ -719,6 +950,24 @@ def validate_evidence_set(
     evidence = [
         validate_report(path, digest, artifact, policy) for path in report_paths
     ]
+    if tag_revision_resolver is None:
+        tag_revision_resolver = functools.partial(
+            resolve_tag_revision, repository_path=policy_path.parent
+        )
+    for inherited in inherited_reports:
+        evidence.append(
+            validate_report(
+                inherited.path,
+                digest,
+                artifact,
+                policy,
+                basis="inherited",
+                source_release_tag=inherited.source_release_tag,
+                source_tag_revision=tag_revision_resolver(
+                    inherited.source_release_tag
+                ),
+            )
+        )
     kinds = [item.document["backend"]["kind"] for item in evidence]
     duplicates = sorted(kind for kind in set(kinds) if kinds.count(kind) > 1)
     if duplicates:
@@ -726,9 +975,6 @@ def validate_evidence_set(
     missing = sorted(set(policy.required_backend_kinds) - set(kinds))
     if missing:
         raise PromotionError(f"missing qualification reports for {missing}")
-    versions = {item.document["artifact"]["worker_version"] for item in evidence}
-    if len(versions) != 1:
-        raise PromotionError("qualification reports disagree on worker version")
     return policy, artifact, digest, evidence
 
 
@@ -747,17 +993,27 @@ def build_attestation(
 ) -> dict[str, Any]:
     """Create the aggregate release-qualified record from validated reports."""
     generated_at = datetime.datetime.now(datetime.timezone.utc)
-    worker_version = evidence[0].document["artifact"]["worker_version"]
     reports = []
     for item in sorted(evidence, key=evidence_backend_kind):
         backend = item.document["backend"]
         tests = named_tests(item.document["tests"], item.path.name)
+        source_artifact = item.document["artifact"]
         reports.append({
             "backend_kind": backend["kind"],
+            "qualification_generation": item.qualification_generation,
+            "evidence_basis": item.basis,
             "runtime_label": backend["runtime_label"],
             "tested_configurations": backend["tested_configurations"],
             "soak_seconds": tests["bounded-soak"]["requested_seconds"],
             "report_sha256": sha256_file(item.path),
+            "source": {
+                "release_tag": (
+                    tag if item.basis == "fresh" else item.source_release_tag
+                ),
+                "artifact_sha256": source_artifact["sha256"],
+                "source_revision": source_artifact["source_revision"],
+                "worker_version": source_artifact["worker_version"],
+            },
         })
     return {
         "schema_version": ATTESTATION_SCHEMA_VERSION,
@@ -772,9 +1028,14 @@ def build_attestation(
             "artifact_name": artifact_name,
             "artifact_sha256": artifact_digest,
             "source_revision": artifact.source_revision,
-            "worker_version": worker_version,
+            "worker_version": artifact.worker_version,
+            "qualification_policy_sha256": artifact.policy_sha256,
         },
         "required_backend_kinds": list(policy.required_backend_kinds),
+        "qualification_generations": {
+            kind: policy.qualification_generations[kind].identifier
+            for kind in policy.required_backend_kinds
+        },
         "required_configurations": {
             kind: list(names)
             for kind, names in policy.required_configurations.items()
@@ -785,14 +1046,112 @@ def build_attestation(
     }
 
 
+def validate_attestation_policy_snapshot(
+    attestation: dict[str, Any], policy: ProfilePolicy
+) -> dict[str, str]:
+    """Require the aggregate's policy summary to match the tagged policy."""
+    expected_generations = {
+        kind: policy.qualification_generations[kind].identifier
+        for kind in policy.required_backend_kinds
+    }
+    if attestation["required_backend_kinds"] != list(policy.required_backend_kinds):
+        raise PromotionError("release attestation has the wrong required backends")
+    if attestation["qualification_generations"] != expected_generations:
+        raise PromotionError("release attestation has the wrong generations")
+    if attestation["required_configurations"] != {
+        kind: list(names) for kind, names in policy.required_configurations.items()
+    }:
+        raise PromotionError("release attestation has the wrong configurations")
+    if attestation["required_backend_identity"] != policy.required_backend_identity:
+        raise PromotionError("release attestation has the wrong backend identity")
+    if attestation["required_archive_files"] != policy.required_archive_files:
+        raise PromotionError("release attestation has the wrong archive files")
+    return expected_generations
+
+
+def validate_attestation_reports(
+    summaries: Any,
+    policy: ProfilePolicy,
+    expected_generations: dict[str, str],
+    release: dict[str, Any],
+    tag: str,
+) -> None:
+    """Validate the complete per-backend evidence lineage summary."""
+    if not isinstance(summaries, list):
+        raise PromotionError("release attestation reports are not an array")
+    summaries_by_kind = {}
+    for index, value in enumerate(summaries):
+        summary = require_exact_keys(
+            value,
+            {
+                "backend_kind", "qualification_generation", "evidence_basis",
+                "runtime_label", "tested_configurations", "soak_seconds",
+                "report_sha256", "source",
+            },
+            f"release attestation report {index}",
+        )
+        kind = summary["backend_kind"]
+        if kind in summaries_by_kind:
+            raise PromotionError("release attestation has duplicate backend reports")
+        summaries_by_kind[kind] = summary
+        if (
+            kind not in expected_generations
+            or summary["qualification_generation"] != expected_generations[kind]
+        ):
+            raise PromotionError("release attestation report has the wrong generation")
+        if summary["evidence_basis"] not in ("fresh", "inherited"):
+            raise PromotionError("release attestation report has invalid evidence basis")
+        if (
+            not isinstance(summary["runtime_label"], str)
+            or not RUNTIME_LABEL_PATTERN.fullmatch(summary["runtime_label"])
+            or not isinstance(summary["tested_configurations"], list)
+            or not summary["tested_configurations"]
+            or not isinstance(summary["soak_seconds"], int)
+            or isinstance(summary["soak_seconds"], bool)
+            or summary["soak_seconds"] < policy.minimum_soak_seconds
+            or not isinstance(summary["report_sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", summary["report_sha256"])
+        ):
+            raise PromotionError("release attestation report summary is invalid")
+        source = require_exact_keys(
+            summary["source"],
+            {"release_tag", "artifact_sha256", "source_revision", "worker_version"},
+            f"release attestation report {index} source",
+        )
+        if (
+            not isinstance(source["release_tag"], str)
+            or not TAG_PATTERN.fullmatch(source["release_tag"])
+            or not isinstance(source["artifact_sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", source["artifact_sha256"])
+            or not isinstance(source["source_revision"], str)
+            or not REVISION_PATTERN.fullmatch(source["source_revision"])
+            or not isinstance(source["worker_version"], str)
+            or not RUNTIME_LABEL_PATTERN.fullmatch(source["worker_version"])
+        ):
+            raise PromotionError("release attestation report source is invalid")
+        if summary["evidence_basis"] == "fresh" and source != {
+            "release_tag": tag,
+            "artifact_sha256": release["artifact_sha256"],
+            "source_revision": release["source_revision"],
+            "worker_version": release["worker_version"],
+        }:
+            raise PromotionError("fresh attestation evidence has the wrong source")
+    if set(summaries_by_kind) != set(policy.required_backend_kinds):
+        raise PromotionError("release attestation does not cover required backends")
+
+
 def validate_attestation_binding(
     attestation_path: pathlib.Path,
     archive: pathlib.Path,
     tag: str,
+    expected_revision: str,
+    policy_path: pathlib.Path,
 ) -> None:
-    """Confirm that a staged aggregate still names the downloaded candidate."""
+    """Confirm that a staged aggregate names the candidate and full policy."""
     if not TAG_PATTERN.fullmatch(tag):
         raise PromotionError("release tag is invalid")
+    if not REVISION_PATTERN.fullmatch(expected_revision):
+        raise PromotionError("expected source revision is invalid")
     attestation = require_exact_keys(
         load_json(attestation_path, "release attestation"),
         {
@@ -802,6 +1161,7 @@ def validate_attestation_binding(
             "qualification_state",
             "release",
             "required_backend_kinds",
+            "qualification_generations",
             "required_configurations",
             "required_backend_identity",
             "required_archive_files",
@@ -824,10 +1184,16 @@ def validate_attestation_binding(
             "artifact_sha256",
             "source_revision",
             "worker_version",
+            "qualification_policy_sha256",
         },
         "release attestation artifact",
     )
     artifact = read_artifact_metadata(archive)
+    if artifact.source_revision != expected_revision:
+        raise PromotionError("packaged source revision does not match release tag")
+    policy = load_policy(policy_path, artifact.profile)
+    if artifact.policy_sha256 != sha256_file(policy_path):
+        raise PromotionError("packaged release policy differs from promotion policy")
     if release["tag"] != tag:
         raise PromotionError("release attestation has the wrong tag")
     if release["artifact_name"] != archive.name:
@@ -837,11 +1203,27 @@ def validate_attestation_binding(
     if (
         release["profile"] != artifact.profile
         or release["source_revision"] != artifact.source_revision
+        or release["worker_version"] != artifact.worker_version
+        or release["qualification_policy_sha256"] != artifact.policy_sha256
     ):
         raise PromotionError("release attestation has the wrong artifact metadata")
+    expected_generations = validate_attestation_policy_snapshot(attestation, policy)
+    validate_attestation_reports(
+        attestation["reports"], policy, expected_generations, release, tag
+    )
 
 
 # Command-line orchestration
+
+def parse_inherited_report(value: str) -> InheritedReport:
+    """Parse SOURCE-TAG=REPORT without treating the tag as evidence itself."""
+    source_tag, separator, path_text = value.partition("=")
+    if not separator or not TAG_PATTERN.fullmatch(source_tag) or not path_text:
+        raise argparse.ArgumentTypeError(
+            "inherited evidence must have the form SOURCE-TAG=REPORT"
+        )
+    return InheritedReport(source_tag, pathlib.Path(path_text))
+
 
 def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -856,12 +1238,22 @@ def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     aggregate.add_argument("--tag", required=True)
     aggregate.add_argument("--source-revision", required=True)
     aggregate.add_argument("--output", required=True, type=pathlib.Path)
-    aggregate.add_argument("reports", nargs="+", type=pathlib.Path)
+    aggregate.add_argument(
+        "--inherit",
+        action="append",
+        default=[],
+        type=parse_inherited_report,
+        metavar="SOURCE-TAG=REPORT",
+        help="reuse a compatible report and record its originating release",
+    )
+    aggregate.add_argument("reports", nargs="*", type=pathlib.Path)
     verify = commands.add_parser(
         "verify-binding", help="recheck an attestation against an archive"
     )
     verify.add_argument("--archive", required=True, type=pathlib.Path)
     verify.add_argument("--tag", required=True)
+    verify.add_argument("--source-revision", required=True)
+    verify.add_argument("--policy", required=True, type=pathlib.Path)
     verify.add_argument("attestation", type=pathlib.Path)
     return parser.parse_args(argv)
 
@@ -871,7 +1263,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if arguments.command == "verify-binding":
             validate_attestation_binding(
-                arguments.attestation, arguments.archive, arguments.tag
+                arguments.attestation,
+                arguments.archive,
+                arguments.tag,
+                arguments.source_revision,
+                arguments.policy,
             )
             return 0
         policy, artifact, digest, evidence = validate_evidence_set(
@@ -880,6 +1276,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.tag,
             arguments.source_revision,
             arguments.reports,
+            arguments.inherit,
         )
         attestation = build_attestation(
             policy,

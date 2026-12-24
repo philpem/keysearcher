@@ -22,12 +22,15 @@ ordinary CI skip caused by absent hardware is not qualification evidence.
 
 ## Artifact contract
 
-`scripts/build-core-release.sh` places `SOURCE_REVISION` and the authoritative
-`RELEASE_PROFILE` value `core-linux-x86_64` beside the worker and includes both
-in `SHA256SUMS`. The public archive contains that directory beneath one package
+`scripts/build-core-release.sh` places `SOURCE_REVISION`, `VERSION`, the
+authoritative `RELEASE_PROFILE` value `core-linux-x86_64` and
+`RELEASE_QUALIFICATION_POLICY.json` beside the worker and includes them in
+`SHA256SUMS`. The public archive contains that directory beneath one package
 root. Qualification hashes the archive before extraction, reads the packaged
 metadata and runs only the packaged `keysearcher-linux-x86_64`; it does not
-substitute an executable from a build tree.
+substitute an executable from a build tree. Promotion also requires the
+packaged policy to be byte-for-byte identical to the policy used by the
+validator.
 
 Run the NVIDIA qualification from a clean download as follows:
 
@@ -85,14 +88,17 @@ be used as release evidence.
 
 ## Report schema
 
-Schema version 1 records `status` and `qualification_state` at the top level.
+Schema version 2 records `status` and `qualification_state` at the top level.
 `artifact` contains `sha256`, `source_revision`, `worker_version` and `profile`.
 `backend` contains `kind`, the operator-supplied `runtime_label`, and
-`tested_configurations`. Each tested configuration has a stable `name`, the
-binary-reported `provider_version` and `configuration_class`. CPU entries also
-contain `cpu_implementation` (`sse2` or `avx2`) and `cpu_threads`; a passing core
-CPU report contains exactly `sse2-threads-1`, `sse2-threads-4`,
-`avx2-threads-1` and `avx2-threads-4` with the default matrix.
+`tested_configurations`. It also contains the packaged
+`qualification_generation`, which identifies the backend implementation and
+hardware contract exercised by the report. Each tested configuration has a
+stable `name`, the binary-reported `provider_version` and
+`configuration_class`. CPU entries also contain `cpu_implementation` (`sse2`
+or `avx2`) and `cpu_threads`; a passing core CPU report contains exactly
+`sse2-threads-1`, `sse2-threads-4`, `avx2-threads-1` and
+`avx2-threads-4` with the default matrix.
 
 The `backend-conformance` test contains a same-named evidence record for every
 tested configuration. `bounded-soak` records `requested_seconds`, actual elapsed
@@ -102,11 +108,26 @@ seconds and complete matrix iterations. A single-backend report ends at
 ## Promotion boundary
 
 The report schema records one backend at a time and stops at
-`hardware-conformance-tested`. Before promotion, the trusted release engineer
-checks that every required backend passed against the same archive SHA-256,
-source revision, profile and worker version. Server cross-validation of a new
-node's first work units is additional containment; it does not replace testing
-the packaged client on the controlled hardware.
+`hardware-conformance-tested`. A release may use a fresh report for the current
+archive or inherit a report whose backend qualification generation is
+unchanged. Fresh evidence remains bound to the exact archive SHA-256, source
+revision, profile and worker version. Inherited evidence retains its original
+artifact identity and release tag in the aggregate attestation.
+
+The generation IDs in `packaging/release-qualification-policy.json` are the
+reviewed compatibility boundary. Increment a backend generation whenever its
+implementation, build inputs, configuration identity, host interface or device
+protocol changes in a way that could affect physical-hardware behaviour. A
+generation change cannot inherit evidence. Unrelated networking, campaign,
+logging or packaging changes need not invalidate unchanged backend evidence,
+but the rebuilt candidate still has to pass CI, checksum, dependency, startup
+and conformance checks. The schema-v1 tag-to-revision mappings exist only to
+migrate specific historical reports; do not add a source merely to avoid a new
+run.
+
+Server cross-validation of a new node's first work units is additional
+containment; it does not replace testing a changed backend generation on the
+controlled hardware.
 
 ## Release engineer procedure
 
@@ -158,9 +179,10 @@ diagnostic bundle or hardware-qualification report. Until representative AMD
 and Intel hardware gates pass, release notes must say “compile-tested; hardware
 qualification pending.”
 
-Use the qualification script from the same tagged source. Run all three core
-profile backends against that one downloaded archive; do not rebuild it between
-runs. The default soak is ten minutes per report. CPU qualification explicitly
+Use the qualification script from the same tagged source. Run each changed
+core-profile backend against that one downloaded archive; do not rebuild it
+between runs. A first release of a generation therefore runs all three. The
+default soak is ten minutes per fresh report. CPU qualification explicitly
 tests SSE2 and AVX2 with one and four threads. Use a CUDA selector when more
 than one NVIDIA device is available. Replace the example FPGA path with the
 actual UART device:
@@ -180,25 +202,56 @@ python3 scripts/qualify-release.py "$package.tar.gz" \
   --report "$package.fpga.qualification.json"
 ```
 
-Inspect each local report. All three runs must finish with `status: pass` and
+Inspect each fresh local report. Every run must finish with `status: pass` and
 `qualification_state: hardware-conformance-tested`, name the same archive
 digest, source revision, `core-linux-x86_64` profile and worker version, and
 complete the default 600-second soak. The FPGA run must identify production
 build `00020015` with its four-tile, 304-lane protocol-v3 capability. Treat any
 unexpected skip, warning or configuration difference as a failed release check.
 
-The reports are local diagnostics for the release engineer. Do not upload them
-to the GitHub release. Once the checks pass, promote the prerelease from the
-default branch:
+Aggregate the fresh reports and any compatible earlier reports. Pass fresh
+reports as positional arguments. Pass inherited reports as
+`--inherit SOURCE-TAG=REPORT`; the validator rejects a changed generation,
+an inherited report whose source revision does not match the exact local Git
+tag, an unapproved schema-v1 source mapping, a duplicate backend or a missing
+backend. Ensure the source release tags are present in the local repository
+before running the command. For example, this command carries CPU and CUDA
+evidence forward while requiring a fresh FPGA report:
 
 ```sh
+python3 scripts/validate-release-promotion.py aggregate \
+  --policy packaging/release-qualification-policy.json \
+  --archive "$package.tar.gz" \
+  --tag "$tag" \
+  --source-revision "$(git rev-parse --verify "refs/tags/${tag}^{commit}")" \
+  --output "$package.release-qualification.json" \
+  --inherit "v0.8.1=keysearcher-v0.8.1-linux-x86_64.cpu.qualification.json" \
+  --inherit "v0.8.1=keysearcher-v0.8.1-linux-x86_64.cuda.qualification.json" \
+  "$package.fpga.qualification.json"
+```
+
+Raw reports are local diagnostics for the release engineer and may contain
+separate runtime labels. Do not upload them. The aggregate attestation contains
+only the bounded evidence summary, source lineage and report digests. Upload it
+to the prerelease, then promote from the default branch:
+
+```sh
+gh release upload "$tag" \
+  "$package.release-qualification.json" --clobber
+
 gh workflow run promote-release.yml --ref master -f tag="$tag"
 ```
 
-Running the promotion workflow records the trusted administrator's decision; it
-does not repeat or independently prove the physical hardware tests. Requalify
-all required backends after every candidate rebuild. Local reports may be
-deleted after promotion unless they are useful for investigating a test anomaly.
+The promotion workflow downloads the candidate and aggregate attestation and
+refuses promotion unless their tag, archive digest, packaged source revision,
+worker version and qualification policy agree. It checks out the fully
+qualified tag ref and independently requires the packaged source revision to
+match that tag's commit. It records the trusted
+administrator's decision; it does not repeat the physical hardware tests.
+Requalify only backend generations changed since their source reports. Keep the
+source reports at least as long as a release attestation inherits them, because
+their SHA-256 digests are the audit link. A rebuilt candidate always needs a new
+aggregate attestation even when every backend generation is unchanged.
 If a promoted release must be withdrawn, immediately mark it as a prerelease
 and clear its latest status:
 

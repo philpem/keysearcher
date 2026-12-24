@@ -39,6 +39,33 @@ jobs:
             exit 2
           fi
 
+      - name: Check out release policy and verifier
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Download candidate and qualification attestation
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$package_name.tar.gz" \
+            --pattern "$package_name.release-qualification.json"
+
+      - name: Verify qualification attestation binding
+        shell: bash
+        run: |
+          package_name="keysearcher-${RELEASE_TAG}-linux-x86_64"
+          source_revision="$(git rev-parse --verify 'HEAD^{commit}')"
+          python3 scripts/validate-release-promotion.py verify-binding \
+            --archive "$package_name.tar.gz" \
+            --tag "$RELEASE_TAG" \
+            --source-revision "$source_revision" \
+            --policy packaging/release-qualification-policy.json \
+            "$package_name.release-qualification.json"
+
       - name: Mark qualified prerelease as stable
         shell: bash
         run: >-
