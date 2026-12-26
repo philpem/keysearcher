@@ -17,15 +17,15 @@ int main()
     const auto& variants =
         keysearcher::sycl_provider::performance_variants();
     constexpr std::array<std::string_view, 6> kExpectedIds{{
+        "slm-native59-round7-wg64-auto-grf",
+        "private-native59-round7-wg64-auto-grf",
+        "slm-key-data-native59-compact-round7-wg64",
+        "esimd-bfn59-slm-key-data-round7-256grf",
         "slm-plane-major-wg64-auto-grf",
-        "private-wg128",
-        "private-wg128-auto-grf",
-        "slm-plane-major-wg64",
-        "slm-plane-major-wg128",
-        "slm-plane-major-wg256",
+        "slm-native59-round7-wg64",
     }};
     constexpr std::array<std::uint32_t, 6> kExpectedWorkGroupSizes{{
-        64U, 128U, 128U, 64U, 128U, 256U,
+        64U, 64U, 64U, 64U, 64U, 64U,
     }};
 
     unsigned production_count = 0U;

@@ -45,12 +45,12 @@ struct SearchResult {
  * through the ordinary provider ABI; the optional performance sidecar may
  * construct every variant for correctness qualification and measurement. */
 enum class KernelVariant : std::uint32_t {
-    production_slm_plane_major_64_auto_grf,
-    private_128,
-    private_128_auto_grf,
-    slm_plane_major_64,
-    slm_plane_major_128,
-    slm_plane_major_256,
+    production_slm_native59_round7_64_auto_grf,
+    private_native59_round7_64_auto_grf,
+    slm_key_data_native59_compact_round7_64,
+    esimd_bfn59_slm_key_data_round7_256grf,
+    legacy_slm_plane_major_64_auto_grf,
+    slm_native59_round7_64,
 };
 
 struct PerformanceVariant {
@@ -84,7 +84,7 @@ public:
     explicit SyclBackend(
         std::uint32_t provider_index,
         KernelVariant variant =
-            KernelVariant::production_slm_plane_major_64_auto_grf);
+            KernelVariant::production_slm_native59_round7_64_auto_grf);
     ~SyclBackend();
     SyclBackend(const SyclBackend&) = delete;
     SyclBackend& operator=(const SyclBackend&) = delete;
@@ -103,7 +103,7 @@ public:
      * layout and work-group size but omits automatic GRF selection, whose
      * GPU-only backend option is rejected by the CPU OpenCL test compiler. */
     static std::unique_ptr<SyclBackend> create_for_kernel_test(
-        KernelVariant variant = KernelVariant::slm_plane_major_64);
+        KernelVariant variant = KernelVariant::slm_native59_round7_64);
 
 private:
     struct KernelTestDevice {};

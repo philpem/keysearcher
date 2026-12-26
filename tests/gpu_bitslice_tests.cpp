@@ -6,7 +6,11 @@
  * intentionally independent of CUDA and proves that the shared algorithm has
  * no vendor-language dependency.
  */
+#include "cpu_cmd05_constants.h"
+#include "gpu/fibre_batch_prep.hpp"
 #include "gpu/fibre_schedule.hpp"
+#include "gpu/first_round_device.hpp"
+#include "gpu/portable_ternary.hpp"
 
 #include <keysearcher/cmd05.hpp>
 
@@ -311,6 +315,140 @@ bool check_plane_major_storage(const char* path,
     return true;
 }
 
+template <unsigned TruthTable>
+bool check_portable_ternary_tables()
+{
+    constexpr std::uint32_t kInput0 = UINT32_C(0xAAAAAAAA);
+    constexpr std::uint32_t kInput1 = UINT32_C(0xCCCCCCCC);
+    constexpr std::uint32_t kInput2 = UINT32_C(0xF0F0F0F0);
+    constexpr unsigned char kTable = static_cast<unsigned char>(TruthTable);
+    const std::uint32_t expected =
+        PortablePrimitive::ternary<kTable>(kInput2, kInput1, kInput0);
+    const std::uint32_t actual =
+        keysearcher::gpu::portable_ternary<kTable>(kInput2, kInput1, kInput0);
+    if (actual != expected) {
+        std::cerr << "portable_ternary mismatch for table 0x" << std::hex
+                  << TruthTable << ": expected 0x" << expected
+                  << ", actual 0x" << actual << std::dec << '\n';
+        return false;
+    }
+    if constexpr (TruthTable < 255U) {
+        return check_portable_ternary_tables<TruthTable + 1U>();
+    }
+    return true;
+}
+
+bool check_batch_preparer()
+{
+    const keysearcher::gpu::FibreDomain domain =
+        keysearcher::gpu::build_fibre_domain(
+            keysearcher::gpu::full_byte_positions());
+    /* Group 0 has 1 candidate; group 1 has 1 candidate (tests cache
+     * invalidation). Group (sum=30,30,30,0) has 31^3 = 29,791 candidates
+     * spanning 8 FibreWork records (tests cache reuse across records/batches). */
+    keysearcher::gpu::FibreBatchPreparer preparer(domain);
+    {
+        keysearcher::gpu::FibreWorkSource source(domain, 0U, 2U);
+        std::vector<keysearcher::gpu::FibreWork> batch;
+        const auto summary = preparer.fill_host_cached(source, batch, 8U);
+        if (summary.record_count != 2U || summary.unique_group_count != 2U ||
+            batch.size() != 2U) {
+            std::cerr << "FibreBatchPreparer unexpected small-group summary\n";
+            return false;
+        }
+        for (const auto& rec : batch) {
+            const auto key =
+                keysearcher::gpu::key_for_work_candidate(domain, rec, 0U);
+            const std::uint8_t expected =
+                keysearcher::cmd05::first_round_output(key);
+            if (rec.first_round_output != expected ||
+                keysearcher::gpu::scalar_first_round_output(key.data()) !=
+                    expected) {
+                std::cerr << "FibreBatchPreparer round-23 mismatch on group "
+                          << rec.group << '\n';
+                return false;
+            }
+        }
+    }
+    {
+        const std::uint64_t large_group =
+            keysearcher::gpu::canonical_group_number(30U, 30U, 30U, 0U);
+        keysearcher::gpu::FibreWorkSource source(domain, large_group, 1U);
+        std::vector<keysearcher::gpu::FibreWork> first_batch;
+        std::vector<keysearcher::gpu::FibreWork> second_batch;
+        const auto s1 = preparer.fill_host_cached(source, first_batch, 3U);
+        const auto s2 = preparer.fill_host_cached(source, second_batch, 16U);
+        const auto key = keysearcher::cmd05::key_for_ordinal(large_group, 0U);
+        const std::uint8_t expected =
+            keysearcher::cmd05::first_round_output(key);
+        if (s1.record_count != 3U || s1.unique_group_count != 1U ||
+            s2.record_count != 5U || s2.unique_group_count != 1U ||
+            s1.candidate_count + s2.candidate_count != 29791U) {
+            std::cerr << "FibreBatchPreparer unexpected multi-batch summary\n";
+            return false;
+        }
+        for (const auto& rec : first_batch) {
+            if (rec.first_round_output != expected) {
+                std::cerr << "FibreBatchPreparer batch-1 cache mismatch\n";
+                return false;
+            }
+        }
+        for (const auto& rec : second_batch) {
+            if (rec.first_round_output != expected) {
+                std::cerr << "FibreBatchPreparer batch-2 cache mismatch\n";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool check_scalar_round7_verifier()
+{
+    constexpr std::array<keysearcher::cmd05::Key, 4> kKeys{{
+        {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD},
+        {0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32},
+        {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+    }};
+    for (const auto& key : kKeys) {
+        const auto expected = keysearcher::cmd05::transform(key);
+        std::uint8_t state[8];
+        for (unsigned i = 0U; i < 7U; ++i) {
+            state[i] = key[i];
+        }
+        state[7] = 0U;
+        for (int round = 23; round >= 7; --round) {
+            keysearcher::gpu::scalar_cmd05_round(
+                key.data(), state, cmd05_round_key[round],
+                cmd05_round_mode[round]);
+        }
+        if (state[0] != expected[7]) {
+            std::cerr << "scalar_cmd05_round round-7 byte mismatch\n";
+            return false;
+        }
+        std::uint8_t state_neg[8];
+        for (unsigned i = 0U; i < 8U; ++i) {
+            state_neg[i] = state[i];
+        }
+        if (!keysearcher::gpu::scalar_verify_rounds6_to_0(
+                key.data(), state, cmd05_round_key, cmd05_round_mode,
+                expected.data())) {
+            std::cerr << "scalar_verify_rounds6_to_0 rejected matching key\n";
+            return false;
+        }
+        auto mutated = expected;
+        mutated[0] ^= 1U;
+        if (keysearcher::gpu::scalar_verify_rounds6_to_0(
+                key.data(), state_neg, cmd05_round_key, cmd05_round_mode,
+                mutated.data())) {
+            std::cerr << "scalar_verify_rounds6_to_0 accepted mutated target\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -323,7 +461,11 @@ int main()
         keysearcher::cmd05::transform(key);
     keysearcher::cmd05::Output negative = positive;
     negative[0] ^= 1U;
-    const bool success = check_composite_sboxes() &&
+    const bool success =
+        check_portable_ternary_tables<0U>() &&
+        check_batch_preparer() &&
+        check_scalar_round7_verifier() &&
+        check_composite_sboxes() &&
         check_target<PortableCompositeCore>(
             "composite", positive, 1U << kTargetLane) &&
         check_target<PortableCompositeCore>("composite", negative, 0U) &&

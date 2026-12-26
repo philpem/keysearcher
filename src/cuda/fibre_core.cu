@@ -219,16 +219,8 @@ void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
     work[tid].first_round_output = first_round_output(key, sbox);
 }
 
-/* Compact 16-byte record transferring one candidate that matched byte 7 of the
- * target from the bitsliced round-7 kernel to the scalar round 6..0 verifier.
- * Saving post-round-7 state data[0..7] avoids re-running rounds 22..7. */
-struct Round7Survivor {
-    std::uint32_t work_index;
-    std::uint32_t local_candidate;
-    std::uint8_t data[8];
-};
-
-static_assert(sizeof(Round7Survivor) == 16, "unexpected Round7Survivor layout");
+using keysearcher::gpu::Round7Survivor;
+using keysearcher::gpu::kRound7SurvivorCapacity;
 
 /* Device/host counter pair copied back in a single 16-byte asynchronous D2H
  * transfer per batch. Keeping both fields named prevents positional mix-ups. */
@@ -238,13 +230,6 @@ struct LaunchCounters {
 };
 
 static_assert(sizeof(LaunchCounters) == 16, "unexpected LaunchCounters layout");
-
-/* At maximum batch capacity (8,192 blocks * 4,096 = 33,554,432 candidates),
- * a uniform target yields ~131,072 round-7 survivors (sigma ~= 362). Sizing
- * the buffer to 262,144 entries (4 MiB) gives >360 sigma headroom; if an
- * adversarial target still overflows it, the host falls back to the inline
- * full-round kernel so candidate reporting stays exact. */
-constexpr std::uint64_t kRound7SurvivorCapacity = 262144ULL;
 
 /* Primary bitsliced search kernel (rounds 22..7).
  *

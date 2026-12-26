@@ -173,10 +173,24 @@ int main()
     }
 
     try {
-        SyclKernelSmokeRunner runner(
-            keysearcher::sycl_provider::SyclBackend::create_for_kernel_test());
-        keysearcher::test::run_gpu_kernel_smoke(runner, "SYCL");
-        check_first_round_cache(runner);
+        /* Exercise the production 59-gate deferred round-7 SLM-key layout. */
+        {
+            SyclKernelSmokeRunner runner(
+                keysearcher::sycl_provider::SyclBackend::create_for_kernel_test(
+                    keysearcher::sycl_provider::KernelVariant::
+                        slm_native59_round7_64));
+            keysearcher::test::run_gpu_kernel_smoke(runner, "SYCL-slm-round7");
+            check_first_round_cache(runner);
+        }
+        /* Exercise the 128-GRF compact SLM key+data deferred round-7 layout. */
+        {
+            SyclKernelSmokeRunner compact_runner(
+                keysearcher::sycl_provider::SyclBackend::create_for_kernel_test(
+                    keysearcher::sycl_provider::KernelVariant::
+                        slm_key_data_native59_compact_round7_64));
+            keysearcher::test::run_gpu_kernel_smoke(
+                compact_runner, "SYCL-slm-key-data-compact");
+        }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;
