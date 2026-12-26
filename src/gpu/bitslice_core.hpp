@@ -347,6 +347,40 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(
     value[27] = saved;
 }
 
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_sixteen(
+        KEYSEARCHER_GPU_PRIVATE Word value[32])
+{
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned lane = 0; lane < 16; lane++) {
+        Word saved = value[lane];
+        value[lane] = value[lane + 16];
+        value[lane + 16] = saved;
+    }
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_sixteen_clocks_circular(
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
+{
+    bitslice_nlf_clock_circular<0, true>(state);
+    bitslice_nlf_clock_circular<1, false>(state);
+    bitslice_nlf_clock_circular<2, true>(state);
+    bitslice_nlf_clock_circular<3, false>(state);
+    bitslice_nlf_clock_circular<4, true>(state);
+    bitslice_nlf_clock_circular<5, false>(state);
+    bitslice_nlf_clock_circular<6, true>(state);
+    bitslice_nlf_clock_circular<7, false>(state);
+    bitslice_nlf_clock_circular<8, true>(state);
+    bitslice_nlf_clock_circular<9, false>(state);
+    bitslice_nlf_clock_circular<10, true>(state);
+    bitslice_nlf_clock_circular<11, false>(state);
+    bitslice_nlf_clock_circular<12, true>(state);
+    bitslice_nlf_clock_circular<13, false>(state);
+    bitslice_nlf_clock_circular<14, true>(state);
+    bitslice_nlf_clock_circular<15, false>(state);
+    bitslice_rotate_left_sixteen(state->a);
+    bitslice_rotate_left_sixteen(state->b);
+}
+
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
@@ -392,16 +426,25 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
 {
     const int output_bits = clocks / kClocksPerOutputBit;
-    const int first_retained_output = output_bits - 8;
-    for (int bit = 0; bit < output_bits; bit++) {
-        /* One output period is 62 clocks. The output is sampled on clock 60,
-         * then clock 61 completes the period before canonicalisation. Only
-         * the final eight samples form the byte returned by the NLF. */
+    const int retained_bits = output_bits < 8 ? output_bits : 8;
+    const int skipped_clocks =
+        (output_bits - retained_bits) * kClocksPerOutputBit;
+    /* All CMD05 round modes have skipped_clocks divisible by 16 (0 for 0x00,
+     * 12400 = 1550*8 for 0x04, 26288 = 3286*8 for 0xE1). Advance the entire
+     * non-sampling prefix in 8-clock L0-icache-friendly blocks without paying
+     * the 6-clock period tail or shift-register updates on discarded bits. */
+    const int fast_sixteen = skipped_clocks / 16;
 KEYSEARCHER_GPU_NO_UNROLL
-        for (int group = 0; group < 7; group++)
-            bitslice_nlf_eight_clocks_circular(state);
-        bitslice_nlf_output_period_tail(
-            state, bit >= first_retained_output, bit + 1 < output_bits);
+    for (int group = 0; group < fast_sixteen; group++)
+        bitslice_nlf_sixteen_clocks_circular(state);
+
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int bit = 0; bit < retained_bits; bit++) {
+KEYSEARCHER_GPU_NO_UNROLL
+        for (int group = 0; group < 3; group++)
+            bitslice_nlf_sixteen_clocks_circular(state);
+        bitslice_nlf_eight_clocks_circular(state);
+        bitslice_nlf_output_period_tail(state, true, bit + 1 < retained_bits);
     }
 }
 
@@ -585,17 +628,15 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
         KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_modes,
         KEYSEARCHER_GPU_PRIVATE const FixedUInt8* target)
 {
-    for (int round = 22; round >= 8; round--) {
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int round = 22; round >= 0; round--) {
         bitslice_round_dispatch(key, data, round_rotations[round],
                                 mode_clocks(round_modes[round]));
-    }
-
-    for (int round = 7; round >= 0; round--) {
-        bitslice_round_dispatch(key, data, round_rotations[round],
-                                mode_clocks(round_modes[round]));
-        active &= bitslice_expected_mask(data[0], target[round]);
-        if (reject_early && active == 0)
-            return 0;
+        if (round <= 7) {
+            active &= bitslice_expected_mask(data[0], target[round]);
+            if (reject_early && active == 0)
+                return 0;
+        }
     }
     return active;
 }
