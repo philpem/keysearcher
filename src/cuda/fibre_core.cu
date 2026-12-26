@@ -217,6 +217,48 @@ void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
 }
 
 
+std::size_t choose_launch_block_count(FibreKernel kernel,
+                                      std::size_t work_capacity)
+{
+    int device = 0;
+    int sm_count = 0;
+    int active_blocks_per_sm = 0;
+    const int threads = kernel == FibreKernel::word_bitsliced ? 128 : 256;
+    if (cudaGetDevice(&device) != cudaSuccess ||
+        cudaDeviceGetAttribute(
+            &sm_count, cudaDevAttrMultiProcessorCount, device) != cudaSuccess ||
+        sm_count <= 0) {
+        return 1024U;
+    }
+    const cudaError_t occupancy_status =
+        kernel == FibreKernel::word_bitsliced
+            ? cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                  &active_blocks_per_sm, fibre_bitslice_search_kernel,
+                  threads, 0)
+            : cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                  &active_blocks_per_sm, fibre_search_kernel, threads, 0);
+    if (occupancy_status != cudaSuccess || active_blocks_per_sm <= 0) {
+        return 1024U;
+    }
+
+    const std::size_t wave_blocks =
+        static_cast<std::size_t>(sm_count) *
+        static_cast<std::size_t>(active_blocks_per_sm);
+    /* Launch at least 32 full GPU waves (and at least ~1,024 blocks) so
+     * every batch finishes on an exact wave boundary without idling SMs on
+     * a partial tail wave, while keeping per-batch latency bounded for
+     * duty-cycle and progress callbacks. */
+    const std::size_t minimum_blocks =
+        std::max<std::size_t>(1024U, wave_blocks * 32U);
+    const std::size_t rounded_blocks =
+        ((minimum_blocks + wave_blocks - 1U) / wave_blocks) * wave_blocks;
+    if (rounded_blocks <= work_capacity) {
+        return rounded_blocks;
+    }
+    const std::size_t capped_blocks = (work_capacity / wave_blocks) * wave_blocks;
+    return capped_blocks != 0U ? capped_blocks : work_capacity;
+}
+
 }  // namespace
 
 SearchResult search_fibres(
@@ -228,7 +270,11 @@ SearchResult search_fibres(
     const BatchCallback* batch_callback)
 {
     constexpr std::size_t kWorkCapacity = 8192;
-    constexpr std::uint64_t kCandidatesPerLaunch = UINT64_C(1) << 22;
+    constexpr std::uint64_t kCandidatesPerWork = 4096;
+    const std::size_t launch_blocks =
+        choose_launch_block_count(kernel, kWorkCapacity);
+    const std::uint64_t candidates_per_launch =
+        static_cast<std::uint64_t>(launch_blocks) * kCandidatesPerWork;
     std::vector<FibreWork> host_work;
     host_work.reserve(kWorkCapacity);
     FibreWorkSource source(domain, first_group, group_count);
@@ -271,10 +317,10 @@ SearchResult search_fibres(
         host_work.clear();
         std::uint64_t launch_candidates = 0;
         while (host_work.size() < kWorkCapacity &&
-               launch_candidates < kCandidatesPerLaunch &&
+               launch_candidates < candidates_per_launch &&
                (limit == 0 || tested + launch_candidates < limit)) {
             const std::uint64_t remaining_launch =
-                kCandidatesPerLaunch - launch_candidates;
+                candidates_per_launch - launch_candidates;
             const std::uint64_t remaining_limit = limit == 0
                 ? remaining_launch : limit - tested - launch_candidates;
             const auto maximum = static_cast<std::uint32_t>(
