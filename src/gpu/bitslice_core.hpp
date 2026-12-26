@@ -101,7 +101,6 @@ struct BitslicedNlfState {
     Word q[4];
     Word feedback_a;
     Word feedback_b;
-    Word sbox5_feedback;
     Word polynomial_select;
     Word output;
     Word shift[8];
@@ -256,7 +255,7 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_clock_circular(
         state->q[0], state->feedback_a, &sbox5_output, &sbox5_feedback);
 
     Word feedback_a = state->a[Head];
-    Word feedback_b = state->b[Head] ^ state->sbox5_feedback;
+    Word feedback_b = state->b[Head];
     Word polynomial_select = state->polynomial_select;
 
 KEYSEARCHER_GPU_UNROLL
@@ -265,8 +264,15 @@ KEYSEARCHER_GPU_UNROLL
         state->a[(Head + bit + 1) & 31] ^= feedback_a & mask;
     }
 
+    /* Logical bit 0 of B is never read by S-boxes 1..4; it only feeds the next
+     * clock's feedback_b = b[0] ^ sbox5_feedback, and bit 0 is set in both
+     * Galois B polynomials. Storing next_feedback_b directly in the next head
+     * plane removes sbox5_feedback from state and leaves state->b[Head] already
+     * equal to feedback_b (the new logical bit 31). */
+    state->b[(Head + 1) & 31] ^= feedback_b ^ sbox5_feedback;
+
 KEYSEARCHER_GPU_UNROLL
-    for (unsigned bit = 0; bit < 31; bit++) {
+    for (unsigned bit = 1; bit < 31; bit++) {
         Word normal_mask = 0u - ((kGaloisB >> bit) & 1u);
         Word difference_mask =
             0u - (((kGaloisB ^ kGaloisAlternative) >> bit) & 1u);
@@ -274,11 +280,6 @@ KEYSEARCHER_GPU_UNROLL
             (polynomial_select & difference_mask);
         state->b[(Head + bit + 1) & 31] ^= feedback_b & selected_mask;
     }
-
-    /* Advancing Head makes the old head plane the new logical bit 31. A's
-     * feedback equals that old plane, so it is already correct in place. B's
-     * feedback includes S-box state and must replace the old head plane. */
-    state->b[Head] = feedback_b;
 
     if (UpdatePolynomial)
         state->polynomial_select = state->output;
@@ -288,7 +289,6 @@ KEYSEARCHER_GPU_UNROLL
     state->q[1] = sbox2;
     state->q[2] = sbox3;
     state->q[3] = sbox4;
-    state->sbox5_feedback = sbox5_feedback;
     state->output = sbox5_output;
 }
 
