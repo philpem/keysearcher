@@ -618,6 +618,25 @@ KEYSEARCHER_GPU_UNROLL
     return valid;
 }
 
+/* Run rounds 22 through 7 without early-exit checks and return the bitmask of
+ * active lanes whose round-7 output byte matches expected_round7. Callers can
+ * defer rounds 6 through 0 for the ~1/256 surviving candidates so warps do not
+ * serialize on divergent round-6 execution. */
+template <typename KeyPlanes>
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_run_through_round7(
+        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,
+        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_rotations,
+        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_modes,
+        FixedUInt8 expected_round7)
+{
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int round = 22; round >= 7; round--) {
+        bitslice_round_dispatch(key, data, round_rotations[round],
+                                mode_clocks(round_modes[round]));
+    }
+    return active & bitslice_expected_mask(data[0], expected_round7);
+}
+
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
  * return the lanes whose eight output bytes match target. */
 template <typename KeyPlanes>

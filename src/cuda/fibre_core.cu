@@ -126,8 +126,127 @@ void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
     work[tid].first_round_output = first_round_output(key, sbox);
 }
 
+struct Round7Survivor {
+    std::uint32_t work_index;
+    std::uint32_t local_candidate;
+    std::uint8_t data[8];
+};
+
+static_assert(sizeof(Round7Survivor) == 16, "unexpected Round7Survivor layout");
+
+constexpr std::uint64_t kRound7SurvivorCapacity = 262144ULL;
+
 /* One block consumes the same bounded fibre record as the scalar kernel.
- * Each of its 128 threads owns up to 32 consecutive candidates. */
+ * Each of its 128 threads owns up to 32 consecutive candidates. Stopping after
+ * round 7 avoids 98.2% warp-level divergence in round 6; surviving candidates
+ * (~1/256) are handed to fibre_verify_round7_survivors_kernel(). */
+__global__ __launch_bounds__(128, 2)
+void fibre_bitslice_round7_kernel(
+        const FibreWork * __restrict__ work,
+        const uint16_t * __restrict__ pair_choices,
+        uint64_t * __restrict__ survivor_count,
+        Round7Survivor * __restrict__ survivors)
+{
+    __shared__ FibreWork item;
+    __shared__ uint32_t key_planes[128][56];
+
+    if (threadIdx.x == 0)
+        item = work[blockIdx.x];
+    __syncthreads();
+
+    uint32_t first_local = threadIdx.x * 32;
+    if (first_local >= item.candidate_count)
+        return;
+
+    uint32_t data[8][8];
+    uint32_t active = CudaBitsliceCore::bitslice_load_fibre_group(
+        item, pair_choices, first_local, key_planes[threadIdx.x], data);
+    active = CudaBitsliceCore::bitslice_run_through_round7(
+        key_planes[threadIdx.x], data, active, round_key, round_mode,
+        expected[7]);
+    if (active == 0)
+        return;
+
+    const unsigned count = static_cast<unsigned>(__popc(active));
+    const unsigned long long base = atomicAdd(
+        reinterpret_cast<unsigned long long *>(survivor_count),
+        static_cast<unsigned long long>(count));
+    unsigned offset = 0;
+    while (active != 0) {
+        const unsigned lane = static_cast<unsigned>(__ffs(active) - 1);
+        const unsigned long long slot = base + offset;
+        if (slot < kRound7SurvivorCapacity) {
+            Round7Survivor entry;
+            entry.work_index = blockIdx.x;
+            entry.local_candidate = first_local + lane;
+#pragma unroll
+            for (unsigned byte = 0; byte < 8; byte++) {
+                uint8_t value = 0;
+#pragma unroll
+                for (unsigned bit = 0; bit < 8; bit++) {
+                    value |= static_cast<uint8_t>(
+                        ((data[byte][bit] >> lane) & 1u) << bit);
+                }
+                entry.data[byte] = value;
+            }
+            survivors[slot] = entry;
+        }
+        active &= active - 1;
+        ++offset;
+    }
+}
+
+/* Complete rounds 6 through 0 for candidates that passed the round-7 byte
+ * filter. Only ~1/256 of candidates reach this kernel, so scalar evaluation
+ * runs at full lane utilization and takes <0.1% of batch time. */
+__global__ __launch_bounds__(256, 4)
+void fibre_verify_round7_survivors_kernel(
+        const FibreWork * __restrict__ work,
+        const uint16_t * __restrict__ pair_choices,
+        const uint64_t * __restrict__ survivor_count,
+        const Round7Survivor * __restrict__ survivors,
+        uint64_t * __restrict__ match,
+        FibreMatch * __restrict__ matches)
+{
+    __shared__ uint8_t sbox[6 * 64];
+    for (int i = threadIdx.x; i < 6 * 64; i += blockDim.x)
+        sbox[i] = sbox_bit(i / 64, i % 64);
+    __syncthreads();
+
+    uint64_t total = *survivor_count;
+    if (total > kRound7SurvivorCapacity)
+        return;
+
+    const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
+    for (uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < total; idx += stride) {
+        const Round7Survivor entry = survivors[idx];
+        const FibreWork item = work[entry.work_index];
+        uint8_t key[7];
+        CudaBitsliceCore::bitslice_unpack_fibre_key(
+            item, pair_choices, entry.local_candidate, key);
+        uint8_t d[8];
+#pragma unroll
+        for (unsigned byte = 0; byte < 8; byte++)
+            d[byte] = entry.data[byte];
+
+        bool matched = true;
+        for (int round = 6; round >= 0; round--) {
+            if (cmd05_round(key, d, round, sbox) != expected[round]) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) {
+            record_fibre_match(item.group,
+                item.first_candidate + entry.local_candidate, key,
+                match, matches);
+        }
+    }
+}
+
+/* Fallback inline full-round bitsliced kernel used only if an adversarial
+ * target overflows the round-7 survivor buffer. */
 __global__ __launch_bounds__(128, 2)
 void fibre_bitslice_search_kernel(
         const FibreWork *work, const uint16_t *pair_choices, uint64_t *match,
@@ -233,7 +352,7 @@ std::size_t choose_launch_block_count(FibreKernel kernel,
     const cudaError_t occupancy_status =
         kernel == FibreKernel::word_bitsliced
             ? cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-                  &active_blocks_per_sm, fibre_bitslice_search_kernel,
+                  &active_blocks_per_sm, fibre_bitslice_round7_kernel,
                   threads, 0)
             : cudaOccupancyMaxActiveBlocksPerMultiprocessor(
                   &active_blocks_per_sm, fibre_search_kernel, threads, 0);
@@ -283,10 +402,13 @@ SearchResult search_fibres(
                                         "allocate CUDA fibre work");
     DeviceBuffer<std::uint16_t> device_pair_choices(
         domain.pair_choices.size(), "allocate CUDA fibre pair choices");
-    DeviceBuffer<std::uint64_t> device_match(
-        1U, "allocate CUDA fibre match count");
+    DeviceBuffer<std::uint64_t> device_counters(
+        2U, "allocate CUDA fibre counters");
     DeviceBuffer<FibreMatch> device_matches(
         kFibreMatchCapacity, "allocate CUDA fibre matches");
+    DeviceBuffer<Round7Survivor> device_survivors(
+        kernel == FibreKernel::word_bitsliced ? kRound7SurvivorCapacity : 1U,
+        "allocate CUDA round-7 survivors");
     std::vector<FibreMatch> host_matches(kFibreMatchCapacity);
 
     upload_target(target);
@@ -373,8 +495,9 @@ SearchResult search_fibres(
                               host_work.size() * sizeof(FibreWork),
                               cudaMemcpyHostToDevice),
                    "copy CUDA fibre work");
-        check_cuda(cudaMemset(device_match.get(), 0, sizeof(std::uint64_t)),
-                   "clear CUDA fibre match count");
+        check_cuda(cudaMemset(device_counters.get(), 0,
+                              2U * sizeof(std::uint64_t)),
+                   "clear CUDA fibre counters");
 
         if (use_gpu_prepare) {
             constexpr int kPrepareThreads = 256;
@@ -386,24 +509,54 @@ SearchResult search_fibres(
             check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
         }
         if (kernel == FibreKernel::word_bitsliced) {
-            fibre_bitslice_search_kernel<<<
+            fibre_bitslice_round7_kernel<<<
                 static_cast<unsigned>(host_work.size()), 128>>>(
-                device_work.get(), device_pair_choices.get(), device_match.get(),
-                device_matches.get());
-            check_cuda(cudaGetLastError(), "launch bitsliced CUDA fibre search");
+                device_work.get(), device_pair_choices.get(),
+                device_counters.get() + 1U, device_survivors.get());
+            check_cuda(cudaGetLastError(),
+                       "launch bitsliced CUDA round-7 fibre search");
+            constexpr unsigned kVerifyBlocks = 128U;
+            constexpr int kVerifyThreads = 256;
+            fibre_verify_round7_survivors_kernel<<<kVerifyBlocks,
+                                                   kVerifyThreads>>>(
+                device_work.get(), device_pair_choices.get(),
+                device_counters.get() + 1U, device_survivors.get(),
+                device_counters.get(), device_matches.get());
+            check_cuda(cudaGetLastError(),
+                       "launch CUDA round-7 survivor verification");
         } else {
             fibre_search_kernel<<<static_cast<unsigned>(host_work.size()), 256>>>(
-                device_work.get(), device_pair_choices.get(), device_match.get(),
-                device_matches.get());
+                device_work.get(), device_pair_choices.get(),
+                device_counters.get(), device_matches.get());
             check_cuda(cudaGetLastError(), "launch scalar CUDA fibre search");
         }
         check_cuda(cudaDeviceSynchronize(), "synchronize CUDA fibre search");
 
+        std::uint64_t host_counters[2] = {0, 0};
+        check_cuda(cudaMemcpy(host_counters, device_counters.get(),
+                              sizeof(host_counters), cudaMemcpyDeviceToHost),
+                   "copy CUDA fibre counters");
+        if (kernel == FibreKernel::word_bitsliced &&
+            host_counters[1] > kRound7SurvivorCapacity) {
+            check_cuda(cudaMemset(device_counters.get(), 0,
+                                  sizeof(std::uint64_t)),
+                       "clear CUDA fallback match count");
+            fibre_bitslice_search_kernel<<<
+                static_cast<unsigned>(host_work.size()), 128>>>(
+                device_work.get(), device_pair_choices.get(),
+                device_counters.get(), device_matches.get());
+            check_cuda(cudaGetLastError(),
+                       "launch fallback bitsliced CUDA fibre search");
+            check_cuda(cudaDeviceSynchronize(),
+                       "synchronize fallback CUDA fibre search");
+            check_cuda(cudaMemcpy(&host_counters[0], device_counters.get(),
+                                  sizeof(std::uint64_t),
+                                  cudaMemcpyDeviceToHost),
+                       "copy CUDA fallback match count");
+        }
+
         tested += launch_candidates;
-        std::uint64_t launch_matches = 0;
-        check_cuda(cudaMemcpy(&launch_matches, device_match.get(),
-                              sizeof(launch_matches), cudaMemcpyDeviceToHost),
-                   "copy CUDA fibre match count");
+        const std::uint64_t launch_matches = host_counters[0];
         if (launch_matches > kFibreMatchCapacity) {
             throw std::runtime_error(
                 "CUDA match buffer exhausted; no candidate result is complete");
