@@ -20,6 +20,8 @@
  * outputs of joint S5.
  */
 
+/* S-box 1: truth table 0xDE21F58480BF0B76ULL (src/nlf.cpp).
+ * 2 input-select muxes (0xCA) + 8 three-input LUT gates = 10 LOP3 total. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox1(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -38,6 +40,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox1(
     return node7;
 }
 
+/* S-box 2: truth table 0x4E8D36B867946279ULL (src/nlf.cpp).
+ * 2 input-select muxes (0xCA) + 9 three-input LUT gates = 11 LOP3 total. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox2(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -57,6 +61,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox2(
     return node8;
 }
 
+/* S-box 3: truth table 0xD089BE5A3DCB5027ULL (src/nlf.cpp).
+ * 2 input-select muxes (0xCA) + 9 three-input LUT gates = 11 LOP3 total. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox3(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -76,6 +82,8 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox3(
     return node8;
 }
 
+/* S-box 4: truth table 0xC731CE5272B806CFULL (src/nlf.cpp).
+ * 2 input-select muxes (0xCA) + 9 three-input LUT gates = 11 LOP3 total. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox4(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -95,6 +103,11 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_composite_sbox4(
     return node8;
 }
 
+/* S-box 5 (joint two-output network):
+ *   output:   0xBF7CC80120916E7FULL (src/nlf.cpp) -> node15
+ *   feedback: 0x89F16F487662067EULL (src/nlf.cpp) -> node14
+ * Co-synthesised over shared inputs (fb_b, q3, q2, q1, q0, fb_a) into 16 LOP3
+ * gates total (sharing intermediate sub-expressions across both cones). */
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_composite_sbox5(
         Word input0, Word input1, Word input2,
         Word input3, Word input4, Word input5,

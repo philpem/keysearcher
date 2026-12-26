@@ -68,6 +68,10 @@ private:
         return Primitive::template ternary<TruthTable>(input2, input1, input0);
     }
 
+    /* Total nonlinear-function clocks for each CMD05 round mode. Every valid
+     * mode produces a multiple of eight output bits (output_bits % 8 == 0), so
+     * the discarded non-sampling prefix (output_bits - 8) * 62 is always an
+     * exact multiple of 16 clocks (required by bitslice_nlf_run()). */
     KEYSEARCHER_GPU_DEVICE_INLINE static int mode_clocks(FixedUInt8 mode)
     {
         switch (mode) {
@@ -117,11 +121,13 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_select(Word select,
     return ternary<0xCA>(select, one, zero);
 }
 
-/* The composite networks save one ternary operation apiece by absorbing the
- * two selects feeding S-box inputs 1 and 4. They are profitable when ternary
- * evaluation is one native instruction, as it is for NVIDIA LOP3. Portable
- * ternary decompositions retain the smaller six-input networks and explicit
- * selects because the cost of an arbitrary truth table is not uniform. */
+/* Select between the compact native-ternary S-box networks (used when the
+ * hardware evaluates any three-input truth table in one instruction, as with
+ * NVIDIA LOP3.B32) and the portable networks in bitslice_sbox_networks.inc.
+ * On CUDA this cuts S-box evaluation from 80 to 59 LOP3 operations per clock
+ * (S1..S4: 10/11/11/11 including the two input selects; joint S5: 16). Portable
+ * providers retain the original networks because arbitrary ternary truth tables
+ * do not have uniform expansion cost on HIP, SYCL or Metal. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox1_with_selects(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -266,9 +272,11 @@ KEYSEARCHER_GPU_UNROLL
 
     /* Logical bit 0 of B is never read by S-boxes 1..4; it only feeds the next
      * clock's feedback_b = b[0] ^ sbox5_feedback, and bit 0 is set in both
-     * Galois B polynomials. Storing next_feedback_b directly in the next head
-     * plane removes sbox5_feedback from state and leaves state->b[Head] already
-     * equal to feedback_b (the new logical bit 31). */
+     * Galois B polynomials (0x82608EDB and 0x87E117C3). Because BitslicedNlfState
+     * zero-initialises sbox5_feedback to 0, state->b[0] already holds the exact
+     * clock-0 feedback_b. Folding sbox5_feedback directly into the next head
+     * plane removes sbox5_feedback from state and leaves state->b[Head] equal
+     * to feedback_b (the new logical bit 31) without an extra store. */
     state->b[(Head + 1) & 31] ^= feedback_b ^ sbox5_feedback;
 
 KEYSEARCHER_GPU_UNROLL
@@ -294,7 +302,9 @@ KEYSEARCHER_GPU_UNROLL
 
 /*
  * Restore the canonical bit-zero-at-index-zero representation after a
- * 16-clock circular block. Each plane swaps once.
+ * 16-clock circular block: new_value[i] = old_value[(i + 16) & 31]. Because
+ * gcd(16, 32) = 16, this decomposes into 16 independent two-element swaps that
+ * the compiler largely absorbs into destination register allocation.
  */
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_sixteen(
         KEYSEARCHER_GPU_PRIVATE Word value[32])
@@ -307,6 +317,11 @@ KEYSEARCHER_GPU_UNROLL
     }
 }
 
+/* Advance 16 circular clocks (Heads 0..15, alternating polynomial updates on
+ * even clocks) and canonicalise back to Head 0. Sixteen clocks is the measured
+ * sweet spot on NVIDIA sm_89: wide enough for ptxas to fuse adjacent Galois
+ * tap XORs into three-input LOP3(0x96) across clocks without overflowing L0/L1
+ * instruction caches (as 32-clock unrolling does). */
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_sixteen_clocks_circular(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
@@ -330,7 +345,10 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_sixteen_clocks_circular(
     bitslice_rotate_left_sixteen(state->b);
 }
 
-/* Restore the canonical representation after a 14-clock period tail. */
+/* Restore the canonical representation after a 14-clock period tail:
+ * new_value[i] = old_value[(i + 14) & 31]. Because gcd(14, 32) = 2, the
+ * permutation factors into one 16-cycle on even planes and one 16-cycle on
+ * odd planes, needing only one scratch register per cycle. */
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_fourteen(
         KEYSEARCHER_GPU_PRIVATE Word value[32])
 {
@@ -602,7 +620,8 @@ KEYSEARCHER_GPU_UNROLL
 /* Run rounds 22 through 7 without early-exit checks and return the bitmask of
  * active lanes whose round-7 output byte matches expected_round7. Callers can
  * defer rounds 6 through 0 for the ~1/256 surviving candidates so warps do not
- * serialize on divergent round-6 execution. */
+ * serialize on divergent round-6 execution. Keeping the round loop non-unrolled
+ * emits a single copy of bitslice_nlf_run(), preventing static code bloat. */
 template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_run_through_round7(
         KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,
@@ -619,7 +638,8 @@ KEYSEARCHER_GPU_NO_UNROLL
 }
 
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
- * return the lanes whose eight output bytes match target. */
+ * return the lanes whose eight output bytes match target. Used by portable
+ * backends, regression validation and the CUDA survivor-overflow fallback. */
 template <typename KeyPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
         KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,

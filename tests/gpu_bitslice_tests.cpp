@@ -127,6 +127,8 @@ bool check_composite_sbox(const char* name, std::uint64_t table,
     return true;
 }
 
+/* Exhaustively check all 64 six-input assignments of the co-synthesised S-box 5
+ * network against the authoritative output and feedback tables in src/nlf.cpp. */
 bool check_composite_sbox5()
 {
     constexpr std::uint64_t kOutputTable = UINT64_C(0xBF7CC80120916E7F);
@@ -153,6 +155,9 @@ bool check_composite_sbox5()
     return true;
 }
 
+/* Exhaustively verify every native-ternary S-box network (all 1,024 raw inputs
+ * for S1..S4 and all 64 inputs for both outputs of S5) against the reference
+ * truth tables in src/nlf.cpp. */
 bool check_composite_sboxes()
 {
     return check_composite_sbox(
@@ -204,8 +209,9 @@ bool check_target(const char* path, const keysearcher::cmd05::Output& target,
         return false;
     }
 
-    /* Also verify the round-7 split entry point matches the target's round-7
-     * byte on every matching lane and preserves the lane mask contract. */
+    /* Verify the round-7 split entry point in both directions: every full-match
+     * lane must survive the round-7 byte filter, and flipping byte 7 must
+     * reject every such lane. */
     std::uint32_t round7_data[8][8]{};
     const std::uint32_t round7_valid = Core::bitslice_load_fibre_group(
         work, domain.pair_choices.data(), 0, key_planes, round7_data);
@@ -215,6 +221,18 @@ bool check_target(const char* path, const keysearcher::cmd05::Output& target,
     if ((round7_mask & expected_matches) != expected_matches) {
         std::cerr << path << " round-7 filter dropped an expected matching lane\n";
         return false;
+    }
+    if (expected_matches != 0U) {
+        std::uint32_t flipped_data[8][8]{};
+        const std::uint32_t flipped_valid = Core::bitslice_load_fibre_group(
+            work, domain.pair_choices.data(), 0, key_planes, flipped_data);
+        const std::uint32_t flipped_mask = Core::bitslice_run_through_round7(
+            key_planes, flipped_data, flipped_valid, kRoundRotations,
+            kRoundModes, static_cast<std::uint8_t>(target[7] ^ 1U));
+        if ((flipped_mask & expected_matches) != 0U) {
+            std::cerr << path << " round-7 filter accepted a mismatched byte 7\n";
+            return false;
+        }
     }
     return true;
 }

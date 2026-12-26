@@ -1,10 +1,26 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Production CUDA fibre search. A preparation kernel computes the CMD05
- * round-23 output shared by a bounded fibre segment. The main kernel then
- * transposes up to 32 keys per CUDA thread and evaluates rounds 22 through 0
- * with word-bitsliced nonlinear-function state.
+ * Production CUDA fibre search.
+ *
+ * Architecture overview:
+ *  - Each FibreWork record covers up to 4,096 consecutive candidates belonging
+ *    to one canonical fibre group, which all share the same CMD05 round-23
+ *    output byte (h23).
+ *  - HostBatchPreparer computes and caches h23 on the CPU for typical batches
+ *    (<= 64 unique groups per launch) while overlapping preparation of batch
+ *    N+1 with asynchronous GPU execution of batch N. Batches containing many
+ *    tiny groups (e.g. extreme corner fibres or narrow masks) fall back to
+ *    fibre_prepare_kernel() on the GPU.
+ *  - Launches are sized to exact multiples of active GPU waves
+ *    (SM count * resident blocks per SM) to avoid tail-wave SM starvation.
+ *  - The main bitsliced kernel evaluates 32 candidates per thread across
+ *    rounds 22..7 and stops after comparing byte 7 of the target. Only the
+ *    ~1/256 surviving candidates are passed to
+ *    fibre_verify_round7_survivors_kernel() for rounds 6..0, avoiding 98.2%
+ *    warp-level divergence in round 6. If an adversarial target overflows the
+ *    survivor buffer, search_fibres() re-runs the batch with the inline
+ *    full-round fallback kernel so no match can ever be dropped.
  */
 #include "internal.hpp"
 #include "bitslice_device.cuh"
@@ -67,6 +83,18 @@ private:
     T* pointer_ = nullptr;
 };
 
+/* Kernel launch geometry shared between kernel definitions, occupancy queries
+ * and host batch budgeting. One bitsliced block processes 128 * 32 = 4,096
+ * candidates, matching FibreWorkSource::kCandidatesPerWork. */
+constexpr int kBitsliceThreads = 128;
+constexpr int kScalarThreads = 256;
+constexpr int kPrepareThreads = 256;
+constexpr std::uint32_t kLanesPerThread = 32U;
+constexpr std::uint64_t kCandidatesPerWork =
+    static_cast<std::uint64_t>(kBitsliceThreads) * kLanesPerThread;
+
+/* Page-locked (pinned) host buffer enabling true asynchronous H2D/D2H copies
+ * on our non-blocking CUDA stream without driver bounce-buffer staging. */
 template <typename T>
 class PinnedHostBuffer {
 public:
@@ -86,6 +114,7 @@ public:
     ~PinnedHostBuffer()
     {
         if (pointer_ != nullptr) {
+            /* Destructor must stay noexcept-safe while unwinding exceptions. */
             (void)cudaFreeHost(pointer_);
         }
     }
@@ -99,6 +128,10 @@ private:
     T* pointer_ = nullptr;
 };
 
+/* Dedicated non-blocking CUDA stream for one search_fibres() invocation.
+ * Using an explicit stream avoids implicit synchronization against the legacy
+ * default stream and lets the destructor drain in-flight kernels cleanly
+ * before sibling device and pinned host buffers are freed. */
 class CudaStream {
 public:
     explicit CudaStream(const char* operation)
@@ -159,11 +192,12 @@ __device__ __forceinline__ void record_fibre_match(
         matches[slot].key[byte] = key[byte];
 }
 
-/* Compute h23 with all GPU lanes occupied.  A record is deliberately much
- * smaller than its fibre, so repeating this preparation costs less than one
- * tenth of one percent of the remaining per-candidate NLF work while keeping
- * search blocks bounded and load-balanced. */
-__global__ __launch_bounds__(256, 4)
+/* GPU fallback for round-23 (h23) preparation. Typical interior batches touch
+ * only a few distinct fibre groups, so HostBatchPreparer computes h23 on the
+ * CPU while the GPU runs the previous batch. This kernel runs only when a
+ * batch exceeds kMaxHostPrepareGroups unique groups (for example, extreme
+ * corner fibres or narrow masks with thousands of tiny groups). */
+__global__ __launch_bounds__(kPrepareThreads, 4)
 void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
                           const uint16_t *pair_choices)
 {
@@ -185,6 +219,9 @@ void fibre_prepare_kernel(FibreWork *work, uint64_t work_count,
     work[tid].first_round_output = first_round_output(key, sbox);
 }
 
+/* Compact 16-byte record transferring one candidate that matched byte 7 of the
+ * target from the bitsliced round-7 kernel to the scalar round 6..0 verifier.
+ * Saving post-round-7 state data[0..7] avoids re-running rounds 22..7. */
 struct Round7Survivor {
     std::uint32_t work_index;
     std::uint32_t local_candidate;
@@ -193,30 +230,50 @@ struct Round7Survivor {
 
 static_assert(sizeof(Round7Survivor) == 16, "unexpected Round7Survivor layout");
 
+/* Device/host counter pair copied back in a single 16-byte asynchronous D2H
+ * transfer per batch. Keeping both fields named prevents positional mix-ups. */
+struct LaunchCounters {
+    std::uint64_t match_count;
+    std::uint64_t survivor_count;
+};
+
+static_assert(sizeof(LaunchCounters) == 16, "unexpected LaunchCounters layout");
+
+/* At maximum batch capacity (8,192 blocks * 4,096 = 33,554,432 candidates),
+ * a uniform target yields ~131,072 round-7 survivors (sigma ~= 362). Sizing
+ * the buffer to 262,144 entries (4 MiB) gives >360 sigma headroom; if an
+ * adversarial target still overflows it, the host falls back to the inline
+ * full-round kernel so candidate reporting stays exact. */
 constexpr std::uint64_t kRound7SurvivorCapacity = 262144ULL;
 
-/* One block consumes the same bounded fibre record as the scalar kernel.
- * Each of its 128 threads owns up to 32 consecutive candidates. Stopping after
- * round 7 avoids 98.2% warp-level divergence in round 6; surviving candidates
- * (~1/256) are handed to fibre_verify_round7_survivors_kernel(). */
-__global__ __launch_bounds__(128, 2)
+/* Primary bitsliced search kernel (rounds 22..7).
+ *
+ * Each 128-thread block processes one FibreWork record (32 candidates/thread).
+ * In a 32-thread warp (1,024 candidates), the probability that at least one
+ * candidate passes byte 7 is 1 - (255/256)^1024 = 98.18%, which would force
+ * nearly every warp to run round 6 with ~28 idle lanes. Stopping here and
+ * handing the ~1/256 survivors to fibre_verify_round7_survivors_kernel()
+ * removes that divergence and strips rounds 6..0 out of the hot kernel. */
+__global__ __launch_bounds__(kBitsliceThreads, 2)
 void fibre_bitslice_round7_kernel(
         const FibreWork * __restrict__ work,
         const uint16_t * __restrict__ pair_choices,
-        uint64_t * __restrict__ survivor_count,
+        LaunchCounters * __restrict__ counters,
         Round7Survivor * __restrict__ survivors)
 {
     __shared__ FibreWork item;
-    __shared__ uint32_t key_planes[128][56];
+    __shared__ uint32_t key_planes[kBitsliceThreads][56];
 
     if (threadIdx.x == 0)
         item = work[blockIdx.x];
     __syncthreads();
 
-    uint32_t first_local = threadIdx.x * 32;
+    const uint32_t first_local = threadIdx.x * kLanesPerThread;
     if (first_local >= item.candidate_count)
         return;
 
+    /* Transpose up to 32 consecutive keys into bit-planes and run rounds 22..7
+     * without internal early-exit branches. */
     uint32_t data[8][8];
     uint32_t active = CudaBitsliceCore::bitslice_load_fibre_group(
         item, pair_choices, first_local, key_planes[threadIdx.x], data);
@@ -226,9 +283,13 @@ void fibre_bitslice_round7_kernel(
     if (active == 0)
         return;
 
+    /* Reserve contiguous survivor slots with one atomic per surviving thread
+     * rather than one atomic per surviving lane. Even on overflow we let
+     * survivor_count exceed kRound7SurvivorCapacity so the host detects the
+     * overflow and triggers the exact inline fallback. */
     const unsigned count = static_cast<unsigned>(__popc(active));
     const unsigned long long base = atomicAdd(
-        reinterpret_cast<unsigned long long *>(survivor_count),
+        reinterpret_cast<unsigned long long *>(&counters->survivor_count),
         static_cast<unsigned long long>(count));
     unsigned offset = 0;
     while (active != 0) {
@@ -238,6 +299,8 @@ void fibre_bitslice_round7_kernel(
             Round7Survivor entry;
             entry.work_index = blockIdx.x;
             entry.local_candidate = first_local + lane;
+            /* Unpack the 8x8 bitsliced post-round-7 state back into canonical
+             * scalar byte order matching scalar_core.cuh's cmd05_round(). */
 #pragma unroll
             for (unsigned byte = 0; byte < 8; byte++) {
                 uint8_t value = 0;
@@ -255,29 +318,32 @@ void fibre_bitslice_round7_kernel(
     }
 }
 
-/* Complete rounds 6 through 0 for candidates that passed the round-7 byte
- * filter. Only ~1/256 of candidates reach this kernel, so scalar evaluation
- * runs at full lane utilization and takes <0.1% of batch time. */
-__global__ __launch_bounds__(256, 4)
+/* Complete rounds 6..0 for candidates that passed the round-7 byte filter.
+ * Only ~1/256 of candidates reach this kernel (and ~99.6% of those exit at
+ * round 6), so dense scalar evaluation finishes in <0.1% of batch wall time
+ * without requiring a host synchronization between the two kernels. */
+__global__ __launch_bounds__(kScalarThreads, 4)
 void fibre_verify_round7_survivors_kernel(
         const FibreWork * __restrict__ work,
         const uint16_t * __restrict__ pair_choices,
-        const uint64_t * __restrict__ survivor_count,
         const Round7Survivor * __restrict__ survivors,
-        uint64_t * __restrict__ match,
+        LaunchCounters * __restrict__ counters,
         FibreMatch * __restrict__ matches)
 {
+    /* Uniform early exit before populating shared memory: skip all work when
+     * no candidate survived round 7 or when overflow triggered host fallback. */
+    const uint64_t total = counters->survivor_count;
+    if (total == 0 || total > kRound7SurvivorCapacity)
+        return;
+
     __shared__ uint8_t sbox[6 * 64];
     for (int i = threadIdx.x; i < 6 * 64; i += blockDim.x)
         sbox[i] = sbox_bit(i / 64, i % 64);
     __syncthreads();
 
-    uint64_t total = *survivor_count;
-    if (total > kRound7SurvivorCapacity)
-        return;
-
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * blockDim.x;
-    for (uint64_t idx = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    for (uint64_t idx =
+             static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          idx < total; idx += stride) {
         const Round7Survivor entry = survivors[idx];
         const FibreWork item = work[entry.work_index];
@@ -289,6 +355,8 @@ void fibre_verify_round7_survivors_kernel(
         for (unsigned byte = 0; byte < 8; byte++)
             d[byte] = entry.data[byte];
 
+        /* Check remaining target bytes 6..0 in order; most survivors fail at
+         * round 6 after a single 496-clock NLF run. */
         bool matched = true;
         for (int round = 6; round >= 0; round--) {
             if (cmd05_round(key, d, round, sbox) != expected[round]) {
@@ -299,26 +367,26 @@ void fibre_verify_round7_survivors_kernel(
         if (matched) {
             record_fibre_match(item.group,
                 item.first_candidate + entry.local_candidate, key,
-                match, matches);
+                &counters->match_count, matches);
         }
     }
 }
 
 /* Fallback inline full-round bitsliced kernel used only if an adversarial
  * target overflows the round-7 survivor buffer. */
-__global__ __launch_bounds__(128, 2)
+__global__ __launch_bounds__(kBitsliceThreads, 2)
 void fibre_bitslice_search_kernel(
         const FibreWork *work, const uint16_t *pair_choices, uint64_t *match,
         FibreMatch *matches)
 {
     __shared__ FibreWork item;
-    __shared__ uint32_t key_planes[128][56];
+    __shared__ uint32_t key_planes[kBitsliceThreads][56];
 
     if (threadIdx.x == 0)
         item = work[blockIdx.x];
     __syncthreads();
 
-    uint32_t first_local = threadIdx.x * 32;
+    const uint32_t first_local = threadIdx.x * kLanesPerThread;
     if (first_local >= item.candidate_count)
         return;
 
@@ -352,10 +420,10 @@ void fibre_bitslice_search_kernel(
 }
 
 
-/* Each block owns one bounded fibre segment.  Threads enumerate independent
- * ordered byte-pair choices, but all begin at round 22 using the h23 byte
- * produced by fibre_prepare_kernel(). */
-__global__ __launch_bounds__(256, 4)
+/* Scalar fibre search kernel retained for diagnostic comparison and validation.
+ * Each block owns one bounded fibre segment and begins at round 22 using the
+ * shared h23 output byte. */
+__global__ __launch_bounds__(kScalarThreads, 4)
 void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
                          uint64_t *match, FibreMatch *matches)
 {
@@ -395,13 +463,20 @@ void fibre_search_kernel(const FibreWork *work, const uint16_t *pair_choices,
 }
 
 
+/* Select a launch block count that is an exact multiple of one full GPU wave
+ * (SM count * resident blocks per SM). Fixed power-of-two launch sizes such as
+ * 1,024 blocks leave a partial tail wave on non-power-of-two SM counts (for
+ * example, 24, 46, 68, and 108 SMs), idling a large fraction of the GPU at
+ * every batch boundary. Targeting at least 32 full waves amortises host/device
+ * synchronisation while keeping each batch short enough for duty-cycle pacing. */
 std::size_t choose_launch_block_count(FibreKernel kernel,
                                       std::size_t work_capacity)
 {
     int device = 0;
     int sm_count = 0;
     int active_blocks_per_sm = 0;
-    const int threads = kernel == FibreKernel::word_bitsliced ? 128 : 256;
+    const int threads =
+        kernel == FibreKernel::word_bitsliced ? kBitsliceThreads : kScalarThreads;
     if (cudaGetDevice(&device) != cudaSuccess ||
         cudaDeviceGetAttribute(
             &sm_count, cudaDevAttrMultiProcessorCount, device) != cudaSuccess ||
@@ -422,10 +497,6 @@ std::size_t choose_launch_block_count(FibreKernel kernel,
     const std::size_t wave_blocks =
         static_cast<std::size_t>(sm_count) *
         static_cast<std::size_t>(active_blocks_per_sm);
-    /* Launch at least 32 full GPU waves (and at least ~1,024 blocks) so
-     * every batch finishes on an exact wave boundary without idling SMs on
-     * a partial tail wave, while keeping per-batch latency bounded for
-     * duty-cycle and progress callbacks. */
     const std::size_t minimum_blocks =
         std::max<std::size_t>(1024U, wave_blocks * 32U);
     const std::size_t rounded_blocks =
@@ -437,6 +508,31 @@ std::size_t choose_launch_block_count(FibreKernel kernel,
     return capped_blocks != 0U ? capped_blocks : work_capacity;
 }
 
+/* Compute the shared CMD05 round-23 output byte (h23) for a fibre group on the
+ * host using the portable reference implementation. Every candidate in the
+ * group shares the same three mirrored byte-pair sums and middle byte, so any
+ * representative choice from pair_offset[0..2] yields the exact same h23. */
+std::uint8_t compute_group_first_round_output(const FibreDomain& domain,
+                                              const FibreWork& item)
+{
+    cmd05::Key representative{};
+    const std::uint16_t outer_pair = domain.pair_choices[item.pair_offset[0]];
+    const std::uint16_t middle_pair = domain.pair_choices[item.pair_offset[1]];
+    const std::uint16_t inner_pair = domain.pair_choices[item.pair_offset[2]];
+    representative[0] = static_cast<std::uint8_t>(outer_pair);
+    representative[6] = static_cast<std::uint8_t>(outer_pair >> 8U);
+    representative[1] = static_cast<std::uint8_t>(middle_pair);
+    representative[5] = static_cast<std::uint8_t>(middle_pair >> 8U);
+    representative[2] = static_cast<std::uint8_t>(inner_pair);
+    representative[4] = static_cast<std::uint8_t>(inner_pair >> 8U);
+    representative[3] = item.middle_byte;
+    return cmd05::first_round_output(representative);
+}
+
+/* Host-side metadata for one prepared launch sitting in a pinned work buffer.
+ * completed_groups is captured when the batch is assembled so overlapping
+ * preparation of batch N+1 never advances progress reporting ahead of GPU
+ * completion of batch N. */
 struct PreparedBatch {
     std::size_t slot = 0;
     std::size_t count = 0;
@@ -445,6 +541,10 @@ struct PreparedBatch {
     bool use_gpu_prepare = false;
 };
 
+/* Assembles bounded GPU batches from FibreWorkSource into caller-provided
+ * pinned buffers while caching round-23 h23 across consecutive records of the
+ * same fibre group. Because FibreWorkSource emits all segments of one group
+ * before advancing, a single-entry cache hits >99% of interior records. */
 class HostBatchPreparer {
 public:
     HostBatchPreparer(const FibreDomain& domain, FibreWorkSource& source,
@@ -491,26 +591,16 @@ public:
                 if (has_cached_h23_ && item.group == cached_h23_group_) {
                     item.first_round_output = cached_h23_value_;
                 } else if (host_prepare_groups < kMaxHostPrepareGroups) {
-                    cmd05::Key representative{};
-                    const std::uint16_t p0 =
-                        domain_.pair_choices[item.pair_offset[0]];
-                    const std::uint16_t p1 =
-                        domain_.pair_choices[item.pair_offset[1]];
-                    const std::uint16_t p2 =
-                        domain_.pair_choices[item.pair_offset[2]];
-                    representative[0] = static_cast<std::uint8_t>(p0);
-                    representative[6] = static_cast<std::uint8_t>(p0 >> 8U);
-                    representative[1] = static_cast<std::uint8_t>(p1);
-                    representative[5] = static_cast<std::uint8_t>(p1 >> 8U);
-                    representative[2] = static_cast<std::uint8_t>(p2);
-                    representative[4] = static_cast<std::uint8_t>(p2 >> 8U);
-                    representative[3] = item.middle_byte;
-                    cached_h23_value_ = cmd05::first_round_output(representative);
+                    cached_h23_value_ =
+                        compute_group_first_round_output(domain_, item);
                     cached_h23_group_ = item.group;
                     has_cached_h23_ = true;
                     item.first_round_output = cached_h23_value_;
                     ++host_prepare_groups;
                 } else {
+                    /* Too many distinct tiny groups for host preparation; let
+                     * fibre_prepare_kernel() populate h23 for the whole batch
+                     * in parallel on the GPU. */
                     batch.use_gpu_prepare = true;
                 }
             }
@@ -545,27 +635,28 @@ SearchResult search_fibres(
     const BatchCallback* batch_callback)
 {
     constexpr std::size_t kWorkCapacity = 8192;
-    constexpr std::uint64_t kCandidatesPerWork = 4096;
     const std::size_t launch_blocks =
         choose_launch_block_count(kernel, kWorkCapacity);
     const std::uint64_t candidates_per_launch =
         static_cast<std::uint64_t>(launch_blocks) * kCandidatesPerWork;
+    /* Two pinned work buffers allow the host to build batch N+1 into slot ^ 1
+     * while the DMA engine and GPU consume batch N from slot. */
     PinnedHostBuffer<FibreWork> host_work_buffers[2] = {
         PinnedHostBuffer<FibreWork>(
             kWorkCapacity, "allocate pinned CUDA fibre work buffer 0"),
         PinnedHostBuffer<FibreWork>(
             kWorkCapacity, "allocate pinned CUDA fibre work buffer 1"),
     };
-    PinnedHostBuffer<std::uint64_t> host_counters(
-        2U, "allocate pinned CUDA fibre counters");
+    PinnedHostBuffer<LaunchCounters> host_counters(
+        1U, "allocate pinned CUDA fibre counters");
     FibreWorkSource source(domain, first_group, group_count);
 
     DeviceBuffer<FibreWork> device_work(kWorkCapacity,
                                         "allocate CUDA fibre work");
     DeviceBuffer<std::uint16_t> device_pair_choices(
         domain.pair_choices.size(), "allocate CUDA fibre pair choices");
-    DeviceBuffer<std::uint64_t> device_counters(
-        2U, "allocate CUDA fibre counters");
+    DeviceBuffer<LaunchCounters> device_counters(
+        1U, "allocate CUDA fibre counters");
     DeviceBuffer<FibreMatch> device_matches(
         kFibreMatchCapacity, "allocate CUDA fibre matches");
     DeviceBuffer<Round7Survivor> device_survivors(
@@ -614,11 +705,10 @@ SearchResult search_fibres(
                        cudaMemcpyHostToDevice, stream.get()),
                    "copy CUDA fibre work");
         check_cuda(cudaMemsetAsync(device_counters.get(), 0,
-                                   2U * sizeof(std::uint64_t), stream.get()),
+                                   sizeof(LaunchCounters), stream.get()),
                    "clear CUDA fibre counters");
 
         if (current.use_gpu_prepare) {
-            constexpr int kPrepareThreads = 256;
             const std::uint64_t prepare_blocks =
                 (current.count + kPrepareThreads - 1U) / kPrepareThreads;
             fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
@@ -628,30 +718,33 @@ SearchResult search_fibres(
         }
         if (kernel == FibreKernel::word_bitsliced) {
             fibre_bitslice_round7_kernel<<<
-                static_cast<unsigned>(current.count), 128, 0, stream.get()>>>(
+                static_cast<unsigned>(current.count), kBitsliceThreads, 0,
+                stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
-                device_counters.get() + 1U, device_survivors.get());
+                device_counters.get(), device_survivors.get());
             check_cuda(cudaGetLastError(),
                        "launch bitsliced CUDA round-7 fibre search");
+            /* Fixed 128-block grid-stride launch avoids a host roundtrip to
+             * read survivor_count between the two kernels. */
             constexpr unsigned kVerifyBlocks = 128U;
-            constexpr int kVerifyThreads = 256;
             fibre_verify_round7_survivors_kernel<<<
-                kVerifyBlocks, kVerifyThreads, 0, stream.get()>>>(
+                kVerifyBlocks, kScalarThreads, 0, stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
-                device_counters.get() + 1U, device_survivors.get(),
-                device_counters.get(), device_matches.get());
+                device_survivors.get(), device_counters.get(),
+                device_matches.get());
             check_cuda(cudaGetLastError(),
                        "launch CUDA round-7 survivor verification");
         } else {
             fibre_search_kernel<<<
-                static_cast<unsigned>(current.count), 256, 0, stream.get()>>>(
+                static_cast<unsigned>(current.count), kScalarThreads, 0,
+                stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
-                device_counters.get(), device_matches.get());
+                &device_counters.get()->match_count, device_matches.get());
             check_cuda(cudaGetLastError(), "launch scalar CUDA fibre search");
         }
         check_cuda(cudaMemcpyAsync(
                        host_counters.get(), device_counters.get(),
-                       2U * sizeof(std::uint64_t), cudaMemcpyDeviceToHost,
+                       sizeof(LaunchCounters), cudaMemcpyDeviceToHost,
                        stream.get()),
                    "copy CUDA fibre counters");
 
@@ -666,18 +759,23 @@ SearchResult search_fibres(
                    "synchronize CUDA fibre search");
 
         if (kernel == FibreKernel::word_bitsliced &&
-            host_counters.get()[1] > kRound7SurvivorCapacity) {
-            check_cuda(cudaMemsetAsync(device_counters.get(), 0,
+            host_counters.get()->survivor_count > kRound7SurvivorCapacity) {
+            /* Adversarial/degenerate target overflowed the round-7 survivor
+             * buffer; re-run this batch inline through rounds 22..0 so every
+             * match is guaranteed to be reported. */
+            check_cuda(cudaMemsetAsync(&device_counters.get()->match_count, 0,
                                        sizeof(std::uint64_t), stream.get()),
                        "clear CUDA fallback match count");
             fibre_bitslice_search_kernel<<<
-                static_cast<unsigned>(current.count), 128, 0, stream.get()>>>(
+                static_cast<unsigned>(current.count), kBitsliceThreads, 0,
+                stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
-                device_counters.get(), device_matches.get());
+                &device_counters.get()->match_count, device_matches.get());
             check_cuda(cudaGetLastError(),
                        "launch fallback bitsliced CUDA fibre search");
             check_cuda(cudaMemcpyAsync(
-                           host_counters.get(), device_counters.get(),
+                           &host_counters.get()->match_count,
+                           &device_counters.get()->match_count,
                            sizeof(std::uint64_t), cudaMemcpyDeviceToHost,
                            stream.get()),
                        "copy CUDA fallback match count");
@@ -686,7 +784,7 @@ SearchResult search_fibres(
         }
 
         tested += current.candidates;
-        const std::uint64_t launch_matches = host_counters.get()[0];
+        const std::uint64_t launch_matches = host_counters.get()->match_count;
         if (launch_matches > kFibreMatchCapacity) {
             throw std::runtime_error(
                 "CUDA match buffer exhausted; no candidate result is complete");
