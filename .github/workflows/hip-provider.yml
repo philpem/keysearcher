@@ -69,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install simulated RX 7900 XTX and ROCm 7.2
-        uses: pantheongpu/pantheonsim@e8b5c809a7f925f39ed17cc79058f8a6438e6a80
+        uses: pantheongpu/pantheonsim@8eb0f6e4610c9854ad1f5a98958b9a5a5b41d55f
         with:
           gpu: amd/rx7900xtx
           rocm: '7.2'
