@@ -72,6 +72,10 @@ private:
         return Primitive::template ternary<TruthTable>(input2, input1, input0);
     }
 
+    /* Total nonlinear-function clocks for each CMD05 round mode. Every valid
+     * mode produces a multiple of eight output bits (output_bits % 8 == 0), so
+     * the discarded non-sampling prefix (output_bits - 8) * 62 is always an
+     * exact multiple of 16 clocks (required by bitslice_nlf_run()). */
     KEYSEARCHER_GPU_DEVICE_INLINE static int mode_clocks(FixedUInt8 mode)
     {
         switch (mode) {
@@ -105,7 +109,6 @@ struct BitslicedNlfState {
     Word q[4];
     Word feedback_a;
     Word feedback_b;
-    Word sbox5_feedback;
     Word polynomial_select;
     Word output;
     Word shift[8];
@@ -122,11 +125,13 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_select(Word select,
     return ternary<0xCA>(select, one, zero);
 }
 
-/* The composite networks save one ternary operation apiece by absorbing the
- * two selects feeding S-box inputs 1 and 4. They are profitable when ternary
- * evaluation is one native instruction, as it is for NVIDIA LOP3. Portable
- * ternary decompositions retain the smaller six-input networks and explicit
- * selects because the cost of an arbitrary truth table is not uniform. */
+/* Select between the compact native-ternary S-box networks (used when the
+ * hardware evaluates any three-input truth table in one instruction, as with
+ * NVIDIA LOP3.B32) and the portable networks in bitslice_sbox_networks.inc.
+ * On CUDA this cuts S-box evaluation from 80 to 59 LOP3 operations per clock
+ * (S1..S4: 10/11/11/11 including the two input selects; joint S5: 16). Portable
+ * providers retain the original networks because arbitrary ternary truth tables
+ * do not have uniform expansion cost on HIP, SYCL or Metal. */
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox1_with_selects(
         Word input0, Word input1_select, Word input1_one, Word input1_zero,
         Word input2, Word input3,
@@ -157,6 +162,53 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox2_with_selects(
         input0, bitslice_select(input1_select, input1_one, input1_zero),
         input2, input3,
         bitslice_select(input4_select, input4_one, input4_zero), input5);
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox3_with_selects(
+        Word input0, Word input1_select, Word input1_one, Word input1_zero,
+        Word input2, Word input3,
+        Word input4_select, Word input4_one, Word input4_zero, Word input5)
+{
+    if (UseCompositeSelectSboxes) {
+        return bitslice_composite_sbox3(
+            input0, input1_select, input1_one, input1_zero, input2, input3,
+            input4_select, input4_one, input4_zero, input5);
+    }
+    return bitslice_sbox3(
+        input0, bitslice_select(input1_select, input1_one, input1_zero),
+        input2, input3,
+        bitslice_select(input4_select, input4_one, input4_zero), input5);
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox4_with_selects(
+        Word input0, Word input1_select, Word input1_one, Word input1_zero,
+        Word input2, Word input3,
+        Word input4_select, Word input4_one, Word input4_zero, Word input5)
+{
+    if (UseCompositeSelectSboxes) {
+        return bitslice_composite_sbox4(
+            input0, input1_select, input1_one, input1_zero, input2, input3,
+            input4_select, input4_one, input4_zero, input5);
+    }
+    return bitslice_sbox4(
+        input0, bitslice_select(input1_select, input1_one, input1_zero),
+        input2, input3,
+        bitslice_select(input4_select, input4_one, input4_zero), input5);
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_sbox5_dispatch(
+        Word input0, Word input1, Word input2,
+        Word input3, Word input4, Word input5,
+        KEYSEARCHER_GPU_PRIVATE Word *output,
+        KEYSEARCHER_GPU_PRIVATE Word *feedback)
+{
+    if (UseCompositeSelectSboxes) {
+        bitslice_composite_sbox5(
+            input0, input1, input2, input3, input4, input5, output, feedback);
+        return;
+    }
+    bitslice_sbox5(
+        input0, input1, input2, input3, input4, input5, output, feedback);
 }
 
 /*
@@ -190,34 +242,30 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_clock_circular(
         state->b[(Head + 11) & 31],
         state->a[(Head + 18) & 31], state->a[(Head + 22) & 31],
         state->a[(Head + 30) & 31]);
-    Word sbox3 = bitslice_sbox3(
+    Word sbox3 = bitslice_sbox3_with_selects(
         state->b[(Head + 8) & 31],
-        bitslice_select(state->a[(Head + 3) & 31],
-                        state->b[(Head + 27) & 31],
-                        state->b[(Head + 18) & 31]),
+        state->a[(Head + 3) & 31],
+        state->b[(Head + 27) & 31], state->b[(Head + 18) & 31],
         state->b[(Head + 23) & 31], state->a[(Head + 20) & 31],
-        bitslice_select(state->b[(Head + 5) & 31],
-                        state->a[(Head + 28) & 31],
-                        state->a[(Head + 14) & 31]),
+        state->b[(Head + 5) & 31],
+        state->a[(Head + 28) & 31], state->a[(Head + 14) & 31],
         state->a[(Head + 10) & 31]);
-    Word sbox4 = bitslice_sbox4(
+    Word sbox4 = bitslice_sbox4_with_selects(
         state->b[(Head + 21) & 31],
-        bitslice_select(state->a[(Head + 29) & 31],
-                        state->b[(Head + 12) & 31],
-                        state->b[(Head + 28) & 31]),
+        state->a[(Head + 29) & 31],
+        state->b[(Head + 12) & 31], state->b[(Head + 28) & 31],
         state->b[(Head + 6) & 31], state->a[(Head + 11) & 31],
-        bitslice_select(state->b[(Head + 1) & 31],
-                        state->a[(Head + 25) & 31],
-                        state->a[(Head + 4) & 31]),
+        state->b[(Head + 1) & 31],
+        state->a[(Head + 25) & 31], state->a[(Head + 4) & 31],
         state->a[(Head + 16) & 31]);
     Word sbox5_output;
     Word sbox5_feedback;
-    bitslice_sbox5(
+    bitslice_sbox5_dispatch(
         state->feedback_b, state->q[3], state->q[2], state->q[1],
         state->q[0], state->feedback_a, &sbox5_output, &sbox5_feedback);
 
     Word feedback_a = state->a[Head];
-    Word feedback_b = state->b[Head] ^ state->sbox5_feedback;
+    Word feedback_b = state->b[Head];
     Word polynomial_select = state->polynomial_select;
 
 KEYSEARCHER_GPU_UNROLL
@@ -226,8 +274,17 @@ KEYSEARCHER_GPU_UNROLL
         state->a[(Head + bit + 1) & 31] ^= feedback_a & mask;
     }
 
+    /* Logical bit 0 of B is never read by S-boxes 1..4; it only feeds the next
+     * clock's feedback_b = b[0] ^ sbox5_feedback, and bit 0 is set in both
+     * Galois B polynomials (0x82608EDB and 0x87E117C3). Because BitslicedNlfState
+     * zero-initialises sbox5_feedback to 0, state->b[0] already holds the exact
+     * clock-0 feedback_b. Folding sbox5_feedback directly into the next head
+     * plane removes sbox5_feedback from state and leaves state->b[Head] equal
+     * to feedback_b (the new logical bit 31) without an extra store. */
+    state->b[(Head + 1) & 31] ^= feedback_b ^ sbox5_feedback;
+
 KEYSEARCHER_GPU_UNROLL
-    for (unsigned bit = 0; bit < 31; bit++) {
+    for (unsigned bit = 1; bit < 31; bit++) {
         Word normal_mask = 0u - ((kGaloisB >> bit) & 1u);
         Word difference_mask =
             0u - (((kGaloisB ^ kGaloisAlternative) >> bit) & 1u);
@@ -235,11 +292,6 @@ KEYSEARCHER_GPU_UNROLL
             (polynomial_select & difference_mask);
         state->b[(Head + bit + 1) & 31] ^= feedback_b & selected_mask;
     }
-
-    /* Advancing Head makes the old head plane the new logical bit 31. A's
-     * feedback equals that old plane, so it is already correct in place. B's
-     * feedback includes S-box state and must replace the old head plane. */
-    state->b[Head] = feedback_b;
 
     if (UpdatePolynomial)
         state->polynomial_select = state->output;
@@ -249,109 +301,32 @@ KEYSEARCHER_GPU_UNROLL
     state->q[1] = sbox2;
     state->q[2] = sbox3;
     state->q[3] = sbox4;
-    state->sbox5_feedback = sbox5_feedback;
     state->output = sbox5_output;
 }
 
 /*
- * Restore the canonical bit-zero-at-index-zero representation after an
- * eight-clock circular block. Each plane moves once; the former shift-based
- * implementation moved almost every plane on every clock.
+ * Restore the canonical bit-zero-at-index-zero representation after a
+ * 16-clock circular block: new_value[i] = old_value[(i + 16) & 31]. Because
+ * gcd(16, 32) = 16, this decomposes into 16 independent two-element swaps that
+ * the compiler largely absorbs into destination register allocation.
  */
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_eight(
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_sixteen(
         KEYSEARCHER_GPU_PRIVATE Word value[32])
 {
-    Word saved = value[0];
-    value[0] = value[8];
-    value[8] = value[16];
-    value[16] = value[24];
-    value[24] = saved;
-
-    saved = value[1];
-    value[1] = value[9];
-    value[9] = value[17];
-    value[17] = value[25];
-    value[25] = saved;
-
-    saved = value[2];
-    value[2] = value[10];
-    value[10] = value[18];
-    value[18] = value[26];
-    value[26] = saved;
-
-    saved = value[3];
-    value[3] = value[11];
-    value[11] = value[19];
-    value[19] = value[27];
-    value[27] = saved;
-
-    saved = value[4];
-    value[4] = value[12];
-    value[12] = value[20];
-    value[20] = value[28];
-    value[28] = saved;
-
-    saved = value[5];
-    value[5] = value[13];
-    value[13] = value[21];
-    value[21] = value[29];
-    value[29] = saved;
-
-    saved = value[6];
-    value[6] = value[14];
-    value[14] = value[22];
-    value[22] = value[30];
-    value[30] = saved;
-
-    saved = value[7];
-    value[7] = value[15];
-    value[15] = value[23];
-    value[23] = value[31];
-    value[31] = saved;
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned lane = 0; lane < 16; lane++) {
+        Word saved = value[lane];
+        value[lane] = value[lane + 16];
+        value[lane + 16] = saved;
+    }
 }
 
-/* Restore the canonical representation after the final six clocks. */
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_six(
-        KEYSEARCHER_GPU_PRIVATE Word value[32])
-{
-    Word saved = value[0];
-    value[0] = value[6];
-    value[6] = value[12];
-    value[12] = value[18];
-    value[18] = value[24];
-    value[24] = value[30];
-    value[30] = value[4];
-    value[4] = value[10];
-    value[10] = value[16];
-    value[16] = value[22];
-    value[22] = value[28];
-    value[28] = value[2];
-    value[2] = value[8];
-    value[8] = value[14];
-    value[14] = value[20];
-    value[20] = value[26];
-    value[26] = saved;
-
-    saved = value[1];
-    value[1] = value[7];
-    value[7] = value[13];
-    value[13] = value[19];
-    value[19] = value[25];
-    value[25] = value[31];
-    value[31] = value[5];
-    value[5] = value[11];
-    value[11] = value[17];
-    value[17] = value[23];
-    value[23] = value[29];
-    value[29] = value[3];
-    value[3] = value[9];
-    value[9] = value[15];
-    value[15] = value[21];
-    value[21] = value[27];
-    value[27] = saved;
-}
-
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
+/* Advance 16 circular clocks (Heads 0..15, alternating polynomial updates on
+ * even clocks) and canonicalise back to Head 0. Sixteen clocks is the measured
+ * sweet spot on NVIDIA sm_89: wide enough for ptxas to fuse adjacent Galois
+ * tap XORs into three-input LOP3(0x96) across clocks without overflowing L0/L1
+ * instruction caches (as 32-clock unrolling does). */
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_sixteen_clocks_circular(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
     bitslice_nlf_clock_circular<0, true>(state);
@@ -362,41 +337,101 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_eight_clocks_circular(
     bitslice_nlf_clock_circular<5, false>(state);
     bitslice_nlf_clock_circular<6, true>(state);
     bitslice_nlf_clock_circular<7, false>(state);
-    bitslice_rotate_left_eight(state->a);
-    bitslice_rotate_left_eight(state->b);
+    bitslice_nlf_clock_circular<8, true>(state);
+    bitslice_nlf_clock_circular<9, false>(state);
+    bitslice_nlf_clock_circular<10, true>(state);
+    bitslice_nlf_clock_circular<11, false>(state);
+    bitslice_nlf_clock_circular<12, true>(state);
+    bitslice_nlf_clock_circular<13, false>(state);
+    bitslice_nlf_clock_circular<14, true>(state);
+    bitslice_nlf_clock_circular<15, false>(state);
+    bitslice_rotate_left_sixteen(state->a);
+    bitslice_rotate_left_sixteen(state->b);
 }
 
-/* Run the six-clock tail of one output period. The output sample is available
- * after the fifth clock. The sixth clock and state rotation are needed only
+/* Restore the canonical representation after a 14-clock period tail:
+ * new_value[i] = old_value[(i + 14) & 31]. Because gcd(14, 32) = 2, the
+ * permutation factors into one 16-cycle on even planes and one 16-cycle on
+ * odd planes, needing only one scratch register per cycle. */
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_rotate_left_fourteen(
+        KEYSEARCHER_GPU_PRIVATE Word value[32])
+{
+    Word saved = value[0];
+    value[0] = value[14];
+    value[14] = value[28];
+    value[28] = value[10];
+    value[10] = value[24];
+    value[24] = value[6];
+    value[6] = value[20];
+    value[20] = value[2];
+    value[2] = value[16];
+    value[16] = value[30];
+    value[30] = value[12];
+    value[12] = value[26];
+    value[26] = value[8];
+    value[8] = value[22];
+    value[22] = value[4];
+    value[4] = value[18];
+    value[18] = saved;
+
+    saved = value[1];
+    value[1] = value[15];
+    value[15] = value[29];
+    value[29] = value[11];
+    value[11] = value[25];
+    value[25] = value[7];
+    value[7] = value[21];
+    value[21] = value[3];
+    value[3] = value[17];
+    value[17] = value[31];
+    value[31] = value[13];
+    value[13] = value[27];
+    value[27] = value[9];
+    value[9] = value[23];
+    value[23] = value[5];
+    value[5] = value[19];
+    value[19] = saved;
+}
+
+/* Run the 14-clock tail of one 62-clock output period (following three
+ * 16-clock blocks = 48 clocks). The output sample is taken after clock 60
+ * (Head 12); clock 61 (Head 13) and state canonicalisation are needed only
  * when another output period follows. */
-KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_output_period_tail(
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_fourteen_clocks_tail(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state,
-        bool retain_sample, bool has_next_period)
+        bool has_next_period)
 {
     bitslice_nlf_clock_circular<0, true>(state);
     bitslice_nlf_clock_circular<1, false>(state);
     bitslice_nlf_clock_circular<2, true>(state);
     bitslice_nlf_clock_circular<3, false>(state);
     bitslice_nlf_clock_circular<4, true>(state);
-    if (retain_sample) {
+    bitslice_nlf_clock_circular<5, false>(state);
+    bitslice_nlf_clock_circular<6, true>(state);
+    bitslice_nlf_clock_circular<7, false>(state);
+    bitslice_nlf_clock_circular<8, true>(state);
+    bitslice_nlf_clock_circular<9, false>(state);
+    bitslice_nlf_clock_circular<10, true>(state);
+    bitslice_nlf_clock_circular<11, false>(state);
+    bitslice_nlf_clock_circular<12, true>(state);
 KEYSEARCHER_GPU_UNROLL
-        for (int bit = 7; bit >= 1; bit--)
-            state->shift[bit] = state->shift[bit - 1];
-        state->shift[0] = state->output;
-    }
+    for (int bit = 7; bit >= 1; bit--)
+        state->shift[bit] = state->shift[bit - 1];
+    state->shift[0] = state->output;
 
     if (!has_next_period)
         return;
-    bitslice_nlf_clock_circular<5, false>(state);
-    bitslice_rotate_left_six(state->a);
-    bitslice_rotate_left_six(state->b);
+    bitslice_nlf_clock_circular<13, false>(state);
+    bitslice_rotate_left_fourteen(state->a);
+    bitslice_rotate_left_fourteen(state->b);
 }
 
 /* Compact-round output placement avoids the shift register's read-before-
- * overwrite behaviour. Samples arrive most-significant result bit first, so
- * retained_sample identifies the final destination without temporary state. */
+ * overwrite behaviour during the 14-clock period tail. Samples arrive
+ * most-significant result bit first, so retained_sample (0..7) identifies the
+ * final destination without temporary state. */
 KEYSEARCHER_GPU_DEVICE_INLINE static void
-bitslice_nlf_output_period_tail_compact(
+bitslice_nlf_fourteen_clocks_tail_compact(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state,
         int retained_sample, bool has_next_period)
 {
@@ -405,44 +440,58 @@ bitslice_nlf_output_period_tail_compact(
     bitslice_nlf_clock_circular<2, true>(state);
     bitslice_nlf_clock_circular<3, false>(state);
     bitslice_nlf_clock_circular<4, true>(state);
-    if (retained_sample >= 0) {
-        /* Static indices keep BitslicedNlfState fully promotable by LLVM SROA;
-         * a runtime index into state->shift forces the entire struct (including
-         * state->a[32] and state->b[32]) onto the thread-private stack. */
-        switch (retained_sample) {
-        case 0: state->shift[7] = state->output; break;
-        case 1: state->shift[6] = state->output; break;
-        case 2: state->shift[5] = state->output; break;
-        case 3: state->shift[4] = state->output; break;
-        case 4: state->shift[3] = state->output; break;
-        case 5: state->shift[2] = state->output; break;
-        case 6: state->shift[1] = state->output; break;
-        case 7: state->shift[0] = state->output; break;
-        default: break;
-        }
+    bitslice_nlf_clock_circular<5, false>(state);
+    bitslice_nlf_clock_circular<6, true>(state);
+    bitslice_nlf_clock_circular<7, false>(state);
+    bitslice_nlf_clock_circular<8, true>(state);
+    bitslice_nlf_clock_circular<9, false>(state);
+    bitslice_nlf_clock_circular<10, true>(state);
+    bitslice_nlf_clock_circular<11, false>(state);
+    bitslice_nlf_clock_circular<12, true>(state);
+    /* Static indices keep BitslicedNlfState fully promotable by LLVM SROA;
+     * a runtime index into state->shift forces the entire struct (including
+     * state->a[32] and state->b[32]) onto the thread-private stack. */
+    switch (retained_sample) {
+    case 0: state->shift[7] = state->output; break;
+    case 1: state->shift[6] = state->output; break;
+    case 2: state->shift[5] = state->output; break;
+    case 3: state->shift[4] = state->output; break;
+    case 4: state->shift[3] = state->output; break;
+    case 5: state->shift[2] = state->output; break;
+    case 6: state->shift[1] = state->output; break;
+    case 7: state->shift[0] = state->output; break;
+    default: break;
     }
 
     if (!has_next_period)
         return;
-    bitslice_nlf_clock_circular<5, false>(state);
-    bitslice_rotate_left_six(state->a);
-    bitslice_rotate_left_six(state->b);
+    bitslice_nlf_clock_circular<13, false>(state);
+    bitslice_rotate_left_fourteen(state->a);
+    bitslice_rotate_left_fourteen(state->b);
 }
 
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
 {
     const int output_bits = clocks / kClocksPerOutputBit;
-    const int first_retained_output = output_bits - 8;
-    for (int bit = 0; bit < output_bits; bit++) {
-        /* One output period is 62 clocks. The output is sampled on clock 60,
-         * then clock 61 completes the period before canonicalisation. Only
-         * the final eight samples form the byte returned by the NLF. */
+    const int retained_bits = output_bits < 8 ? output_bits : 8;
+    const int skipped_clocks =
+        (output_bits - retained_bits) * kClocksPerOutputBit;
+    /* All CMD05 round modes have skipped_clocks divisible by 16 (0 for 0x00,
+     * 12400 = 775*16 for 0x04, 26288 = 1643*16 for 0xE1). Advance the entire
+     * non-sampling prefix in 16-clock circular blocks without paying period
+     * tails or shift-register updates on discarded bits. */
+    const int fast_sixteen = skipped_clocks / 16;
 KEYSEARCHER_GPU_NO_UNROLL
-        for (int group = 0; group < 7; group++)
-            bitslice_nlf_eight_clocks_circular(state);
-        bitslice_nlf_output_period_tail(
-            state, bit >= first_retained_output, bit + 1 < output_bits);
+    for (int group = 0; group < fast_sixteen; group++)
+        bitslice_nlf_sixteen_clocks_circular(state);
+
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int bit = 0; bit < retained_bits; bit++) {
+KEYSEARCHER_GPU_NO_UNROLL
+        for (int group = 0; group < 3; group++)
+            bitslice_nlf_sixteen_clocks_circular(state);
+        bitslice_nlf_fourteen_clocks_tail(state, bit + 1 < retained_bits);
     }
 }
 
@@ -450,13 +499,21 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run_compact(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
 {
     const int output_bits = clocks / kClocksPerOutputBit;
-    const int first_retained_output = output_bits - 8;
-    for (int bit = 0; bit < output_bits; bit++) {
+    const int retained_bits = output_bits < 8 ? output_bits : 8;
+    const int skipped_clocks =
+        (output_bits - retained_bits) * kClocksPerOutputBit;
+    const int fast_sixteen = skipped_clocks / 16;
 KEYSEARCHER_GPU_NO_UNROLL
-        for (int group = 0; group < 7; group++)
-            bitslice_nlf_eight_clocks_circular(state);
-        bitslice_nlf_output_period_tail_compact(
-            state, bit - first_retained_output, bit + 1 < output_bits);
+    for (int group = 0; group < fast_sixteen; group++)
+        bitslice_nlf_sixteen_clocks_circular(state);
+
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int bit = 0; bit < retained_bits; bit++) {
+KEYSEARCHER_GPU_NO_UNROLL
+        for (int group = 0; group < 3; group++)
+            bitslice_nlf_sixteen_clocks_circular(state);
+        bitslice_nlf_fourteen_clocks_tail_compact(
+            state, bit, bit + 1 < retained_bits);
     }
 }
 
@@ -634,7 +691,6 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
         state.q[3] = 0;
         state.feedback_a = 0;
         state.feedback_b = 0;
-        state.sbox5_feedback = 0;
         state.polynomial_select = 0;
         state.output = 0;
         bitslice_execute_compact_round(key, data, rotation, clocks, &state);
@@ -752,11 +808,32 @@ KEYSEARCHER_GPU_UNROLL
     return valid;
 }
 
+/* Run rounds 22 through 7 without early-exit checks and return the bitmask of
+ * active lanes whose round-7 output byte matches expected_round7. Callers can
+ * defer rounds 6 through 0 for the ~1/256 surviving candidates so warps do not
+ * serialize on divergent round-6 execution. Keeping the round loop non-unrolled
+ * emits a single copy of bitslice_nlf_run(), preventing static code bloat. */
+template <typename KeyPlanes, typename DataPlanes, typename RoundRotations,
+          typename RoundModes>
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_run_through_round7(
+        KeyPlanes key, DataPlanes data, Word active,
+        RoundRotations round_rotations, RoundModes round_modes,
+        FixedUInt8 expected_round7)
+{
+KEYSEARCHER_GPU_NO_UNROLL
+    for (int round = 22; round >= 7; round--) {
+        bitslice_round_dispatch(key, data, round_rotations[round],
+                                mode_clocks(round_modes[round]));
+    }
+    return active & bitslice_expected_mask(data[0], expected_round7);
+}
+
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
  * return the lanes whose eight output bytes match target. Schedule and target
- * inputs are indexable views rather than fixed-address-space pointers. This
- * lets Metal retain immutable bytes in constant storage while ordinary C++
- * and CUDA callers continue to pass pointers. */
+ * inputs are indexable views rather than fixed-address-space pointers, letting
+ * Metal retain immutable bytes in constant storage while C++ and CUDA callers
+ * pass ordinary pointers. Used by portable backends, regression validation and
+ * the CUDA survivor-overflow fallback. */
 template <typename KeyPlanes, typename DataPlanes, typename RoundRotations,
           typename RoundModes, typename Target>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
@@ -764,35 +841,18 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
         bool reject_early, RoundRotations round_rotations,
         RoundModes round_modes, Target target)
 {
-    if (UseCompactRoundState) {
-        /* A single non-unrolled round loop keeps only one inlined copy of
-         * bitslice_round_dispatch and bitslice_nlf_run_compact in the device
-         * binary, roughly halving instruction-cache footprint on register-
-         * constrained GPUs. */
+    /* A single non-unrolled round loop keeps only one inlined copy of
+     * bitslice_round_dispatch and bitslice_nlf_run in the device binary,
+     * halving instruction-cache footprint across register-constrained GPUs. */
 KEYSEARCHER_GPU_NO_UNROLL
-        for (int round = 22; round >= 0; round--) {
-            bitslice_round_dispatch(key, data, round_rotations[round],
-                                    mode_clocks(round_modes[round]));
-            if (round < 8) {
-                active &= bitslice_expected_mask(data[0], target[round]);
-                if (reject_early && active == 0)
-                    return 0;
-            }
+    for (int round = 22; round >= 0; round--) {
+        bitslice_round_dispatch(key, data, round_rotations[round],
+                                mode_clocks(round_modes[round]));
+        if (round < 8) {
+            active &= bitslice_expected_mask(data[0], target[round]);
+            if (reject_early && active == 0)
+                return 0;
         }
-        return active;
-    }
-
-    for (int round = 22; round >= 8; round--) {
-        bitslice_round_dispatch(key, data, round_rotations[round],
-                                mode_clocks(round_modes[round]));
-    }
-
-    for (int round = 7; round >= 0; round--) {
-        bitslice_round_dispatch(key, data, round_rotations[round],
-                                mode_clocks(round_modes[round]));
-        active &= bitslice_expected_mask(data[0], target[round]);
-        if (reject_early && active == 0)
-            return 0;
     }
     return active;
 }

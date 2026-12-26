@@ -50,7 +50,9 @@ struct CompositeNetworkVerifier {
     }
 
 #define KEYSEARCHER_GPU_DEVICE_INLINE inline
+#define KEYSEARCHER_GPU_PRIVATE
 #include "gpu/bitslice_composite_sbox_networks.inc"
+#undef KEYSEARCHER_GPU_PRIVATE
 #undef KEYSEARCHER_GPU_DEVICE_INLINE
 };
 
@@ -127,6 +129,37 @@ bool check_composite_sbox(const char* name, std::uint64_t table,
     return true;
 }
 
+/* Exhaustively check all 64 six-input assignments of the co-synthesised S-box 5
+ * network against the authoritative output and feedback tables in src/nlf.cpp. */
+bool check_composite_sbox5()
+{
+    constexpr std::uint64_t kOutputTable = UINT64_C(0xBF7CC80120916E7F);
+    constexpr std::uint64_t kFeedbackTable = UINT64_C(0x89F16F487662067E);
+    for (unsigned index = 0; index < 64U; ++index) {
+        std::array<std::uint32_t, 6> input{};
+        for (unsigned bit = 0; bit < input.size(); ++bit) {
+            input[bit] = 0U - ((index >> bit) & 1U);
+        }
+        std::uint32_t output = 0;
+        std::uint32_t feedback = 0;
+        CompositeNetworkVerifier::bitslice_composite_sbox5(
+            input[0], input[1], input[2], input[3], input[4], input[5],
+            &output, &feedback);
+        const bool expected_output = ((kOutputTable >> index) & 1U) != 0U;
+        const bool expected_feedback = ((kFeedbackTable >> index) & 1U) != 0U;
+        if (((output & 1U) != 0U) != expected_output ||
+            ((feedback & 1U) != 0U) != expected_feedback) {
+            std::cerr << "composite S-box 5 mismatch for input 0x" << std::hex
+                      << index << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Exhaustively verify every native-ternary S-box network (all 1,024 raw inputs
+ * for S1..S4 and all 64 inputs for both outputs of S5) against the reference
+ * truth tables in src/nlf.cpp. */
 bool check_composite_sboxes()
 {
     return check_composite_sbox(
@@ -134,7 +167,14 @@ bool check_composite_sboxes()
                CompositeNetworkVerifier::bitslice_composite_sbox1) &&
         check_composite_sbox(
                "composite S-box 2", UINT64_C(0x4E8D36B867946279),
-               CompositeNetworkVerifier::bitslice_composite_sbox2);
+               CompositeNetworkVerifier::bitslice_composite_sbox2) &&
+        check_composite_sbox(
+               "composite S-box 3", UINT64_C(0xD089BE5A3DCB5027),
+               CompositeNetworkVerifier::bitslice_composite_sbox3) &&
+        check_composite_sbox(
+               "composite S-box 4", UINT64_C(0xC731CE5272B806CF),
+               CompositeNetworkVerifier::bitslice_composite_sbox4) &&
+        check_composite_sbox5();
 }
 
 template <typename Core>
@@ -169,6 +209,32 @@ bool check_target(const char* path, const keysearcher::cmd05::Output& target,
                   << std::hex << expected_matches << ", actual 0x"
                   << matches << '\n';
         return false;
+    }
+
+    /* Verify the round-7 split entry point in both directions: every full-match
+     * lane must survive the round-7 byte filter, and flipping byte 7 must
+     * reject every such lane. */
+    std::uint32_t round7_data[8][8]{};
+    const std::uint32_t round7_valid = Core::bitslice_load_fibre_group(
+        work, domain.pair_choices.data(), 0, key_planes, round7_data);
+    const std::uint32_t round7_mask = Core::bitslice_run_through_round7(
+        key_planes, round7_data, round7_valid, kRoundRotations, kRoundModes,
+        target[7]);
+    if ((round7_mask & expected_matches) != expected_matches) {
+        std::cerr << path << " round-7 filter dropped an expected matching lane\n";
+        return false;
+    }
+    if (expected_matches != 0U) {
+        std::uint32_t flipped_data[8][8]{};
+        const std::uint32_t flipped_valid = Core::bitslice_load_fibre_group(
+            work, domain.pair_choices.data(), 0, key_planes, flipped_data);
+        const std::uint32_t flipped_mask = Core::bitslice_run_through_round7(
+            key_planes, flipped_data, flipped_valid, kRoundRotations,
+            kRoundModes, static_cast<std::uint8_t>(target[7] ^ 1U));
+        if ((flipped_mask & expected_matches) != 0U) {
+            std::cerr << path << " round-7 filter accepted a mismatched byte 7\n";
+            return false;
+        }
     }
     return true;
 }
