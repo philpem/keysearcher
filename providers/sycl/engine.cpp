@@ -29,6 +29,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -722,6 +723,8 @@ private:
         std::uint64_t candidates_tested = 0U;
         std::uint64_t candidates_found = 0U;
         std::uint64_t reported_groups = 0U;
+        std::optional<std::uint64_t> prepared_group;
+        std::uint8_t prepared_first_round = 0U;
 
         while (true) {
             work.clear();
@@ -733,10 +736,17 @@ private:
                                  std::numeric_limits<std::uint32_t>::max())) {
                     break;
                 }
-                const cmd05::Key representative =
-                    gpu::key_for_work_candidate(domain_, record, 0U);
-                record.first_round_output =
-                    cmd05::first_round_output(representative);
+                /* Every record belonging to the same canonical fibre shares
+                 * the same mirrored pair sums and centre byte, so round 23
+                 * needs to be evaluated only when the group changes. */
+                if (!prepared_group || *prepared_group != record.group) {
+                    const cmd05::Key representative =
+                        gpu::key_for_work_candidate(domain_, record, 0U);
+                    prepared_first_round =
+                        cmd05::first_round_output(representative);
+                    prepared_group = record.group;
+                }
+                record.first_round_output = prepared_first_round;
                 batch_candidates += record.candidate_count;
                 work.push_back(record);
             }
