@@ -48,6 +48,7 @@ enum class KernelVariant : std::uint32_t {
     production_slm_native59_round7_64_auto_grf,
     private_native59_round7_64_auto_grf,
     slm_key_data_native59_compact_round7_64,
+    esimd_bfn59_slm_key_data_round7_256grf,
     legacy_slm_plane_major_64_auto_grf,
     slm_native59_round7_64,
 };
@@ -60,7 +61,7 @@ struct PerformanceVariant {
     bool production;
 };
 
-const std::array<PerformanceVariant, 5>& performance_variants() noexcept;
+const std::array<PerformanceVariant, 6>& performance_variants() noexcept;
 const PerformanceVariant* find_performance_variant(
     std::string_view id) noexcept;
 

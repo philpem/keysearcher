@@ -24,6 +24,7 @@
 #include "engine.hpp"
 
 #include "bitslice_device.hpp"
+#include "esimd_kernel.hpp"
 #include "fingerprint.hpp"
 #include "result_validation.hpp"
 #include "../../src/cpu_cmd05_constants.h"
@@ -333,7 +334,7 @@ template <std::uint32_t WorkGroupSize, bool AutomaticGrf>
 class FallbackFullRoundKernel;
 class Round7SurvivorVerifyKernel;
 
-constexpr std::array<PerformanceVariant, 5> kPerformanceVariants{{
+constexpr std::array<PerformanceVariant, 6> kPerformanceVariants{{
     {KernelVariant::production_slm_native59_round7_64_auto_grf,
      "slm-native59-round7-wg64-auto-grf",
      "Plane-major local key planes, 59-gate composite S-boxes, deferred round-7, WG64, auto GRF",
@@ -345,6 +346,10 @@ constexpr std::array<PerformanceVariant, 5> kPerformanceVariants{{
     {KernelVariant::slm_key_data_native59_compact_round7_64,
      "slm-key-data-native59-compact-round7-wg64",
      "Plane-major local key+data planes, compact state, 59-gate S-boxes, deferred round-7, WG64 (128 GRF)",
+     64U, false},
+    {KernelVariant::esimd_bfn59_slm_key_data_round7_256grf,
+     "esimd-bfn59-slm-key-data-round7-256grf",
+     "ESIMD SIMD16 native 1-inst bfn, 59-gate S-boxes, SLM key+data, deferred round-7, 256 GRF",
      64U, false},
     {KernelVariant::legacy_slm_plane_major_64_auto_grf,
      "slm-plane-major-wg64-auto-grf",
@@ -373,6 +378,8 @@ std::size_t required_local_memory(const PerformanceVariant& variant)
         return 0U;
     case KernelVariant::slm_key_data_native59_compact_round7_64:
         return (56U + 64U) * variant.work_group_size * sizeof(std::uint32_t);
+    case KernelVariant::esimd_bfn59_slm_key_data_round7_256grf:
+        return esimd_detail::kGroupSlmBytes;
     case KernelVariant::production_slm_native59_round7_64_auto_grf:
     case KernelVariant::legacy_slm_plane_major_64_auto_grf:
     case KernelVariant::slm_native59_round7_64:
@@ -696,7 +703,7 @@ std::size_t round_up(std::size_t value, std::size_t alignment)
 
 }  // namespace
 
-const std::array<PerformanceVariant, 5>& performance_variants() noexcept
+const std::array<PerformanceVariant, 6>& performance_variants() noexcept
 {
     return kPerformanceVariants;
 }
@@ -1029,6 +1036,26 @@ private:
                         inputs, storage});
             });
             break;
+        case KernelVariant::esimd_bfn59_slm_key_data_round7_256grf: {
+            const std::size_t esimd_threads =
+                inputs.logical_work_items / esimd_detail::kEsimdLanes;
+            const std::size_t esimd_global = round_up(
+                esimd_threads, esimd_detail::kEsimdThreadsPerGroup);
+            const esimd_detail::EsimdRound7Inputs esimd_inputs{
+                inputs.work, inputs.pair_choices, inputs.target[7],
+                &inputs.counters->survivor_count, inputs.survivors,
+                esimd_threads,
+            };
+            queue_.submit([&](sycl::handler& handler) {
+                handler.parallel_for<
+                    esimd_detail::EsimdBfn59SlmKeyDataRound7Kernel>(
+                    sycl::nd_range<1>(esimd_global,
+                                      esimd_detail::kEsimdThreadsPerGroup),
+                    esimd_detail::EsimdBfn59SlmKeyDataRound7Operation{
+                        esimd_inputs});
+            });
+            break;
+        }
         case KernelVariant::legacy_slm_plane_major_64_auto_grf:
             queue_.submit([&](sycl::handler& handler) {
                 sycl::local_accessor<std::uint32_t, 1> storage(
@@ -1068,7 +1095,9 @@ private:
             variant_.kernel ==
                 KernelVariant::production_slm_native59_round7_64_auto_grf ||
             variant_.kernel ==
-                KernelVariant::private_native59_round7_64_auto_grf;
+                KernelVariant::private_native59_round7_64_auto_grf ||
+            variant_.kernel ==
+                KernelVariant::esimd_bfn59_slm_key_data_round7_256grf;
         if (auto_grf) {
             queue_.submit([&](sycl::handler& handler) {
                 sycl::local_accessor<std::uint32_t, 1> storage(
