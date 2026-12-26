@@ -166,6 +166,7 @@ if(KEYSEARCHER_BUILD_METAL)
                 "${KEYSEARCHER_METAL_BUILD_DIRECTORY}"
         COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metal
                 -std=metal3.0
+                -O2
                 -mmacosx-version-min=${KEYSEARCHER_METAL_DEPLOYMENT_TARGET}
                 -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
                 -c "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/kernel.metal"

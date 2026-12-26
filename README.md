@@ -47,6 +47,7 @@ on which SDK versions expose system curl and SQLite development metadata:
 ```sh
 brew install cmake curl sqlite3
 cmake -S . -B build-macos \
+  -DCMAKE_BUILD_TYPE=Release \
   -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
   -DKEYSEARCHER_BUILD_FPGA=OFF \
   -DKEYSEARCHER_BUILD_METAL=ON \
