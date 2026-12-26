@@ -179,6 +179,8 @@ if(KEYSEARCHER_BUILD_METAL)
             src/gpu/bitslice_sbox_networks.inc
             src/gpu/bitslice_composite_sbox_networks.inc
             src/gpu/fibre_work.hpp
+            src/gpu/first_round_device.hpp
+            src/gpu/portable_ternary.hpp
         VERBATIM
     )
     add_custom_command(

@@ -40,6 +40,20 @@
 namespace keysearcher {
 namespace gpu {
 
+#if !defined(__METAL_VERSION__)
+namespace detail {
+
+template <typename Primitive, typename = void>
+struct PrimitiveIsVectorWord : std::false_type {};
+
+template <typename Primitive>
+struct PrimitiveIsVectorWord<
+    Primitive, std::void_t<decltype(Primitive::kWordIsVector)>>
+    : std::bool_constant<Primitive::kWordIsVector> {};
+
+}  // namespace detail
+#endif
+
 /* UseCompactRoundState is an opt-in performance experiment. The default path
  * retains the qualified staging and output-shift mechanics; providers may
  * instantiate the compact path independently without changing production. */
@@ -50,8 +64,10 @@ class BitsliceCore {
 public:
     using Word = typename Primitive::Word;
 #if !defined(__METAL_VERSION__)
-    static_assert(std::is_unsigned_v<Word> && sizeof(Word) == 4,
-                  "bitslice primitive must provide a 32-bit unsigned word");
+    static_assert(
+        detail::PrimitiveIsVectorWord<Primitive>::value ||
+            (std::is_unsigned_v<Word> && sizeof(Word) == 4),
+        "bitslice primitive must provide a 32-bit unsigned word or opt into vector words");
 #else
     static_assert(sizeof(Word) == 4,
                   "bitslice primitive must provide a 32-bit word");
@@ -732,13 +748,27 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(
         DataRow value,
         FixedUInt8 expected_value)
 {
-    Word matches = 0xFFFFFFFFu;
+    Word matches = static_cast<Word>(0xFFFFFFFFu);
 KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++) {
-        matches &= (static_cast<Word>(expected_value) >> bit) & 1u
-            ? value[bit] : ~value[bit];
+        const Word plane = static_cast<Word>(value[bit]);
+        matches &= ((static_cast<unsigned>(expected_value) >> bit) & 1u) != 0u
+            ? plane : ~plane;
     }
     return matches;
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static bool bitslice_mask_is_zero(Word active)
+{
+#if !defined(__METAL_VERSION__)
+    if constexpr (detail::PrimitiveIsVectorWord<Primitive>::value) {
+        return Primitive::mask_is_zero(active);
+    } else {
+        return active == 0;
+    }
+#else
+    return active == 0;
+#endif
 }
 
 public:
@@ -850,8 +880,8 @@ KEYSEARCHER_GPU_NO_UNROLL
                                 mode_clocks(round_modes[round]));
         if (round < 8) {
             active &= bitslice_expected_mask(data[0], target[round]);
-            if (reject_early && active == 0)
-                return 0;
+            if (reject_early && bitslice_mask_is_zero(active))
+                return static_cast<Word>(0);
         }
     }
     return active;

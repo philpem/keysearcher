@@ -64,5 +64,29 @@ static_assert(std::is_standard_layout_v<FibreMatch> &&
  * explicit address space, without changing the host/device data contract. */
 enum : FixedUInt64 { kFibreMatchCapacity = 4096 };
 
+/* Compact 16-byte record transferring one candidate that matched byte 7 of the
+ * target from a bitsliced round-7 search kernel to a scalar rounds 6..0
+ * verifier. Saving post-round-7 state data[0..7] avoids re-running rounds
+ * 22..7 while eliminating warp/sub-group round-6 divergence in the hot loop. */
+struct Round7Survivor {
+    FixedUInt32 work_index;
+    FixedUInt32 local_candidate;
+    FixedUInt8 data[8];
+};
+
+static_assert(sizeof(Round7Survivor) == 16, "unexpected Round7Survivor layout");
+#if !defined(__METAL_VERSION__)
+static_assert(std::is_standard_layout_v<Round7Survivor> &&
+              std::is_trivially_copyable_v<Round7Survivor>,
+              "Round7Survivor must be copied directly between kernels");
+#endif
+
+/* At maximum CUDA batch capacity (8,192 blocks * 4,096 = 33,554,432
+ * candidates), a uniform target yields ~131,072 round-7 survivors (sigma
+ * ~= 362). Sizing the buffer to 262,144 entries (4 MiB) gives >360 sigma
+ * headroom; if an adversarial target still overflows it, the host falls back
+ * to the inline full-round kernel so candidate reporting stays exact. */
+enum : FixedUInt64 { kRound7SurvivorCapacity = 262144 };
+
 }  // namespace gpu
 }  // namespace keysearcher
