@@ -72,6 +72,8 @@ using PortableCompositeCore =
     keysearcher::gpu::BitsliceCore<PortablePrimitive, true>;
 using PortableExplicitSelectCore =
     keysearcher::gpu::BitsliceCore<PortablePrimitive, false>;
+using PortableCompactRoundCore =
+    keysearcher::gpu::BitsliceCore<PortablePrimitive, false, true>;
 
 constexpr std::uint8_t kRoundRotations[24] = {
     1, 6, 2, 5, 1, 4, 0, 3, 6, 4, 0, 2,
@@ -171,6 +173,78 @@ bool check_target(const char* path, const keysearcher::cmd05::Output& target,
     return true;
 }
 
+template <std::size_t WorkGroupSize>
+struct PortablePlaneMajorKeys {
+    std::uint32_t* base;
+
+    std::uint32_t& operator[](std::size_t plane) const
+    {
+        return base[plane * WorkGroupSize];
+    }
+};
+
+template <std::size_t WorkGroupSize>
+struct PortablePlaneMajorDataRow {
+    std::uint32_t* base;
+
+    std::uint32_t& operator[](std::size_t bit) const
+    {
+        return base[bit * WorkGroupSize];
+    }
+};
+
+template <std::size_t WorkGroupSize>
+struct PortablePlaneMajorData {
+    std::uint32_t* base;
+
+    PortablePlaneMajorDataRow<WorkGroupSize> operator[](std::size_t byte) const
+    {
+        return PortablePlaneMajorDataRow<WorkGroupSize>{
+            base + byte * 8U * WorkGroupSize};
+    }
+};
+
+bool check_plane_major_storage(const char* path,
+                               const keysearcher::cmd05::Output& target,
+                               std::uint32_t expected_matches)
+{
+    constexpr std::uint64_t kGroup = UINT64_C(0x12F684C26);
+    constexpr std::size_t kWorkGroupSize = 64U;
+    constexpr std::size_t kThreadIndex = 19U;
+    const keysearcher::gpu::FibreDomain domain =
+        keysearcher::gpu::build_fibre_domain(
+            keysearcher::gpu::full_byte_positions());
+    keysearcher::gpu::FibreWorkSource source(domain, kGroup, 1);
+    keysearcher::gpu::FibreWork work{};
+    if (!source.next(&work, 32) || work.candidate_count != 32U) {
+        std::cerr << "portable GPU test could not construct 32 candidates\n";
+        return false;
+    }
+    work.first_round_output = keysearcher::cmd05::first_round_output(
+        keysearcher::cmd05::key_for_ordinal(kGroup, 0));
+
+    std::array<std::uint32_t, (56U + 64U) * kWorkGroupSize> storage{};
+    PortablePlaneMajorKeys<kWorkGroupSize> key_planes{
+        storage.data() + kThreadIndex};
+    PortablePlaneMajorData<kWorkGroupSize> data_planes{
+        storage.data() + 56U * kWorkGroupSize + kThreadIndex};
+
+    const std::uint32_t valid =
+        PortableCompactRoundCore::bitslice_load_fibre_group(
+            work, domain.pair_choices.data(), 0, key_planes, data_planes);
+    const std::uint32_t matches =
+        PortableCompactRoundCore::bitslice_finish_after_first_round(
+            key_planes, data_planes, valid, true, kRoundRotations, kRoundModes,
+            target.data());
+    if (valid != UINT32_MAX || matches != expected_matches) {
+        std::cerr << path << " portable GPU lane result mismatch: expected 0x"
+                  << std::hex << expected_matches << ", actual 0x"
+                  << matches << '\n';
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -190,6 +264,14 @@ int main()
         check_target<PortableExplicitSelectCore>(
             "explicit-select", positive, 1U << kTargetLane) &&
         check_target<PortableExplicitSelectCore>(
-            "explicit-select", negative, 0U);
+            "explicit-select", negative, 0U) &&
+        check_target<PortableCompactRoundCore>(
+            "compact-round", positive, 1U << kTargetLane) &&
+        check_target<PortableCompactRoundCore>(
+            "compact-round", negative, 0U) &&
+        check_plane_major_storage(
+            "compact-plane-major", positive, 1U << kTargetLane) &&
+        check_plane_major_storage(
+            "compact-plane-major", negative, 0U);
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

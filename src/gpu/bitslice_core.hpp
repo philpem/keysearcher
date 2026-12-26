@@ -40,8 +40,12 @@
 namespace keysearcher {
 namespace gpu {
 
+/* UseCompactRoundState is an opt-in performance experiment. The default path
+ * retains the qualified staging and output-shift mechanics; providers may
+ * instantiate the compact path independently without changing production. */
 template <typename Primitive,
-          bool UseCompositeSelectSboxes = Primitive::kTernaryIsNative>
+          bool UseCompositeSelectSboxes = Primitive::kTernaryIsNative,
+          bool UseCompactRoundState = false>
 class BitsliceCore {
 public:
     using Word = typename Primitive::Word;
@@ -388,6 +392,43 @@ KEYSEARCHER_GPU_UNROLL
     bitslice_rotate_left_six(state->b);
 }
 
+/* Compact-round output placement avoids the shift register's read-before-
+ * overwrite behaviour. Samples arrive most-significant result bit first, so
+ * retained_sample identifies the final destination without temporary state. */
+KEYSEARCHER_GPU_DEVICE_INLINE static void
+bitslice_nlf_output_period_tail_compact(
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state,
+        int retained_sample, bool has_next_period)
+{
+    bitslice_nlf_clock_circular<0, true>(state);
+    bitslice_nlf_clock_circular<1, false>(state);
+    bitslice_nlf_clock_circular<2, true>(state);
+    bitslice_nlf_clock_circular<3, false>(state);
+    bitslice_nlf_clock_circular<4, true>(state);
+    if (retained_sample >= 0) {
+        /* Static indices keep BitslicedNlfState fully promotable by LLVM SROA;
+         * a runtime index into state->shift forces the entire struct (including
+         * state->a[32] and state->b[32]) onto the thread-private stack. */
+        switch (retained_sample) {
+        case 0: state->shift[7] = state->output; break;
+        case 1: state->shift[6] = state->output; break;
+        case 2: state->shift[5] = state->output; break;
+        case 3: state->shift[4] = state->output; break;
+        case 4: state->shift[3] = state->output; break;
+        case 5: state->shift[2] = state->output; break;
+        case 6: state->shift[1] = state->output; break;
+        case 7: state->shift[0] = state->output; break;
+        default: break;
+        }
+    }
+
+    if (!has_next_period)
+        return;
+    bitslice_nlf_clock_circular<5, false>(state);
+    bitslice_rotate_left_six(state->a);
+    bitslice_rotate_left_six(state->b);
+}
+
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run(
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
 {
@@ -402,6 +443,20 @@ KEYSEARCHER_GPU_NO_UNROLL
             bitslice_nlf_eight_clocks_circular(state);
         bitslice_nlf_output_period_tail(
             state, bit >= first_retained_output, bit + 1 < output_bits);
+    }
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_run_compact(
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state, int clocks)
+{
+    const int output_bits = clocks / kClocksPerOutputBit;
+    const int first_retained_output = output_bits - 8;
+    for (int bit = 0; bit < output_bits; bit++) {
+KEYSEARCHER_GPU_NO_UNROLL
+        for (int group = 0; group < 7; group++)
+            bitslice_nlf_eight_clocks_circular(state);
+        bitslice_nlf_output_period_tail_compact(
+            state, bit - first_retained_output, bit + 1 < output_bits);
     }
 }
 
@@ -421,9 +476,9 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_add_plane(Word left,
  * this template prevents a runtime rotation dispatch from instantiating the
  * complete nonlinear-function implementation seven times.
  */
-template <unsigned Rotation, typename KeyPlanes>
+template <unsigned Rotation, typename KeyPlanes, typename DataPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_stage_round(
-        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8],
+        KeyPlanes key, DataPlanes data,
         KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
 {
     static_assert(Rotation < 7, "round rotation must select a staging byte");
@@ -463,11 +518,132 @@ KEYSEARCHER_GPU_UNROLL
     }
 }
 
-template <typename KeyPlanes>
+template <unsigned SourceByte, unsigned TargetByte, typename KeyPlanes,
+          typename DataPlanes>
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_stage_byte(
+        KeyPlanes key, DataPlanes data,
+        KEYSEARCHER_GPU_PRIVATE Word *carry,
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
+{
+    static_assert(SourceByte < 7, "source byte must select a key byte");
+    static_assert(TargetByte < 7, "target byte must select an NLF byte");
+
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned bit = 0; bit < 8; bit++) {
+        const Word plane = bitslice_add_plane(
+            key[SourceByte * 8 + bit], data[6 - SourceByte][bit], carry);
+        if (TargetByte < 4)
+            state->a[TargetByte * 8 + bit] = plane;
+        else
+            state->b[(TargetByte - 4) * 8 + bit] = plane;
+    }
+}
+
+template <unsigned Rotation, typename KeyPlanes, typename DataPlanes>
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_stage_round_compact(
+        KeyPlanes key, DataPlanes data,
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
+{
+    static_assert(Rotation < 7, "round rotation must select a staging byte");
+
+    Word carry = 0;
+    bitslice_stage_byte<0, (Rotation + 1) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<1, (Rotation + 2) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<2, (Rotation + 3) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<3, (Rotation + 4) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<4, (Rotation + 5) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<5, (Rotation + 6) % 7>(key, data, &carry, state);
+    bitslice_stage_byte<6, Rotation>(key, data, &carry, state);
+
+    /* End-around carry modifies the first staged byte. Its destination is
+     * fixed for each Rotation instantiation, allowing the compiler to retain
+     * only the selected state array. */
+    constexpr unsigned first_staged_byte = (Rotation + 1) % 7;
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned bit = 0; bit < 8; bit++) {
+        Word plane = first_staged_byte < 4
+            ? state->a[first_staged_byte * 8 + bit]
+            : state->b[(first_staged_byte - 4) * 8 + bit];
+        const Word next_carry = plane & carry;
+        plane ^= carry;
+        carry = next_carry;
+        if (first_staged_byte < 4)
+            state->a[first_staged_byte * 8 + bit] = plane;
+        else
+            state->b[(first_staged_byte - 4) * 8 + bit] = plane;
+    }
+
+    /* State A contains staged bytes 0..3 and the first three bytes of B
+     * contain staged bytes 4..6. Form parity directly into B's final byte
+     * instead of retaining a second 64-word staging matrix. */
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned bit = 0; bit < 8; bit++) {
+        state->b[24 + bit] =
+            state->a[bit] ^ state->a[8 + bit] ^
+            state->a[16 + bit] ^ state->a[24 + bit] ^
+            state->b[bit] ^ state->b[8 + bit] ^ state->b[16 + bit];
+    }
+}
+
+template <typename KeyPlanes, typename DataPlanes>
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_execute_compact_round(
+        KeyPlanes key, DataPlanes data,
+        unsigned rotation, int clocks,
+        KEYSEARCHER_GPU_PRIVATE BitslicedNlfState *state)
+{
+    switch (rotation) {
+    case 0: bitslice_stage_round_compact<0>(key, data, state); break;
+    case 1: bitslice_stage_round_compact<1>(key, data, state); break;
+    case 2: bitslice_stage_round_compact<2>(key, data, state); break;
+    case 3: bitslice_stage_round_compact<3>(key, data, state); break;
+    case 4: bitslice_stage_round_compact<4>(key, data, state); break;
+    case 5: bitslice_stage_round_compact<5>(key, data, state); break;
+    case 6: bitslice_stage_round_compact<6>(key, data, state); break;
+    }
+    bitslice_nlf_run_compact(state, clocks);
+
+    Word oldest[8];
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned bit = 0; bit < 8; bit++)
+        oldest[bit] = data[7][bit];
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned byte = 7; byte >= 1; byte--) {
+KEYSEARCHER_GPU_UNROLL
+        for (unsigned bit = 0; bit < 8; bit++)
+            data[byte][bit] = data[byte - 1][bit];
+    }
+KEYSEARCHER_GPU_UNROLL
+    for (unsigned bit = 0; bit < 8; bit++)
+        data[0][bit] = state->shift[bit] ^ oldest[bit];
+}
+
+template <typename KeyPlanes, typename DataPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_round_dispatch(
-        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8],
+        KeyPlanes key, DataPlanes data,
         unsigned rotation, int clocks)
 {
+    if (UseCompactRoundState) {
+        BitslicedNlfState state;
+        /* Staging overwrites A and B, and direct retained-sample placement
+         * overwrites every output plane. Only the recurrence seeds start at
+         * zero; avoiding blanket initialisation shortens the round prologue
+         * and keeps unrelated state out of the compiler's live set. */
+        state.q[0] = 0;
+        state.q[1] = 0;
+        state.q[2] = 0;
+        state.q[3] = 0;
+        state.feedback_a = 0;
+        state.feedback_b = 0;
+        state.sbox5_feedback = 0;
+        state.polynomial_select = 0;
+        state.output = 0;
+        bitslice_execute_compact_round(key, data, rotation, clocks, &state);
+        return;
+    }
+
+    /* Keep the qualified production body in its original source shape. The
+     * compact experiment uses a separate helper so compiler changes caused by
+     * helper extraction cannot contaminate its production comparator. */
     BitslicedNlfState state{};
     switch (rotation) {
     case 0: bitslice_stage_round<0>(key, data, &state); break;
@@ -485,7 +661,7 @@ KEYSEARCHER_GPU_UNROLL
     for (unsigned bit = 0; bit < 8; bit++)
         oldest[bit] = data[7][bit];
 KEYSEARCHER_GPU_UNROLL
-    for (int byte = 7; byte >= 1; byte--) {
+    for (unsigned byte = 7; byte >= 1; byte--) {
 KEYSEARCHER_GPU_UNROLL
         for (unsigned bit = 0; bit < 8; bit++)
             data[byte][bit] = data[byte - 1][bit];
@@ -495,8 +671,9 @@ KEYSEARCHER_GPU_UNROLL
         data[0][bit] = state.shift[bit] ^ oldest[bit];
 }
 
+template <typename DataRow>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_expected_mask(
-        KEYSEARCHER_GPU_PRIVATE const Word value[8],
+        DataRow value,
         FixedUInt8 expected_value)
 {
     Word matches = 0xFFFFFFFFu;
@@ -535,11 +712,11 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_unpack_fibre_key(
 
 /* Reconstruct and transpose up to 32 candidates beginning at first_local.
  * Returns a bit mask identifying the valid lanes in the final partial group. */
-template <typename PairChoices, typename KeyPlanes>
+template <typename PairChoices, typename KeyPlanes, typename DataPlanes>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_load_fibre_group(
         KEYSEARCHER_GPU_PRIVATE const FibreWork &item,
         PairChoices pair_choices, Word first_local, KeyPlanes key_planes,
-        KEYSEARCHER_GPU_PRIVATE Word data[8][8])
+        DataPlanes data)
 {
 KEYSEARCHER_GPU_UNROLL
     for (unsigned plane = 0; plane < 56; plane++)
@@ -576,15 +753,35 @@ KEYSEARCHER_GPU_UNROLL
 }
 
 /* Complete rounds 22 through 0 from the fibre's shared round-23 state and
- * return the lanes whose eight output bytes match target. */
-template <typename KeyPlanes>
+ * return the lanes whose eight output bytes match target. Schedule and target
+ * inputs are indexable views rather than fixed-address-space pointers. This
+ * lets Metal retain immutable bytes in constant storage while ordinary C++
+ * and CUDA callers continue to pass pointers. */
+template <typename KeyPlanes, typename DataPlanes, typename RoundRotations,
+          typename RoundModes, typename Target>
 KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_finish_after_first_round(
-        KeyPlanes key, KEYSEARCHER_GPU_PRIVATE Word data[8][8], Word active,
-        bool reject_early,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_rotations,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* round_modes,
-        KEYSEARCHER_GPU_PRIVATE const FixedUInt8* target)
+        KeyPlanes key, DataPlanes data, Word active,
+        bool reject_early, RoundRotations round_rotations,
+        RoundModes round_modes, Target target)
 {
+    if (UseCompactRoundState) {
+        /* A single non-unrolled round loop keeps only one inlined copy of
+         * bitslice_round_dispatch and bitslice_nlf_run_compact in the device
+         * binary, roughly halving instruction-cache footprint on register-
+         * constrained GPUs. */
+KEYSEARCHER_GPU_NO_UNROLL
+        for (int round = 22; round >= 0; round--) {
+            bitslice_round_dispatch(key, data, round_rotations[round],
+                                    mode_clocks(round_modes[round]));
+            if (round < 8) {
+                active &= bitslice_expected_mask(data[0], target[round]);
+                if (reject_early && active == 0)
+                    return 0;
+            }
+        }
+        return active;
+    }
+
     for (int round = 22; round >= 8; round--) {
         bitslice_round_dispatch(key, data, round_rotations[round],
                                 mode_clocks(round_modes[round]));

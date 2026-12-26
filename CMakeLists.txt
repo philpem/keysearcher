@@ -166,12 +166,14 @@ if(KEYSEARCHER_BUILD_METAL)
                 "${KEYSEARCHER_METAL_BUILD_DIRECTORY}"
         COMMAND "${KEYSEARCHER_XCRUN_EXECUTABLE}" -sdk macosx metal
                 -std=metal3.0
+                -O2
                 -mmacosx-version-min=${KEYSEARCHER_METAL_DEPLOYMENT_TARGET}
                 -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
                 -c "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/kernel.metal"
                 -o "${KEYSEARCHER_METAL_AIR}"
         DEPENDS
             src/metal/kernel.metal
+            src/metal/first_round.hpp
             src/metal/ternary.hpp
             src/gpu/bitslice_core.hpp
             src/gpu/bitslice_sbox_networks.inc
@@ -826,10 +828,12 @@ if(BUILD_TESTING)
     )
     keysearcher_enable_warnings(keysearcher_gpu_bitslice_tests)
     if(MSVC)
-        # Constant truth-table template instantiations intentionally eliminate
-        # branches in the verifier. MSVC reports those specializations as
-        # unreachable even though the generic implementation is exercised.
-        target_compile_options(keysearcher_gpu_bitslice_tests PRIVATE /wd4702)
+        # Constant truth-table and storage-policy template instantiations
+        # intentionally use plain branches because Metal does not support
+        # C++17 if-constexpr. MSVC reports those compile-time selections as
+        # constant conditionals (C4127) and unreachable branches (C4702).
+        target_compile_options(keysearcher_gpu_bitslice_tests PRIVATE
+            /wd4127 /wd4702)
     endif()
     add_test(NAME keysearcher_gpu_bitslice COMMAND keysearcher_gpu_bitslice_tests)
 
@@ -866,6 +870,33 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME keysearcher_metal_ternary
              COMMAND keysearcher_metal_ternary_tests)
+
+    add_executable(keysearcher_metal_first_round_tests
+        tests/metal_first_round_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_first_round_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_first_round_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_metal_first_round_tests PRIVATE
+        keysearcher::reference
+    )
+    keysearcher_enable_warnings(keysearcher_metal_first_round_tests)
+    add_test(NAME keysearcher_metal_first_round
+             COMMAND keysearcher_metal_first_round_tests)
+
+    add_executable(keysearcher_metal_performance_variants_tests
+        tests/metal_performance_variants_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_performance_variants_tests
+        PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_performance_variants_tests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    keysearcher_enable_warnings(keysearcher_metal_performance_variants_tests)
+    add_test(NAME keysearcher_metal_performance_variants
+             COMMAND keysearcher_metal_performance_variants_tests)
 
     if(KEYSEARCHER_BUILD_METAL)
         add_executable(keysearcher_metal_kernel_tests
