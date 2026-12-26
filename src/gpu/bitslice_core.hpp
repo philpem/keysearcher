@@ -155,6 +155,53 @@ KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox2_with_selects(
         bitslice_select(input4_select, input4_one, input4_zero), input5);
 }
 
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox3_with_selects(
+        Word input0, Word input1_select, Word input1_one, Word input1_zero,
+        Word input2, Word input3,
+        Word input4_select, Word input4_one, Word input4_zero, Word input5)
+{
+    if (UseCompositeSelectSboxes) {
+        return bitslice_composite_sbox3(
+            input0, input1_select, input1_one, input1_zero, input2, input3,
+            input4_select, input4_one, input4_zero, input5);
+    }
+    return bitslice_sbox3(
+        input0, bitslice_select(input1_select, input1_one, input1_zero),
+        input2, input3,
+        bitslice_select(input4_select, input4_one, input4_zero), input5);
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static Word bitslice_sbox4_with_selects(
+        Word input0, Word input1_select, Word input1_one, Word input1_zero,
+        Word input2, Word input3,
+        Word input4_select, Word input4_one, Word input4_zero, Word input5)
+{
+    if (UseCompositeSelectSboxes) {
+        return bitslice_composite_sbox4(
+            input0, input1_select, input1_one, input1_zero, input2, input3,
+            input4_select, input4_one, input4_zero, input5);
+    }
+    return bitslice_sbox4(
+        input0, bitslice_select(input1_select, input1_one, input1_zero),
+        input2, input3,
+        bitslice_select(input4_select, input4_one, input4_zero), input5);
+}
+
+KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_sbox5_dispatch(
+        Word input0, Word input1, Word input2,
+        Word input3, Word input4, Word input5,
+        KEYSEARCHER_GPU_PRIVATE Word *output,
+        KEYSEARCHER_GPU_PRIVATE Word *feedback)
+{
+    if (UseCompositeSelectSboxes) {
+        bitslice_composite_sbox5(
+            input0, input1, input2, input3, input4, input5, output, feedback);
+        return;
+    }
+    bitslice_sbox5(
+        input0, input1, input2, input3, input4, input5, output, feedback);
+}
+
 /*
  * Advance one NLF clock while logical LFSR bit zero is stored at Head.
  *
@@ -186,29 +233,25 @@ KEYSEARCHER_GPU_DEVICE_INLINE static void bitslice_nlf_clock_circular(
         state->b[(Head + 11) & 31],
         state->a[(Head + 18) & 31], state->a[(Head + 22) & 31],
         state->a[(Head + 30) & 31]);
-    Word sbox3 = bitslice_sbox3(
+    Word sbox3 = bitslice_sbox3_with_selects(
         state->b[(Head + 8) & 31],
-        bitslice_select(state->a[(Head + 3) & 31],
-                        state->b[(Head + 27) & 31],
-                        state->b[(Head + 18) & 31]),
+        state->a[(Head + 3) & 31],
+        state->b[(Head + 27) & 31], state->b[(Head + 18) & 31],
         state->b[(Head + 23) & 31], state->a[(Head + 20) & 31],
-        bitslice_select(state->b[(Head + 5) & 31],
-                        state->a[(Head + 28) & 31],
-                        state->a[(Head + 14) & 31]),
+        state->b[(Head + 5) & 31],
+        state->a[(Head + 28) & 31], state->a[(Head + 14) & 31],
         state->a[(Head + 10) & 31]);
-    Word sbox4 = bitslice_sbox4(
+    Word sbox4 = bitslice_sbox4_with_selects(
         state->b[(Head + 21) & 31],
-        bitslice_select(state->a[(Head + 29) & 31],
-                        state->b[(Head + 12) & 31],
-                        state->b[(Head + 28) & 31]),
+        state->a[(Head + 29) & 31],
+        state->b[(Head + 12) & 31], state->b[(Head + 28) & 31],
         state->b[(Head + 6) & 31], state->a[(Head + 11) & 31],
-        bitslice_select(state->b[(Head + 1) & 31],
-                        state->a[(Head + 25) & 31],
-                        state->a[(Head + 4) & 31]),
+        state->b[(Head + 1) & 31],
+        state->a[(Head + 25) & 31], state->a[(Head + 4) & 31],
         state->a[(Head + 16) & 31]);
     Word sbox5_output;
     Word sbox5_feedback;
-    bitslice_sbox5(
+    bitslice_sbox5_dispatch(
         state->feedback_b, state->q[3], state->q[2], state->q[1],
         state->q[0], state->feedback_a, &sbox5_output, &sbox5_feedback);
 
