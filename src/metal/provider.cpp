@@ -195,7 +195,11 @@ keysearcher_gpu_status describe_performance_variant(
          * discovery reports only stable device and workload facts here. */
         output->available_fields =
             KEYSEARCHER_GPU_RESOURCE_ARCHITECTURE |
+            KEYSEARCHER_GPU_RESOURCE_DYNAMIC_SHARED_MEMORY |
             KEYSEARCHER_GPU_RESOURCE_BENCHMARK_WORKLOAD;
+        output->dynamic_shared_memory_bytes_per_work_group =
+            keysearcher::metal_backend::dynamic_threadgroup_memory_bytes(
+                variant->threadgroup_storage);
         output->benchmark_candidates =
             keysearcher::metal_backend::kPerformanceBenchmarkCandidates;
         output->benchmark_work_records =

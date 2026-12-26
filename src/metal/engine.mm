@@ -174,21 +174,10 @@ public:
             if (provider_index >= devices.count) {
                 throw std::out_of_range("Metal provider device index is invalid");
             }
-            if (variant_.key_plane_storage ==
-                    KeyPlaneStorage::threadgroup_row_major &&
-                (variant_.thread_group_size != 128U ||
-                 variant_.kernel_inputs != KernelInputs::thread_local_copy ||
-                 variant_.round_state_storage != RoundStateStorage::baseline)) {
+            if (!is_valid_storage_policy(variant_)) {
                 throw std::invalid_argument(
-                    "Metal threadgroup key planes require the WG128 "
-                    "baseline-state kernel with thread-local inputs");
-            }
-            if (variant_.round_state_storage == RoundStateStorage::compact &&
-                (variant_.key_plane_storage != KeyPlaneStorage::thread_private ||
-                 variant_.kernel_inputs != KernelInputs::thread_local_copy)) {
-                throw std::invalid_argument(
-                    "Metal compact round state requires private key planes "
-                    "and thread-local inputs");
+                    "Metal performance variant has an unsupported storage "
+                    "policy");
             }
             device_ = devices[provider_index];
             family_ = apple_family(device_);
@@ -220,25 +209,40 @@ public:
                     text(error.localizedDescription));
             }
 
-            NSString* function_name;
-            if (variant_.key_plane_storage ==
-                    KeyPlaneStorage::threadgroup_row_major) {
+            NSString* function_name = nil;
+            switch (variant_.threadgroup_storage) {
+            case ThreadgroupStorage::keys_row_major_wg128:
                 function_name = family_ >= 8U
                     ? @"keysearcher_metal_search_apple8_threadgroup_keys"
                     : @"keysearcher_metal_search_apple7_threadgroup_keys";
-            } else if (variant_.round_state_storage ==
-                       RoundStateStorage::compact) {
+                break;
+            case ThreadgroupStorage::keys_plane_major_wg64:
                 function_name = family_ >= 8U
-                    ? @"keysearcher_metal_search_apple8_compact_state"
-                    : @"keysearcher_metal_search_apple7_compact_state";
-            } else if (variant_.kernel_inputs == KernelInputs::constant_views) {
+                    ? @"keysearcher_metal_search_apple8_tg_keys_plane_wg64"
+                    : @"keysearcher_metal_search_apple7_tg_keys_plane_wg64";
+                break;
+            case ThreadgroupStorage::keys_and_data_plane_wg64:
                 function_name = family_ >= 8U
-                    ? @"keysearcher_metal_search_apple8_constant_inputs"
-                    : @"keysearcher_metal_search_apple7_constant_inputs";
-            } else {
+                    ? @"keysearcher_metal_search_apple8_tg_keys_data_wg64"
+                    : @"keysearcher_metal_search_apple7_tg_keys_data_wg64";
+                break;
+            case ThreadgroupStorage::keys_and_data_plane_wg32:
                 function_name = family_ >= 8U
-                    ? @"keysearcher_metal_search_apple8"
-                    : @"keysearcher_metal_search_apple7";
+                    ? @"keysearcher_metal_search_apple8_tg_keys_data_wg32"
+                    : @"keysearcher_metal_search_apple7_tg_keys_data_wg32";
+                break;
+            case ThreadgroupStorage::none:
+                if (variant_.round_state_storage ==
+                    RoundStateStorage::compact) {
+                    function_name = family_ >= 8U
+                        ? @"keysearcher_metal_search_apple8_compact_state"
+                        : @"keysearcher_metal_search_apple7_compact_state";
+                } else {
+                    function_name = family_ >= 8U
+                        ? @"keysearcher_metal_search_apple8"
+                        : @"keysearcher_metal_search_apple7";
+                }
+                break;
             }
             id<MTLFunction> function = [library_ newFunctionWithName:function_name];
             if (function == nil) {
@@ -270,14 +274,14 @@ public:
                 throw std::runtime_error(
                     "Metal performance variant has an unsupported thread-group size");
             }
-            if (variant_.key_plane_storage ==
-                    KeyPlaneStorage::threadgroup_row_major &&
-                pipeline_.staticThreadgroupMemoryLength +
-                        kThreadgroupKeyPlaneBytes >
+            const std::size_t dynamic_tg_bytes =
+                dynamic_threadgroup_memory_bytes(variant_.threadgroup_storage);
+            if (dynamic_tg_bytes > 0U &&
+                pipeline_.staticThreadgroupMemoryLength + dynamic_tg_bytes >
                     device_.maxThreadgroupMemoryLength) {
                 throw std::runtime_error(
                     "Metal device has insufficient threadgroup memory for "
-                    "row-major key planes");
+                    "the selected storage variant");
             }
 
             pair_choices_ = make_buffer_with_bytes(
@@ -345,7 +349,8 @@ public:
         ExecutionMetrics metrics;
         const auto started = std::chrono::steady_clock::now();
         const SearchResult result = search(
-            first, first + 1U, target, {}, {}, {}, &metrics);
+            first, first + kPerformanceBenchmarkGroupCount, target, {}, {}, {},
+            &metrics);
         const std::uint64_t elapsed = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - started).count());
@@ -490,9 +495,10 @@ private:
             [encoder setBuffer:match_count_ offset:0 atIndex:5];
             [encoder setBuffer:matches_ offset:0 atIndex:6];
             [encoder setBytes:&record_count length:sizeof(record_count) atIndex:7];
-            if (variant_.key_plane_storage ==
-                    KeyPlaneStorage::threadgroup_row_major) {
-                [encoder setThreadgroupMemoryLength:kThreadgroupKeyPlaneBytes
+            const std::size_t dynamic_tg_bytes =
+                dynamic_threadgroup_memory_bytes(variant_.threadgroup_storage);
+            if (dynamic_tg_bytes > 0U) {
+                [encoder setThreadgroupMemoryLength:dynamic_tg_bytes
                                             atIndex:0];
             }
             [encoder dispatchThreads:MTLSizeMake(

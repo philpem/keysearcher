@@ -58,7 +58,7 @@ bool check_metal_performance_workload()
         kPerformanceBenchmarkSum, 0U);
     const gpu::FibreDomain domain =
         gpu::build_fibre_domain(gpu::full_byte_positions());
-    gpu::FibreWorkSource source(domain, group, 1U);
+    gpu::FibreWorkSource source(domain, group, kPerformanceBenchmarkGroupCount);
     std::uint64_t candidates = 0U;
     std::uint32_t records = 0U;
     gpu::FibreWork work{};

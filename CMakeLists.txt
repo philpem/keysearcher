@@ -889,7 +889,9 @@ if(BUILD_TESTING)
     target_compile_features(keysearcher_metal_performance_variants_tests
         PRIVATE cxx_std_17)
     target_include_directories(keysearcher_metal_performance_variants_tests
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src)
     keysearcher_enable_warnings(keysearcher_metal_performance_variants_tests)
     add_test(NAME keysearcher_metal_performance_variants
              COMMAND keysearcher_metal_performance_variants_tests)

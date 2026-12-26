@@ -30,10 +30,9 @@ Capture a short optimization benchmark after the smoke test passes:
 This uses one warmup and five measured samples. It deliberately skips the
 correctness vectors, so the resulting log is timing evidence only and must not
 be used to qualify a backend or release. The log compares the production
-kernel with Metal work-group, pipeline-bound, batch-size and constant-buffer
-experiments. It also isolates compact round state and WG128 row-major
-threadgroup key planes; campaign searches never select those experimental
-variants.
+kernel with Metal work-group (32/64), pipeline-bound, larger batch-size
+(1,024/2,048), compact round-state, and threadgroup key/data storage
+experiments; campaign searches never select those experimental variants.
 
 For a retention decision, repeat the comparison with correctness
 qualification and the full balanced sample count:

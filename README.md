@@ -257,12 +257,13 @@ evidence only and must not be used to qualify a backend or release.
 
 The Metal provider uses this path to compare the production 128-thread launch
 against work-group sizes 32 and 64, a compiler-declared 128-thread pipeline
-limit, smaller command-buffer batches, and direct constant-buffer schedule
-access. Two storage experiments separately test compact round state and
-WG128 row-major threadgroup key planes. Metal records command-buffer GPU time
-as well as wall time so launch overhead can be distinguished from kernel
-execution. These entries are offline experiments only; campaign work always
-selects the production policy.
+limit, larger command-buffer batches (1,024 and 2,048 records), compact round
+state with a unified round loop, and threadgroup storage layouts (WG128
+row-major key planes, WG64 plane-major key planes, and WG64/WG32 plane-major
+key and data planes targeting Apple GPU's 128-register limit). Metal records
+command-buffer GPU time as well as wall time so launch overhead can be
+distinguished from kernel execution. These entries are offline experiments
+only; campaign work always selects the production policy.
 
 Use `--gpu STABLE-ID` as well when a machine has several GPUs and only one
 should be tested. Each completed field is flushed immediately, so the partial
