@@ -16,18 +16,13 @@
 namespace keysearcher {
 namespace metal_backend {
 
-/* Bitwise multiplexer matching Metal's bitselect(a, b, c) = (a & ~c) | (b & c).
- * Using a single helper keeps the exact call expressions exhaustively checked
- * by the host truth-table test while emitting native metal::bitselect on Apple
- * GPUs. */
+/* Canonical bitwise multiplexer: (when_zero & ~selector) | (when_one & selector).
+ * Depth-2 parallel form (andc + and -> or) with no Metal-only intrinsics, so
+ * the exact same expression is exhaustively checked on every host platform. */
 template <typename Word>
 inline Word ternary_bitselect(Word when_zero, Word when_one, Word selector)
 {
-#if defined(__METAL_VERSION__)
-    return metal::bitselect(when_zero, when_one, selector);
-#else
     return (when_zero & ~selector) | (when_one & selector);
-#endif
 }
 
 template <unsigned char TruthTable, typename Word>
