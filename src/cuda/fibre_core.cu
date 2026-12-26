@@ -312,10 +312,16 @@ SearchResult search_fibres(
     std::uint64_t tested = 0;
     std::uint64_t total_matches = 0;
     std::uint64_t reported_groups = 0;
+    constexpr std::size_t kMaxHostPrepareGroups = 16U;
+    bool has_cached_h23 = false;
+    std::uint64_t cached_h23_group = 0;
+    std::uint8_t cached_h23_value = 0;
     const auto start_time = std::chrono::steady_clock::now();
     while (limit == 0 || tested < limit) {
         host_work.clear();
         std::uint64_t launch_candidates = 0;
+        std::size_t host_prepare_groups = 0;
+        bool use_gpu_prepare = false;
         while (host_work.size() < kWorkCapacity &&
                launch_candidates < candidates_per_launch &&
                (limit == 0 || tested + launch_candidates < limit)) {
@@ -328,6 +334,33 @@ SearchResult search_fibres(
             FibreWork item{};
             if (!source.next(&item, maximum)) {
                 break;
+            }
+            if (!use_gpu_prepare) {
+                if (has_cached_h23 && item.group == cached_h23_group) {
+                    item.first_round_output = cached_h23_value;
+                } else if (host_prepare_groups < kMaxHostPrepareGroups) {
+                    cmd05::Key representative{};
+                    const std::uint16_t p0 =
+                        domain.pair_choices[item.pair_offset[0]];
+                    const std::uint16_t p1 =
+                        domain.pair_choices[item.pair_offset[1]];
+                    const std::uint16_t p2 =
+                        domain.pair_choices[item.pair_offset[2]];
+                    representative[0] = static_cast<std::uint8_t>(p0);
+                    representative[6] = static_cast<std::uint8_t>(p0 >> 8U);
+                    representative[1] = static_cast<std::uint8_t>(p1);
+                    representative[5] = static_cast<std::uint8_t>(p1 >> 8U);
+                    representative[2] = static_cast<std::uint8_t>(p2);
+                    representative[4] = static_cast<std::uint8_t>(p2 >> 8U);
+                    representative[3] = item.middle_byte;
+                    cached_h23_value = cmd05::first_round_output(representative);
+                    cached_h23_group = item.group;
+                    has_cached_h23 = true;
+                    item.first_round_output = cached_h23_value;
+                    ++host_prepare_groups;
+                } else {
+                    use_gpu_prepare = true;
+                }
             }
             launch_candidates += item.candidate_count;
             host_work.push_back(item);
@@ -343,13 +376,15 @@ SearchResult search_fibres(
         check_cuda(cudaMemset(device_match.get(), 0, sizeof(std::uint64_t)),
                    "clear CUDA fibre match count");
 
-        constexpr int kPrepareThreads = 256;
-        const std::uint64_t prepare_blocks =
-            (host_work.size() + kPrepareThreads - 1U) / kPrepareThreads;
-        fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
-                               kPrepareThreads>>>(
-            device_work.get(), host_work.size(), device_pair_choices.get());
-        check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
+        if (use_gpu_prepare) {
+            constexpr int kPrepareThreads = 256;
+            const std::uint64_t prepare_blocks =
+                (host_work.size() + kPrepareThreads - 1U) / kPrepareThreads;
+            fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
+                                   kPrepareThreads>>>(
+                device_work.get(), host_work.size(), device_pair_choices.get());
+            check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
+        }
         if (kernel == FibreKernel::word_bitsliced) {
             fibre_bitslice_search_kernel<<<
                 static_cast<unsigned>(host_work.size()), 128>>>(
