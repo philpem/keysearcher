@@ -135,7 +135,7 @@ class QualificationRunnerTests(unittest.TestCase):
             self.assertEqual(report["schema_version"], 2)
             self.assertEqual(
                 report["backend"]["qualification_generation"],
-                "cuda-word-bitsliced-v1",
+                "cuda-word-bitsliced-v2",
             )
             self.assertEqual(report["tests"][0]["name"], "backend-conformance")
             self.assertEqual(

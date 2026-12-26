@@ -73,7 +73,7 @@ public:
                 std::string("inspect selected CUDA device: ") +
                 cudaGetErrorString(status));
         }
-        configuration_fingerprint_ = "cuda-word-bitsliced-v1." +
+        configuration_fingerprint_ = "cuda-word-bitsliced-v2." +
             std::to_string(properties.major) + "." +
             std::to_string(properties.minor);
         pci_address_ = gpu::PciAddress{
@@ -86,7 +86,7 @@ public:
     std::string_view kind() const noexcept override { return "cuda"; }
     std::string_view backend_version() const noexcept override
     {
-        return "cuda-word-bitsliced-v1";
+        return "cuda-word-bitsliced-v2";
     }
     std::string_view configuration_fingerprint() const noexcept override
     {
