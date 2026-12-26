@@ -21,7 +21,7 @@
 namespace keysearcher::metal_backend {
 
 inline constexpr std::string_view kProviderName = "metal";
-inline constexpr std::string_view kProviderVersion = "metal-bitslice-v2";
+inline constexpr std::string_view kProviderVersion = "metal-bitslice-v3";
 
 struct DeviceInfo {
     std::uint32_t provider_index;

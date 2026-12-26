@@ -46,6 +46,13 @@ std::string text(NSString* value)
 
 std::uint32_t apple_family(id<MTLDevice> device)
 {
+#if defined(__MAC_14_0)
+    if (@available(macOS 14.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyApple9]) {
+            return 9U;
+        }
+    }
+#endif
     if ([device supportsFamily:MTLGPUFamilyApple8]) {
         return 8U;
     }
@@ -295,13 +302,12 @@ public:
                              sizeof(gpu::FibreMatch),
                 "allocate Metal matches");
             if (variant_.production) {
-                fingerprint_ = "metal-bitslice-v2.apple" +
-                    std::to_string(family_) +
-                    ".private128.batch512.ternary59";
+                fingerprint_ = "metal-bitslice-v3.apple" +
+                    std::to_string(family_) + ".private128.batch512";
             } else {
-                fingerprint_ = "metal-bitslice-v2.apple" +
-                    std::to_string(family_) + ".experiment." +
-                    std::string(variant_.id) + ".ternary59";
+                fingerprint_ = "metal-bitslice-v3.apple" +
+                    std::to_string(family_) + ".exp." +
+                    std::string(variant_.id);
             }
         }
     }

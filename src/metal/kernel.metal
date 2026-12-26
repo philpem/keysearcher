@@ -15,9 +15,14 @@
 
 using namespace metal;
 
-#define KEYSEARCHER_GPU_DEVICE_INLINE inline
-#define KEYSEARCHER_GPU_UNROLL
-#define KEYSEARCHER_GPU_NO_UNROLL
+/* Force inlining and explicit loop unrolling on the shared bitslice core.
+ * Without full unrolling on the 31-bit Galois tap loops and staging loops,
+ * dynamic indices defeat LLVM scalar replacement (SROA) and force the entire
+ * BitslicedNlfState and staging matrices into thread-private stack memory.
+ * Disabling unrolling on the 7-iteration NLF outer loop prevents code bloat. */
+#define KEYSEARCHER_GPU_DEVICE_INLINE inline __attribute__((always_inline))
+#define KEYSEARCHER_GPU_UNROLL _Pragma("clang loop unroll(full)")
+#define KEYSEARCHER_GPU_NO_UNROLL _Pragma("clang loop unroll(disable)")
 #include "gpu/bitslice_core.hpp"
 #undef KEYSEARCHER_GPU_NO_UNROLL
 #undef KEYSEARCHER_GPU_UNROLL

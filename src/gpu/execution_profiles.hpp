@@ -25,6 +25,9 @@ inline constexpr ExecutionProfile kHipExecutionProfile{
 inline constexpr ExecutionProfile kSyclExecutionProfile{
     128U, 1024U, UINT64_C(1024) * UINT64_C(128) * UINT64_C(32)};
 
+inline constexpr ExecutionProfile kMetalExecutionProfile{
+    128U, 512U, UINT64_C(512) * UINT64_C(128) * UINT64_C(32)};
+
 }  // namespace keysearcher::gpu
 
 #endif

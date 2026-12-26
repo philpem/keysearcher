@@ -257,6 +257,9 @@ gpu::ExecutionProfile diagnostic_execution_profile(
     if (provider_kind == "sycl") {
         return gpu::kSyclExecutionProfile;
     }
+    if (provider_kind == "metal") {
+        return gpu::kMetalExecutionProfile;
+    }
     return gpu::ExecutionProfile{};
 }
 
@@ -292,6 +295,9 @@ std::string diagnostic_device_class(std::string_view provider_kind,
     if (provider_kind == "cuda") {
         return "nvidia-sm-" + std::to_string(compute_major) + "." +
                std::to_string(compute_minor);
+    }
+    if (provider_kind == "metal") {
+        return "apple-metal-" + std::to_string(compute_major);
     }
     return "unknown-gpu-class";
 }

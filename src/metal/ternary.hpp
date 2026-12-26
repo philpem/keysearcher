@@ -16,6 +16,20 @@
 namespace keysearcher {
 namespace metal_backend {
 
+/* Bitwise multiplexer matching Metal's bitselect(a, b, c) = (a & ~c) | (b & c).
+ * Using a single helper keeps the exact call expressions exhaustively checked
+ * by the host truth-table test while emitting native metal::bitselect on Apple
+ * GPUs. */
+template <typename Word>
+inline Word ternary_bitselect(Word when_zero, Word when_one, Word selector)
+{
+#if defined(__METAL_VERSION__)
+    return metal::bitselect(when_zero, when_one, selector);
+#else
+    return (when_zero & ~selector) | (when_one & selector);
+#endif
+}
+
 template <unsigned char TruthTable, typename Word>
 inline Word ternary_expression(Word input2, Word input1, Word input0)
 {
@@ -83,17 +97,17 @@ inline Word ternary_expression(Word input2, Word input1, Word input0)
     if (TruthTable == 0x2CU)
         return (~input2 ^ ~input1) & (~input2 | input0);
     if (TruthTable == 0x2EU)
-        return (~input2 | ~input1) ^ (~input1 & ~input0);
+        return ternary_bitselect(input0, static_cast<Word>(~input2), input1);
     if (TruthTable == 0x34U)
         return (~input1 | (~input2 & input0)) ^ ~input2;
     if (TruthTable == 0x3AU)
-        return (~input2 | ~input1) ^ (~input2 & ~input0);
+        return ternary_bitselect(input0, static_cast<Word>(~input1), input2);
     if (TruthTable == 0x3EU)
         return (~input2 ^ ~input1) | (~input2 & input0);
     if (TruthTable == 0x42U)
         return (~input2 ^ ~input0) & (~input1 ^ ~input0);
     if (TruthTable == 0x4EU)
-        return (~input2 | ~input0) ^ (~input1 & ~input0);
+        return ternary_bitselect(input1, static_cast<Word>(~input2), input0);
     if (TruthTable == 0x58U)
         return (~input0 | (~input2 & ~input1)) ^ ~input2;
     if (TruthTable == 0x5EU)
@@ -113,13 +127,13 @@ inline Word ternary_expression(Word input2, Word input1, Word input0)
     if (TruthTable == 0x98U)
         return (input0 | (~input2 & ~input1)) ^ ~input1;
     if (TruthTable == 0xACU)
-        return (~input2 | ~input0) ^ (~input1 | input2);
+        return ternary_bitselect(input1, input0, input2);
     if (TruthTable == 0xC2U)
         return (~input2 ^ input1) & (input0 | input1);
     if (TruthTable == 0xCAU)
-        return ((~input1 ^ input0) | ~input2) ^ ~input0;
+        return ternary_bitselect(input0, input1, input2);
     if (TruthTable == 0xD8U)
-        return (~input1 | ~input0) ^ (~input2 | input0);
+        return ternary_bitselect(input2, input1, input0);
     if (TruthTable == 0xE4U)
         return (~input2 | ~input0) ^ (~input1 | input0);
     if (TruthTable == 0x16U)
