@@ -41,7 +41,7 @@ fi
 temporary_directory=$(mktemp -d)
 trap 'rm -rf -- "$temporary_directory"' EXIT
 archive_revision=1111111111111111111111111111111111111111
-printf '%s\n' 'project(keysearcher VERSION 0.8.3 LANGUAGES CXX)' \
+printf '%s\n' 'project(keysearcher VERSION 0.8.4 LANGUAGES CXX)' \
     >"$temporary_directory/CMakeLists.txt"
 printf 'node: %s\n' "$archive_revision" \
     >"$temporary_directory/.git_archival.txt"
@@ -53,14 +53,14 @@ if [[ "$actual_revision" != "$archive_revision" ]]; then
 fi
 
 actual_version=$(keysearcher_resolve_worker_version "$archive_revision")
-if [[ "$actual_version" != "0.8.3+g1111111" ]]; then
+if [[ "$actual_version" != "0.8.4+g1111111" ]]; then
     echo "archive worker version was not abbreviated: $actual_version" >&2
     exit 1
 fi
 
-KEYSEARCHER_VERSION=0.8.3
+KEYSEARCHER_VERSION=0.8.4
 actual_version=$(keysearcher_resolve_worker_version "$archive_revision")
-if [[ "$actual_version" != "0.8.3" ]]; then
+if [[ "$actual_version" != "0.8.4" ]]; then
     echo "explicit release version was not preserved: $actual_version" >&2
     exit 1
 fi

@@ -285,7 +285,7 @@ extern "C" keysearcher_gpu_status keysearcher_gpu_provider_query(
     }
     *provider = keysearcher_gpu_provider_v2{
         sizeof(*provider), KEYSEARCHER_GPU_PROVIDER_ABI_V2,
-        "cuda", "cuda-word-bitsliced-v1", enumerate_device, create_device,
+        "cuda", "cuda-word-bitsliced-v2", enumerate_device, create_device,
         destroy_device, configuration_fingerprint, benchmark_device, search_device,
         telemetry_device};
     return KEYSEARCHER_GPU_STATUS_OK;

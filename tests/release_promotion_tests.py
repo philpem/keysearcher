@@ -55,7 +55,7 @@ PROFILE = "core-linux-x86_64"
 WORKER_VERSION = "1.2.3"
 QUALIFICATION_GENERATIONS = {
     "cpu": "cpu-bitslice-v1",
-    "cuda": "cuda-word-bitsliced-v1",
+    "cuda": "cuda-word-bitsliced-v2",
     "fpga": "fpga-uart-v3-build-00020015",
 }
 V081_REVISION = "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
@@ -313,16 +313,16 @@ class ReleasePromotionTests(unittest.TestCase):
                 "cpu", V081_REVISION, "0.8.1"
             ),
         )
-        cuda = write_report(
+        fpga = write_report(
             self.directory,
-            "legacy-cuda",
+            "legacy-fpga",
             legacy_qualification_report(
-                "cuda", V081_REVISION, "0.8.1"
+                "fpga", V081_REVISION, "0.8.1"
             ),
         )
         inherited = [
             promotion.InheritedReport("v0.8.1", cpu),
-            promotion.InheritedReport("v0.8.1", cuda),
+            promotion.InheritedReport("v0.8.1", fpga),
         ]
 
         policy, artifact, digest, evidence = promotion.validate_evidence_set(
@@ -330,7 +330,7 @@ class ReleasePromotionTests(unittest.TestCase):
             self.archive,
             TAG,
             SOURCE_REVISION,
-            [self.paths["fpga"]],
+            [self.paths["cuda"]],
             inherited,
             test_tag_revision,
         )
@@ -342,15 +342,17 @@ class ReleasePromotionTests(unittest.TestCase):
         }
         self.assertEqual(reports["cpu"]["evidence_basis"], "inherited")
         self.assertEqual(reports["cpu"]["source"]["release_tag"], "v0.8.1")
-        self.assertEqual(reports["cuda"]["evidence_basis"], "inherited")
-        self.assertEqual(reports["fpga"]["evidence_basis"], "fresh")
+        self.assertEqual(reports["fpga"]["evidence_basis"], "inherited")
+        self.assertEqual(reports["cuda"]["evidence_basis"], "fresh")
         self.assertEqual(
             reports["cpu"]["qualification_generation"], "cpu-bitslice-v1"
         )
 
     def test_inheritance_fails_closed_on_generation_or_legacy_source(self) -> None:
         changed_generation = copy.deepcopy(self.documents["cuda"])
-        changed_generation["backend"]["qualification_generation"] = "cuda-v2"
+        changed_generation["backend"]["qualification_generation"] = (
+            "cuda-word-bitsliced-v1"
+        )
         changed_path = write_report(
             self.directory, "changed-generation", changed_generation
         )
@@ -368,7 +370,7 @@ class ReleasePromotionTests(unittest.TestCase):
         stale_legacy = write_report(
             self.directory,
             "unapproved-legacy",
-            legacy_qualification_report("cuda", BETA5_REVISION, "0.8.0"),
+            legacy_qualification_report("cuda", V081_REVISION, "0.8.1"),
         )
         with self.assertRaisesRegex(promotion.PromotionError, "not approved"):
             promotion.validate_evidence_set(
@@ -377,7 +379,7 @@ class ReleasePromotionTests(unittest.TestCase):
                 TAG,
                 SOURCE_REVISION,
                 [self.paths["cpu"], self.paths["fpga"]],
-                [promotion.InheritedReport("v0.8.0-beta.5", stale_legacy)],
+                [promotion.InheritedReport("v0.8.1", stale_legacy)],
                 test_tag_revision,
             )
 

@@ -17,10 +17,8 @@
           }
         },
         "cuda": {
-          "id": "cuda-word-bitsliced-v1",
-          "legacy_sources": {
-            "v0.8.1": "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
-          }
+          "id": "cuda-word-bitsliced-v2",
+          "legacy_sources": {}
         },
         "fpga": {
           "id": "fpga-uart-v3-build-00020015",
@@ -29,11 +27,11 @@
           }
         },
         "hip": {
-          "id": "hip-word-bitsliced-v1",
+          "id": "hip-word-bitsliced-v2",
           "legacy_sources": {}
         },
         "sycl": {
-          "id": "sycl-word-bitsliced-v1",
+          "id": "sycl-word-bitsliced-v2",
           "legacy_sources": {}
         }
       },

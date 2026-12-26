@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(keysearcher VERSION 0.8.3 LANGUAGES CXX)
+project(keysearcher VERSION 0.8.4 LANGUAGES CXX)
 
 include(cmake/BuildIdentity.cmake)
 
@@ -53,7 +53,7 @@ keysearcher_resolve_worker_version(
 if(NOT KEYSEARCHER_VERSION MATCHES
         "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?(\\+[0-9A-Za-z][0-9A-Za-z.-]*)?$")
     message(FATAL_ERROR
-        "KEYSEARCHER_VERSION must be a version such as 0.8.3, 0.8.3-beta.1, or 0.8.3+g<revision>")
+        "KEYSEARCHER_VERSION must be a version such as 0.8.4, 0.8.4-beta.1, or 0.8.4+g<revision>")
 endif()
 
 if(WIN32)
