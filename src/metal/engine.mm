@@ -199,6 +199,20 @@ public:
                 throw std::runtime_error("load embedded Metal library: " +
                                          text(error.localizedDescription));
             }
+            id<MTLFunction> prepare_function =
+                [library_ newFunctionWithName:@"keysearcher_metal_prepare"];
+            if (prepare_function == nil) {
+                throw std::runtime_error("find Metal prepare kernel failed");
+            }
+            prepare_pipeline_ = [device_
+                newComputePipelineStateWithFunction:prepare_function
+                                              error:&error];
+            if (prepare_pipeline_ == nil) {
+                throw std::runtime_error(
+                    "create Metal prepare compute pipeline: " +
+                    text(error.localizedDescription));
+            }
+
             NSString* function_name;
             if (variant_.key_plane_storage ==
                     KeyPlaneStorage::threadgroup_row_major) {
@@ -371,8 +385,6 @@ public:
                 if (!source.next(&record, std::numeric_limits<std::uint32_t>::max())) {
                     break;
                 }
-                record.first_round_output = cmd05::first_round_output(
-                    gpu::key_for_work_candidate(domain_, record, 0U));
                 batch_candidates += record.candidate_count;
                 work.push_back(record);
             }
@@ -428,8 +440,39 @@ private:
                         work.size() * sizeof(gpu::FibreWork));
             *static_cast<std::uint32_t*>(match_count_.contents) = 0U;
             id<MTLCommandBuffer> command = [command_queue_ commandBuffer];
-            id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
-            if (command == nil || encoder == nil) {
+            if (command == nil) {
+                throw std::runtime_error("create Metal command buffer failed");
+            }
+            const std::uint32_t record_count =
+                static_cast<std::uint32_t>(work.size());
+
+            /* Prepare shared round-23 outputs in parallel on the GPU before
+             * the bitsliced search pass. Ending this encoder guarantees all
+             * work-buffer writes are visible to the following search encoder
+             * in the same command buffer without an extra host wait. */
+            id<MTLComputeCommandEncoder> prepare_encoder =
+                [command computeCommandEncoder];
+            if (prepare_encoder == nil) {
+                throw std::runtime_error(
+                    "create Metal prepare command encoding failed");
+            }
+            [prepare_encoder setComputePipelineState:prepare_pipeline_];
+            [prepare_encoder setBuffer:work_ offset:0 atIndex:0];
+            [prepare_encoder setBuffer:pair_choices_ offset:0 atIndex:1];
+            [prepare_encoder setBytes:&record_count
+                               length:sizeof(record_count)
+                              atIndex:2];
+            const NSUInteger prepare_group = std::min<NSUInteger>(
+                work.size(),
+                std::min<NSUInteger>(
+                    64U, prepare_pipeline_.maxTotalThreadsPerThreadgroup));
+            [prepare_encoder dispatchThreads:MTLSizeMake(work.size(), 1U, 1U)
+                       threadsPerThreadgroup:MTLSizeMake(prepare_group, 1U, 1U)];
+            [prepare_encoder endEncoding];
+
+            id<MTLComputeCommandEncoder> encoder =
+                [command computeCommandEncoder];
+            if (encoder == nil) {
                 throw std::runtime_error("create Metal command encoding failed");
             }
             [encoder setComputePipelineState:pipeline_];
@@ -440,7 +483,6 @@ private:
             [encoder setBuffer:target_ offset:0 atIndex:4];
             [encoder setBuffer:match_count_ offset:0 atIndex:5];
             [encoder setBuffer:matches_ offset:0 atIndex:6];
-            const std::uint32_t record_count = static_cast<std::uint32_t>(work.size());
             [encoder setBytes:&record_count length:sizeof(record_count) atIndex:7];
             if (variant_.key_plane_storage ==
                     KeyPlaneStorage::threadgroup_row_major) {
@@ -478,6 +520,7 @@ private:
     id<MTLDevice> device_;
     id<MTLCommandQueue> command_queue_;
     id<MTLLibrary> library_;
+    id<MTLComputePipelineState> prepare_pipeline_;
     id<MTLComputePipelineState> pipeline_;
     id<MTLBuffer> pair_choices_;
     id<MTLBuffer> round_rotations_;

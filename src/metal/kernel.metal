@@ -10,6 +10,7 @@
  */
 #include <metal_stdlib>
 
+#include "metal/first_round.hpp"
 #include "metal/ternary.hpp"
 
 using namespace metal;
@@ -251,6 +252,34 @@ static inline void search_thread_compact_state(
     search_thread_with_key_planes<MetalCompactBitsliceCore>(
         work, pair_choices, key_planes, round_rotations, round_modes, target,
         match_count, matches, record_count, global_index);
+}
+
+/* Compute the shared round-23 output byte for every work record in parallel
+ * on the GPU. Every candidate in one canonical fibre shares the same pair sums
+ * and centre byte, so the first pair choice from each bucket represents the
+ * entire record. */
+extern "C" kernel void keysearcher_metal_prepare(
+    device gpu::FibreWork* work [[buffer(0)]],
+    device const gpu::FixedUInt16* pair_choices [[buffer(1)]],
+    constant uint& record_count [[buffer(2)]],
+    uint global_index [[thread_position_in_grid]])
+{
+    if (global_index >= record_count)
+        return;
+
+    const gpu::FibreWork item = work[global_index];
+    const gpu::FixedUInt16 pair0 = pair_choices[item.pair_offset[0]];
+    const gpu::FixedUInt16 pair1 = pair_choices[item.pair_offset[1]];
+    const gpu::FixedUInt16 pair2 = pair_choices[item.pair_offset[2]];
+    gpu::FixedUInt8 key[7];
+    key[0] = static_cast<gpu::FixedUInt8>(pair0);
+    key[6] = static_cast<gpu::FixedUInt8>(pair0 >> 8U);
+    key[1] = static_cast<gpu::FixedUInt8>(pair1);
+    key[5] = static_cast<gpu::FixedUInt8>(pair1 >> 8U);
+    key[2] = static_cast<gpu::FixedUInt8>(pair2);
+    key[4] = static_cast<gpu::FixedUInt8>(pair2 >> 8U);
+    key[3] = item.middle_byte;
+    work[global_index].first_round_output = scalar_first_round_output(key);
 }
 
 extern "C" kernel void keysearcher_metal_search_apple7(

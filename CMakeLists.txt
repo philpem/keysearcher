@@ -173,6 +173,7 @@ if(KEYSEARCHER_BUILD_METAL)
                 -o "${KEYSEARCHER_METAL_AIR}"
         DEPENDS
             src/metal/kernel.metal
+            src/metal/first_round.hpp
             src/metal/ternary.hpp
             src/gpu/bitslice_core.hpp
             src/gpu/bitslice_sbox_networks.inc
@@ -867,6 +868,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME keysearcher_metal_ternary
              COMMAND keysearcher_metal_ternary_tests)
+
+    add_executable(keysearcher_metal_first_round_tests
+        tests/metal_first_round_tests.cpp
+    )
+    target_compile_features(keysearcher_metal_first_round_tests PRIVATE cxx_std_17)
+    target_include_directories(keysearcher_metal_first_round_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(keysearcher_metal_first_round_tests PRIVATE
+        keysearcher::reference
+    )
+    keysearcher_enable_warnings(keysearcher_metal_first_round_tests)
+    add_test(NAME keysearcher_metal_first_round
+             COMMAND keysearcher_metal_first_round_tests)
 
     add_executable(keysearcher_metal_performance_variants_tests
         tests/metal_performance_variants_tests.cpp
