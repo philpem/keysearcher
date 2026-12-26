@@ -203,6 +203,19 @@ bool check_target(const char* path, const keysearcher::cmd05::Output& target,
                   << matches << '\n';
         return false;
     }
+
+    /* Also verify the round-7 split entry point matches the target's round-7
+     * byte on every matching lane and preserves the lane mask contract. */
+    std::uint32_t round7_data[8][8]{};
+    const std::uint32_t round7_valid = Core::bitslice_load_fibre_group(
+        work, domain.pair_choices.data(), 0, key_planes, round7_data);
+    const std::uint32_t round7_mask = Core::bitslice_run_through_round7(
+        key_planes, round7_data, round7_valid, kRoundRotations, kRoundModes,
+        target[7]);
+    if ((round7_mask & expected_matches) != expected_matches) {
+        std::cerr << path << " round-7 filter dropped an expected matching lane\n";
+        return false;
+    }
     return true;
 }
 

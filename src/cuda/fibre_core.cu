@@ -110,6 +110,9 @@ public:
     ~CudaStream()
     {
         if (stream_ != nullptr) {
+            /* Drain any in-flight work before sibling device/pinned buffers
+             * are freed during stack unwinding. */
+            (void)cudaStreamSynchronize(stream_);
             (void)cudaStreamDestroy(stream_);
         }
     }
@@ -555,7 +558,6 @@ SearchResult search_fibres(
     };
     PinnedHostBuffer<std::uint64_t> host_counters(
         2U, "allocate pinned CUDA fibre counters");
-    CudaStream stream("create CUDA fibre stream");
     FibreWorkSource source(domain, first_group, group_count);
 
     DeviceBuffer<FibreWork> device_work(kWorkCapacity,
@@ -569,6 +571,9 @@ SearchResult search_fibres(
     DeviceBuffer<Round7Survivor> device_survivors(
         kernel == FibreKernel::word_bitsliced ? kRound7SurvivorCapacity : 1U,
         "allocate CUDA round-7 survivors");
+    /* Declared last so ~CudaStream drains in-flight work before any device or
+     * pinned host buffer is freed on error or callback exception. */
+    CudaStream stream("create CUDA fibre stream");
     std::vector<FibreMatch> host_matches(kFibreMatchCapacity);
 
     upload_target(target);
