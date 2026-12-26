@@ -67,6 +67,62 @@ private:
     T* pointer_ = nullptr;
 };
 
+template <typename T>
+class PinnedHostBuffer {
+public:
+    PinnedHostBuffer(std::size_t count, const char* operation)
+    {
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            throw std::length_error(std::string(operation) +
+                                    ": allocation size overflow");
+        }
+        void* allocation = nullptr;
+        check_cuda(cudaHostAlloc(&allocation, count * sizeof(T),
+                                 cudaHostAllocDefault),
+                   operation);
+        pointer_ = static_cast<T*>(allocation);
+    }
+
+    ~PinnedHostBuffer()
+    {
+        if (pointer_ != nullptr) {
+            (void)cudaFreeHost(pointer_);
+        }
+    }
+
+    PinnedHostBuffer(const PinnedHostBuffer&) = delete;
+    PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
+
+    T* get() const noexcept { return pointer_; }
+
+private:
+    T* pointer_ = nullptr;
+};
+
+class CudaStream {
+public:
+    explicit CudaStream(const char* operation)
+    {
+        check_cuda(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking),
+                   operation);
+    }
+
+    ~CudaStream()
+    {
+        if (stream_ != nullptr) {
+            (void)cudaStreamDestroy(stream_);
+        }
+    }
+
+    CudaStream(const CudaStream&) = delete;
+    CudaStream& operator=(const CudaStream&) = delete;
+
+    cudaStream_t get() const noexcept { return stream_; }
+
+private:
+    cudaStream_t stream_ = nullptr;
+};
+
 void upload_target(const Target& target)
 {
     check_cuda(cudaMemcpyToSymbol(expected, target.data(), target.size()),
@@ -378,6 +434,103 @@ std::size_t choose_launch_block_count(FibreKernel kernel,
     return capped_blocks != 0U ? capped_blocks : work_capacity;
 }
 
+struct PreparedBatch {
+    std::size_t slot = 0;
+    std::size_t count = 0;
+    std::uint64_t candidates = 0;
+    std::uint64_t completed_groups = 0;
+    bool use_gpu_prepare = false;
+};
+
+class HostBatchPreparer {
+public:
+    HostBatchPreparer(const FibreDomain& domain, FibreWorkSource& source,
+                      std::size_t work_capacity,
+                      std::uint64_t candidates_per_launch,
+                      std::uint64_t limit)
+        : domain_(domain),
+          source_(source),
+          work_capacity_(work_capacity),
+          candidates_per_launch_(candidates_per_launch),
+          limit_(limit)
+    {
+    }
+
+    PreparedBatch next(std::size_t slot, FibreWork* destination)
+    {
+        /* Host preparation runs while the GPU executes the preceding batch.
+         * Computing up to 64 unique round-23 outputs on the CPU (~30 ms) stays
+         * well inside a typical GPU batch and avoids launching the serial
+         * GPU preparation kernel for all interior and medium-sized fibres. */
+        constexpr std::size_t kMaxHostPrepareGroups = 64U;
+        PreparedBatch batch{};
+        batch.slot = slot;
+        if (limit_ != 0 && scheduled_candidates_ >= limit_) {
+            return batch;
+        }
+        std::size_t host_prepare_groups = 0;
+        while (batch.count < work_capacity_ &&
+               batch.candidates < candidates_per_launch_ &&
+               (limit_ == 0 ||
+                scheduled_candidates_ + batch.candidates < limit_)) {
+            const std::uint64_t remaining_launch =
+                candidates_per_launch_ - batch.candidates;
+            const std::uint64_t remaining_limit = limit_ == 0
+                ? remaining_launch
+                : limit_ - scheduled_candidates_ - batch.candidates;
+            const auto maximum = static_cast<std::uint32_t>(
+                std::min(remaining_launch, remaining_limit));
+            FibreWork item{};
+            if (!source_.next(&item, maximum)) {
+                break;
+            }
+            if (!batch.use_gpu_prepare) {
+                if (has_cached_h23_ && item.group == cached_h23_group_) {
+                    item.first_round_output = cached_h23_value_;
+                } else if (host_prepare_groups < kMaxHostPrepareGroups) {
+                    cmd05::Key representative{};
+                    const std::uint16_t p0 =
+                        domain_.pair_choices[item.pair_offset[0]];
+                    const std::uint16_t p1 =
+                        domain_.pair_choices[item.pair_offset[1]];
+                    const std::uint16_t p2 =
+                        domain_.pair_choices[item.pair_offset[2]];
+                    representative[0] = static_cast<std::uint8_t>(p0);
+                    representative[6] = static_cast<std::uint8_t>(p0 >> 8U);
+                    representative[1] = static_cast<std::uint8_t>(p1);
+                    representative[5] = static_cast<std::uint8_t>(p1 >> 8U);
+                    representative[2] = static_cast<std::uint8_t>(p2);
+                    representative[4] = static_cast<std::uint8_t>(p2 >> 8U);
+                    representative[3] = item.middle_byte;
+                    cached_h23_value_ = cmd05::first_round_output(representative);
+                    cached_h23_group_ = item.group;
+                    has_cached_h23_ = true;
+                    item.first_round_output = cached_h23_value_;
+                    ++host_prepare_groups;
+                } else {
+                    batch.use_gpu_prepare = true;
+                }
+            }
+            batch.candidates += item.candidate_count;
+            destination[batch.count++] = item;
+        }
+        scheduled_candidates_ += batch.candidates;
+        batch.completed_groups = source_.completed_groups();
+        return batch;
+    }
+
+private:
+    const FibreDomain& domain_;
+    FibreWorkSource& source_;
+    std::size_t work_capacity_;
+    std::uint64_t candidates_per_launch_;
+    std::uint64_t limit_;
+    std::uint64_t scheduled_candidates_ = 0;
+    bool has_cached_h23_ = false;
+    std::uint64_t cached_h23_group_ = 0;
+    std::uint8_t cached_h23_value_ = 0;
+};
+
 }  // namespace
 
 SearchResult search_fibres(
@@ -394,8 +547,15 @@ SearchResult search_fibres(
         choose_launch_block_count(kernel, kWorkCapacity);
     const std::uint64_t candidates_per_launch =
         static_cast<std::uint64_t>(launch_blocks) * kCandidatesPerWork;
-    std::vector<FibreWork> host_work;
-    host_work.reserve(kWorkCapacity);
+    PinnedHostBuffer<FibreWork> host_work_buffers[2] = {
+        PinnedHostBuffer<FibreWork>(
+            kWorkCapacity, "allocate pinned CUDA fibre work buffer 0"),
+        PinnedHostBuffer<FibreWork>(
+            kWorkCapacity, "allocate pinned CUDA fibre work buffer 1"),
+    };
+    PinnedHostBuffer<std::uint64_t> host_counters(
+        2U, "allocate pinned CUDA fibre counters");
+    CudaStream stream("create CUDA fibre stream");
     FibreWorkSource source(domain, first_group, group_count);
 
     DeviceBuffer<FibreWork> device_work(kWorkCapacity,
@@ -412,10 +572,13 @@ SearchResult search_fibres(
     std::vector<FibreMatch> host_matches(kFibreMatchCapacity);
 
     upload_target(target);
-    check_cuda(cudaMemcpy(device_pair_choices.get(), domain.pair_choices.data(),
-                          domain.pair_choices.size() * sizeof(std::uint16_t),
-                          cudaMemcpyHostToDevice),
+    check_cuda(cudaMemcpyAsync(
+                   device_pair_choices.get(), domain.pair_choices.data(),
+                   domain.pair_choices.size() * sizeof(std::uint16_t),
+                   cudaMemcpyHostToDevice, stream.get()),
                "copy CUDA fibre pair choices");
+    check_cuda(cudaStreamSynchronize(stream.get()),
+               "synchronize CUDA fibre pair choices");
 
     if (output == SearchOutput::progress && limit != 0) {
         std::printf("%s: %llu groups, at most %llu candidates\n", label,
@@ -434,138 +597,103 @@ SearchResult search_fibres(
     std::uint64_t tested = 0;
     std::uint64_t total_matches = 0;
     std::uint64_t reported_groups = 0;
-    constexpr std::size_t kMaxHostPrepareGroups = 16U;
-    bool has_cached_h23 = false;
-    std::uint64_t cached_h23_group = 0;
-    std::uint8_t cached_h23_value = 0;
-    const auto start_time = std::chrono::steady_clock::now();
-    while (limit == 0 || tested < limit) {
-        host_work.clear();
-        std::uint64_t launch_candidates = 0;
-        std::size_t host_prepare_groups = 0;
-        bool use_gpu_prepare = false;
-        while (host_work.size() < kWorkCapacity &&
-               launch_candidates < candidates_per_launch &&
-               (limit == 0 || tested + launch_candidates < limit)) {
-            const std::uint64_t remaining_launch =
-                candidates_per_launch - launch_candidates;
-            const std::uint64_t remaining_limit = limit == 0
-                ? remaining_launch : limit - tested - launch_candidates;
-            const auto maximum = static_cast<std::uint32_t>(
-                std::min(remaining_launch, remaining_limit));
-            FibreWork item{};
-            if (!source.next(&item, maximum)) {
-                break;
-            }
-            if (!use_gpu_prepare) {
-                if (has_cached_h23 && item.group == cached_h23_group) {
-                    item.first_round_output = cached_h23_value;
-                } else if (host_prepare_groups < kMaxHostPrepareGroups) {
-                    cmd05::Key representative{};
-                    const std::uint16_t p0 =
-                        domain.pair_choices[item.pair_offset[0]];
-                    const std::uint16_t p1 =
-                        domain.pair_choices[item.pair_offset[1]];
-                    const std::uint16_t p2 =
-                        domain.pair_choices[item.pair_offset[2]];
-                    representative[0] = static_cast<std::uint8_t>(p0);
-                    representative[6] = static_cast<std::uint8_t>(p0 >> 8U);
-                    representative[1] = static_cast<std::uint8_t>(p1);
-                    representative[5] = static_cast<std::uint8_t>(p1 >> 8U);
-                    representative[2] = static_cast<std::uint8_t>(p2);
-                    representative[4] = static_cast<std::uint8_t>(p2 >> 8U);
-                    representative[3] = item.middle_byte;
-                    cached_h23_value = cmd05::first_round_output(representative);
-                    cached_h23_group = item.group;
-                    has_cached_h23 = true;
-                    item.first_round_output = cached_h23_value;
-                    ++host_prepare_groups;
-                } else {
-                    use_gpu_prepare = true;
-                }
-            }
-            launch_candidates += item.candidate_count;
-            host_work.push_back(item);
-        }
-        if (host_work.empty()) {
-            break;
-        }
+    HostBatchPreparer preparer(
+        domain, source, kWorkCapacity, candidates_per_launch, limit);
 
-        check_cuda(cudaMemcpy(device_work.get(), host_work.data(),
-                              host_work.size() * sizeof(FibreWork),
-                              cudaMemcpyHostToDevice),
+    const auto start_time = std::chrono::steady_clock::now();
+    PreparedBatch current = preparer.next(0U, host_work_buffers[0].get());
+    while (current.count != 0U) {
+        check_cuda(cudaMemcpyAsync(
+                       device_work.get(), host_work_buffers[current.slot].get(),
+                       current.count * sizeof(FibreWork),
+                       cudaMemcpyHostToDevice, stream.get()),
                    "copy CUDA fibre work");
-        check_cuda(cudaMemset(device_counters.get(), 0,
-                              2U * sizeof(std::uint64_t)),
+        check_cuda(cudaMemsetAsync(device_counters.get(), 0,
+                                   2U * sizeof(std::uint64_t), stream.get()),
                    "clear CUDA fibre counters");
 
-        if (use_gpu_prepare) {
+        if (current.use_gpu_prepare) {
             constexpr int kPrepareThreads = 256;
             const std::uint64_t prepare_blocks =
-                (host_work.size() + kPrepareThreads - 1U) / kPrepareThreads;
+                (current.count + kPrepareThreads - 1U) / kPrepareThreads;
             fibre_prepare_kernel<<<static_cast<unsigned>(prepare_blocks),
-                                   kPrepareThreads>>>(
-                device_work.get(), host_work.size(), device_pair_choices.get());
+                                   kPrepareThreads, 0, stream.get()>>>(
+                device_work.get(), current.count, device_pair_choices.get());
             check_cuda(cudaGetLastError(), "launch CUDA fibre preparation");
         }
         if (kernel == FibreKernel::word_bitsliced) {
             fibre_bitslice_round7_kernel<<<
-                static_cast<unsigned>(host_work.size()), 128>>>(
+                static_cast<unsigned>(current.count), 128, 0, stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
                 device_counters.get() + 1U, device_survivors.get());
             check_cuda(cudaGetLastError(),
                        "launch bitsliced CUDA round-7 fibre search");
             constexpr unsigned kVerifyBlocks = 128U;
             constexpr int kVerifyThreads = 256;
-            fibre_verify_round7_survivors_kernel<<<kVerifyBlocks,
-                                                   kVerifyThreads>>>(
+            fibre_verify_round7_survivors_kernel<<<
+                kVerifyBlocks, kVerifyThreads, 0, stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
                 device_counters.get() + 1U, device_survivors.get(),
                 device_counters.get(), device_matches.get());
             check_cuda(cudaGetLastError(),
                        "launch CUDA round-7 survivor verification");
         } else {
-            fibre_search_kernel<<<static_cast<unsigned>(host_work.size()), 256>>>(
+            fibre_search_kernel<<<
+                static_cast<unsigned>(current.count), 256, 0, stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
                 device_counters.get(), device_matches.get());
             check_cuda(cudaGetLastError(), "launch scalar CUDA fibre search");
         }
-        check_cuda(cudaDeviceSynchronize(), "synchronize CUDA fibre search");
-
-        std::uint64_t host_counters[2] = {0, 0};
-        check_cuda(cudaMemcpy(host_counters, device_counters.get(),
-                              sizeof(host_counters), cudaMemcpyDeviceToHost),
+        check_cuda(cudaMemcpyAsync(
+                       host_counters.get(), device_counters.get(),
+                       2U * sizeof(std::uint64_t), cudaMemcpyDeviceToHost,
+                       stream.get()),
                    "copy CUDA fibre counters");
+
+        /* Prepare the next batch on the host while the GPU executes the
+         * current batch. GPU execution of the next batch still waits until
+         * after batch_callback returns so duty-cycle pacing stays exact. */
+        const std::size_t next_slot = current.slot ^ 1U;
+        PreparedBatch next =
+            preparer.next(next_slot, host_work_buffers[next_slot].get());
+
+        check_cuda(cudaStreamSynchronize(stream.get()),
+                   "synchronize CUDA fibre search");
+
         if (kernel == FibreKernel::word_bitsliced &&
-            host_counters[1] > kRound7SurvivorCapacity) {
-            check_cuda(cudaMemset(device_counters.get(), 0,
-                                  sizeof(std::uint64_t)),
+            host_counters.get()[1] > kRound7SurvivorCapacity) {
+            check_cuda(cudaMemsetAsync(device_counters.get(), 0,
+                                       sizeof(std::uint64_t), stream.get()),
                        "clear CUDA fallback match count");
             fibre_bitslice_search_kernel<<<
-                static_cast<unsigned>(host_work.size()), 128>>>(
+                static_cast<unsigned>(current.count), 128, 0, stream.get()>>>(
                 device_work.get(), device_pair_choices.get(),
                 device_counters.get(), device_matches.get());
             check_cuda(cudaGetLastError(),
                        "launch fallback bitsliced CUDA fibre search");
-            check_cuda(cudaDeviceSynchronize(),
-                       "synchronize fallback CUDA fibre search");
-            check_cuda(cudaMemcpy(&host_counters[0], device_counters.get(),
-                                  sizeof(std::uint64_t),
-                                  cudaMemcpyDeviceToHost),
+            check_cuda(cudaMemcpyAsync(
+                           host_counters.get(), device_counters.get(),
+                           sizeof(std::uint64_t), cudaMemcpyDeviceToHost,
+                           stream.get()),
                        "copy CUDA fallback match count");
+            check_cuda(cudaStreamSynchronize(stream.get()),
+                       "synchronize fallback CUDA fibre search");
         }
 
-        tested += launch_candidates;
-        const std::uint64_t launch_matches = host_counters[0];
+        tested += current.candidates;
+        const std::uint64_t launch_matches = host_counters.get()[0];
         if (launch_matches > kFibreMatchCapacity) {
             throw std::runtime_error(
                 "CUDA match buffer exhausted; no candidate result is complete");
         }
         if (launch_matches != 0) {
-            check_cuda(cudaMemcpy(host_matches.data(), device_matches.get(),
-                                  launch_matches * sizeof(FibreMatch),
-                                  cudaMemcpyDeviceToHost),
+            check_cuda(cudaMemcpyAsync(
+                           host_matches.data(), device_matches.get(),
+                           launch_matches * sizeof(FibreMatch),
+                           cudaMemcpyDeviceToHost, stream.get()),
                        "copy CUDA fibre matches");
+            check_cuda(cudaStreamSynchronize(stream.get()),
+                       "synchronize CUDA fibre matches");
             for (std::uint64_t index = 0; index < launch_matches; ++index) {
                 const FibreMatch& found = host_matches[index];
                 if (output == SearchOutput::progress) {
@@ -587,11 +715,10 @@ SearchResult search_fibres(
             }
             total_matches += launch_matches;
         }
-        const std::uint64_t completed_groups = source.completed_groups();
-        if (completed_groups > reported_groups && progress_callback != nullptr &&
-            *progress_callback) {
-            (*progress_callback)(completed_groups);
-            reported_groups = completed_groups;
+        if (current.completed_groups > reported_groups &&
+            progress_callback != nullptr && *progress_callback) {
+            (*progress_callback)(current.completed_groups);
+            reported_groups = current.completed_groups;
         }
         if (batch_callback != nullptr && *batch_callback) {
             (*batch_callback)();
@@ -604,6 +731,7 @@ SearchResult search_fibres(
                          static_cast<unsigned long long>(tested),
                          seconds > 0.0 ? tested / seconds : 0.0);
         }
+        current = next;
     }
     if (output == SearchOutput::progress) {
         std::fprintf(stderr, "\n");
