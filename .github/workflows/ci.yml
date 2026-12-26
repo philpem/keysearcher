@@ -134,6 +134,7 @@ jobs:
         run: |
           sdk="$(xcrun --sdk macosx --show-sdk-path)"
           cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
             -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
             -DKEYSEARCHER_BUILD_WORKER=${{ matrix.worker }} \
             -DKEYSEARCHER_BUILD_FPGA=OFF \

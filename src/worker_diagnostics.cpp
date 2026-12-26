@@ -153,7 +153,8 @@ keysearcher::GpuProviderRegistry discover_gpu_providers()
     builtin_providers.push_back(keysearcher::BuiltinGpuProvider{
         "metal",
         keysearcher::GpuProviderInstance{
-            keysearcher::builtin_metal_provider(), std::nullopt, {}},
+            keysearcher::builtin_metal_provider(),
+            keysearcher::builtin_metal_performance_provider(), {}},
     });
 #endif
 #ifdef KEYSEARCHER_HAVE_DYNAMIC_GPU_PROVIDERS

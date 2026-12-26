@@ -93,6 +93,14 @@ void test_conformance_and_absent_node()
     require(json.find("\"maximum_work_records\":1024") !=
                 std::string::npos,
             "launch geometry missing");
+    require(keysearcher::diagnostic_device_class("metal", 9U, 0U) ==
+                "apple-metal-9",
+            "Metal device class mismatch");
+    const auto metal_profile =
+        keysearcher::diagnostic_execution_profile("metal");
+    require(metal_profile.work_group_size == 128U &&
+                metal_profile.maximum_work_records == 512U,
+            "Metal execution profile mismatch");
 }
 
 void test_truncation_and_validation()

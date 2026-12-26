@@ -47,6 +47,7 @@ on which SDK versions expose system curl and SQLite development metadata:
 ```sh
 brew install cmake curl sqlite3
 cmake -S . -B build-macos \
+  -DCMAKE_BUILD_TYPE=Release \
   -DKEYSEARCHER_WARNINGS_AS_ERRORS=ON \
   -DKEYSEARCHER_BUILD_FPGA=OFF \
   -DKEYSEARCHER_BUILD_METAL=ON \
@@ -253,6 +254,16 @@ interleaved v2 capture with one warmup and five measured samples, but skips the
 fixed and randomized correctness qualification. The log records
 `mode=benchmark` and marks each variant `qualification=skipped`; it is timing
 evidence only and must not be used to qualify a backend or release.
+
+The Metal provider uses this path to compare the production 128-thread launch
+against work-group sizes 32 and 64, a compiler-declared 128-thread pipeline
+limit, larger command-buffer batches (1,024 and 2,048 records), compact round
+state with a unified round loop, and threadgroup storage layouts (WG128
+row-major key planes, WG64 plane-major key planes, and WG64/WG32 plane-major
+key and data planes targeting Apple GPU's 128-register limit). Metal records
+command-buffer GPU time as well as wall time so launch overhead can be
+distinguished from kernel execution. These entries are offline experiments
+only; campaign work always selects the production policy.
 
 Use `--gpu STABLE-ID` as well when a machine has several GPUs and only one
 should be tested. Each completed field is flushed immediately, so the partial
