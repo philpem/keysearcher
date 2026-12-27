@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# Build the Intel provider and the documented private SYCL runtime model on the
-# same glibc baseline as the core worker.
+# Build the Intel provider and its application-runtime closure on the same
+# glibc baseline as the core worker. The target system supplies its Level Zero
+# loader and hardware-matched Intel GPU driver.
 FROM ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 AS build
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -78,9 +79,9 @@ RUN test -n "${KEYSEARCHER_SOURCE_REVISION}" && \
     cmake --build /build --parallel && \
     ctest --test-dir /build --output-on-failure
 
-# libsycl discovers Unified Runtime adapters by SONAME. Include both Level Zero
-# implementations explicitly; the host still supplies its hardware-matched
-# Level Zero GPU driver through the loader.
+# libsycl discovers Unified Runtime adapters by SONAME. Include both adapters
+# explicitly. The runtime policy excludes the build-host Level Zero loader so
+# the provider uses the target's loader and hardware-matched Intel GPU driver.
 RUN install -d /release/intel /release/licenses && \
     install -m 0644 /build/libkeysearcher_gpu_sycl.so \
         /release/libkeysearcher_gpu_sycl.so && \
@@ -120,15 +121,6 @@ RUN install -d /release/intel /release/licenses && \
         | sha256sum --check --strict && \
     echo '0c359ebe1a1c58c3bb42eb228b6c3310361fe75d99ddb2fa29c536bf2a290955  /release/licenses/Intel-TCM-third-party-programs.txt' \
         | sha256sum --check --strict && \
-    curl --fail --location --show-error --silent \
-        https://raw.githubusercontent.com/oneapi-src/level-zero/v1.36.0/LICENSE \
-        -o /release/licenses/Level-Zero-MIT.txt && \
-    echo 'f2e82047a47ca742088331ae2bc85b97949ed1e97dfa057cdafd03e8709fc0a2  /release/licenses/Level-Zero-MIT.txt' \
-        | sha256sum --check --strict && \
-    install -m 0644 /usr/share/doc/libstdc++6/copyright \
-        /release/licenses/libstdc++6-copyright.txt && \
-    install -m 0644 /usr/share/doc/libgcc-s1/copyright \
-        /release/licenses/libgcc-s1-copyright.txt && \
     printf '%s\n' "${KEYSEARCHER_SOURCE_REVISION}" > /release/SOURCE_REVISION && \
     cd /release && \
     find . -type f ! -name ARTIFACT_MANIFEST.sha256 -print0 \

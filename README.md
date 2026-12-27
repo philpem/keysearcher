@@ -169,8 +169,9 @@ ctest --test-dir build-sycl --output-on-failure
 
 This produces `libkeysearcher_gpu_sycl.so`; installing it in the adjacent
 `keysearcher-providers/` directory makes it discoverable by the ordinary
-worker. Beta MultiGPU AppImages bundle its private runtime closure and licence
-notices. The beta production kernel uses plane-major shared local memory with a
+worker. Beta MultiGPU AppImages bundle its private application-runtime closure
+and licence notices while using the host's Level Zero loader and Intel compute
+driver. The beta production kernel uses plane-major shared local memory with a
 64-work-item group and Intel's per-kernel automatic general register file
 (GRF) selection. The former private-memory kernel and compiler-default-GRF
 variants remain available to the offline performance capture for direct
@@ -275,10 +276,12 @@ for a competing process.
 ### MultiGPU beta AppImage
 
 `keysearcher-multigpu-x86_64.AppImage` contains the core CPU, FPGA and NVIDIA
-worker plus the AMD HIP and Intel SYCL providers. The host supplies its ordinary
-vendor kernel driver. Provider libraries use private origin-relative RUNPATHs,
-so users must not set `LD_LIBRARY_PATH` or `LD_PRELOAD` and do not need to
-install ROCm or oneAPI.
+worker plus the AMD HIP and Intel SYCL providers. The host supplies its vendor
+kernel/compute driver, the Intel Level Zero loader where applicable, and
+low-level system libraries shared with those drivers. Provider libraries use
+private origin-relative RUNPATHs for their pinned application runtimes, so
+users must not set `LD_LIBRARY_PATH` or `LD_PRELOAD` and do not need to install
+the complete ROCm or oneAPI toolkits.
 
 ```sh
 chmod +x keysearcher-multigpu-x86_64.AppImage
