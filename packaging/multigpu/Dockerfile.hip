@@ -14,6 +14,7 @@ COPY src/ ./src/
 COPY tests/gpu_kernel_smoke.cpp tests/gpu_kernel_smoke.hpp ./tests/
 COPY providers/hip/ ./providers/hip/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
+COPY packaging/multigpu/runtime_policy.py ./packaging/multigpu/runtime_policy.py
 
 # Compile every expensive source with a stable placeholder identity. This layer
 # depends on the pinned SDK, architecture list, flags, sources and headers, but

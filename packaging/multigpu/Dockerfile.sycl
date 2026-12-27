@@ -54,6 +54,7 @@ COPY src/ ./src/
 COPY tests/gpu_kernel_smoke.cpp tests/gpu_kernel_smoke.hpp ./tests/
 COPY providers/sycl/ ./providers/sycl/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
+COPY packaging/multigpu/runtime_policy.py ./packaging/multigpu/runtime_policy.py
 
 # Keep the SYCL device image in a revision-independent cache layer. The exact
 # revision is linked below and still covered by the final tests and manifest.

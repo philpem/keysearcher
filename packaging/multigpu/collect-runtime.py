@@ -8,8 +8,8 @@ explicitly with --include because they are absent from the provider's ELF
 dependency table; each included library and its own dependency closure are
 packaged. Additional SDK dependency locations can be supplied with
 --search-dir without changing the assembled libraries' runtime search path.
-glibc and its inseparable loader components remain host
-responsibilities; vendor GPU runtimes, libstdc++ and libgcc are package-owned.
+The shared runtime policy leaves operating-system and hardware-facing
+libraries on the host while retaining provider-specific application runtimes.
 """
 
 from __future__ import annotations
@@ -23,19 +23,8 @@ import shutil
 import stat
 import subprocess
 
+from runtime_policy import HOST_LIBRARIES
 
-SYSTEM_LIBRARIES = frozenset(
-    {
-        "ld-linux-x86-64.so.2",
-        "libc.so.6",
-        "libdl.so.2",
-        "libm.so.6",
-        "libpthread.so.0",
-        "libresolv.so.2",
-        "librt.so.1",
-        "libutil.so.1",
-    }
-)
 SONAME_PATTERN = re.compile(r"\(SONAME\).*\[([^]]+)]")
 
 
@@ -100,7 +89,7 @@ def dependency_paths(
 def copy_dependency(source: pathlib.Path, destination: pathlib.Path) -> None:
     """Stage one non-system dependency under its declared ELF SONAME."""
     name = soname(source)
-    if name in SYSTEM_LIBRARIES:
+    if name in HOST_LIBRARIES:
         return
     target = destination / name
     if target.exists():
@@ -136,7 +125,7 @@ def verify_closure(destination: pathlib.Path) -> None:
         unresolved = sorted(
             name
             for name in needed
-            if name not in SYSTEM_LIBRARIES and name not in packaged
+            if name not in HOST_LIBRARIES and name not in packaged
         )
         if unresolved:
             raise CollectionError(
