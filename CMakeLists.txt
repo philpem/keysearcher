@@ -839,6 +839,31 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME keysearcher_gpu_bitslice COMMAND keysearcher_gpu_bitslice_tests)
 
+    # Execute the ESIMD provider kernel unchanged against host-side SYCL/ESIMD
+    # stubs. The provider header uses GCC/Clang always-inline attributes, so
+    # this CPU regression test is limited to non-MSVC toolchains.
+    if(NOT MSVC)
+        add_executable(keysearcher_esimd_kernel_emulation_tests
+            tests/esimd_kernel_emulation_tests.cpp)
+        target_compile_features(
+            keysearcher_esimd_kernel_emulation_tests PRIVATE cxx_std_17)
+        target_include_directories(
+            keysearcher_esimd_kernel_emulation_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/emulated_sycl
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        # The provider defines GPU unroll pragmas that GCC diagnoses as unknown
+        # when compiling the same device header for host execution.
+        target_compile_options(keysearcher_esimd_kernel_emulation_tests PRIVATE
+            -Wno-unknown-pragmas)
+        target_link_libraries(keysearcher_esimd_kernel_emulation_tests PRIVATE
+            keysearcher_gpu_core
+        )
+        keysearcher_enable_warnings(keysearcher_esimd_kernel_emulation_tests)
+        add_test(NAME keysearcher_esimd_kernel_emulation
+                 COMMAND keysearcher_esimd_kernel_emulation_tests)
+    endif()
+
     add_executable(keysearcher_gpu_fibre_schedule_tests
         tests/gpu_fibre_schedule_tests.cpp
     )

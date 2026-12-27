@@ -147,6 +147,16 @@ struct EsimdSlmPlaneProxy {
             byte_offset, value.v);
         return *this;
     }
+
+    /* Proxy-to-proxy assignment must load the source plane and store its
+     * value into this plane. Without this overload the compiler-generated
+     * copy assignment would copy only byte_offset, silently skipping the SLM
+     * write in shifts such as data[byte][bit] = data[byte - 1][bit]. */
+    inline __attribute__((always_inline)) EsimdSlmPlaneProxy& operator=(
+        const EsimdSlmPlaneProxy& other)
+    {
+        return *this = static_cast<EsimdWord>(other);
+    }
 };
 
 struct EsimdSlmKeyPlanes {
