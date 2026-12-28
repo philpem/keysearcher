@@ -215,6 +215,8 @@ bool run_executor_attempt(ExecutorRun& run,
         } else {
             backend = make_backend(run.executor, *run.gpu_providers);
         }
+        report_fpga_capabilities(
+            log, run.executor, run.presentation, *backend);
         report_fpga_telemetry(log, run.executor, run.presentation, *backend);
         report_gpu_policy_and_telemetry(
             log, run.executor, run.presentation, *backend);

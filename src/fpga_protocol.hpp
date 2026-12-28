@@ -21,9 +21,6 @@ namespace keysearcher::fpga_protocol {
 inline constexpr std::uint8_t kProtocolVersion2 = 2U;
 inline constexpr std::uint8_t kProtocolVersion3 = 3U;
 inline constexpr std::size_t kMaximumTileCount = kMaximumFpgaTileCount;
-inline constexpr std::uint32_t kBaseRequiredFeatures = 0x1FU;
-inline constexpr std::uint32_t kTelemetryFeature = 0x20U;
-inline constexpr std::uint32_t kMatchBatchFeature = 0x40U;
 inline constexpr std::size_t kInformationResponseSize = 25U;
 inline constexpr std::size_t kVersion2SearchResponseSize = 22U;
 inline constexpr std::size_t kTelemetryResponseSize = 18U;

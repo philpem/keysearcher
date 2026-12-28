@@ -359,6 +359,39 @@ std::string fpga_telemetry_status(std::uint8_t status)
 
 }  // namespace
 
+void report_fpga_capabilities(
+    keysearcher::OperatorLog& log,
+    const keysearcher::ExecutorSpec& executor,
+    const ExecutorPresentation& presentation,
+    const keysearcher::SearchBackend& backend)
+{
+    if (executor.backend_kind != keysearcher::BackendKind::fpga) {
+        return;
+    }
+    const auto* fpga = dynamic_cast<const keysearcher::FpgaBackend*>(&backend);
+    if (fpga == nullptr) {
+        log.warning(presentation.display_name,
+                    "FPGA backend does not expose its capability interface.");
+        return;
+    }
+
+    const keysearcher::FpgaCapabilities capabilities = fpga->capabilities();
+    std::ostringstream output;
+    output << "FPGA image: protocol v"
+           << static_cast<unsigned>(capabilities.protocol_version)
+           << ", build 0x" << std::hex << std::uppercase << std::setfill('0')
+           << std::setw(8) << capabilities.build_id << ", features 0x"
+           << std::setw(8) << capabilities.features << " ("
+           << keysearcher::describe_fpga_features(capabilities.features)
+           << "); geometry " << std::dec
+           << static_cast<unsigned>(capabilities.physical_tile_count)
+           << " tiles, " << capabilities.lane_count
+           << " lanes; active-tile limit " << capabilities.active_tile_limit
+           << "; clocks " << capabilities.slow_clock_hz << '/'
+           << capabilities.fast_clock_hz << " Hz.";
+    log.status(presentation.display_name, output.str());
+}
+
 void report_fpga_telemetry(
     keysearcher::OperatorLog& log,
     const keysearcher::ExecutorSpec& executor,
@@ -483,6 +516,8 @@ bool run_offline_self_tests(
             backend = make_backend(
                 executor, gpu_providers, cpu_implementation);
             if (!json_output) {
+                report_fpga_capabilities(
+                    log, executor, presentation, *backend);
                 report_fpga_telemetry(log, executor, presentation, *backend);
                 report_gpu_policy_and_telemetry(
                     log, executor, presentation, *backend);

@@ -267,6 +267,20 @@ bool version2_discovery_works()
 
 int main()
 {
+    const std::string all_feature_names =
+        "runtime target, CRC-16 protection, active-tile mask, tile match "
+        "bitmap, sequence numbers, telemetry, matching-batch reporting";
+    if (keysearcher::describe_fpga_features(keysearcher::kFpgaKnownFeatures) !=
+            all_feature_names ||
+        keysearcher::describe_fpga_features(0x80000000U) !=
+            "unknown bits 0x80000000" ||
+        keysearcher::describe_fpga_features(
+            keysearcher::kFpgaFeatureTelemetry | 0x80000000U) !=
+            "telemetry, unknown bits 0x80000000" ||
+        keysearcher::describe_fpga_features(0U) != "none") {
+        std::cerr << "FPGA feature flags have incorrect human-readable names\n";
+        return EXIT_FAILURE;
+    }
     if (!version2_discovery_works()) {
         std::cerr << "FPGA backend did not retain protocol-v2 compatibility\n";
         return EXIT_FAILURE;
@@ -339,6 +353,19 @@ int main()
                 "lanes-1344.clocks-100000000-250000000.features-0000007f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");
+        }
+        const keysearcher::FpgaCapabilities capabilities =
+            backend->capabilities();
+        if (capabilities.protocol_version != 3U ||
+            capabilities.build_id != 0x00020019U ||
+            capabilities.physical_tile_count != kMockTileCount ||
+            capabilities.active_tile_limit != kConfiguredMaximumActiveTiles ||
+            capabilities.lane_count != 1344U ||
+            capabilities.slow_clock_hz != 100000000U ||
+            capabilities.fast_clock_hz != 250000000U ||
+            capabilities.features != 0x7FU) {
+            throw std::runtime_error(
+                "FPGA backend did not expose discovered capabilities");
         }
         const std::optional<keysearcher::FpgaTelemetry> telemetry =
             backend->telemetry();
