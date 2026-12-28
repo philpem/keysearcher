@@ -10,12 +10,17 @@
 
 #include <keysearcher/search_backend.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 
 namespace keysearcher {
+
+// The UART protocol carries the active-tile mask in one byte. Images may
+// expose fewer tiles, but host configuration must never exceed this wire limit.
+inline constexpr std::size_t kMaximumFpgaTileCount = 8U;
 
 inline constexpr std::uint8_t kFpgaTelemetrySampleValid = 0x01U;
 inline constexpr std::uint8_t kFpgaTelemetryJtagBusy = 0x02U;
@@ -46,8 +51,11 @@ public:
     virtual std::optional<FpgaTelemetry> telemetry() const = 0;
 };
 
+// A configured tile limit controls the active-mask population without changing
+// the image-reported descriptor count used to frame each UART transaction.
 std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
-    std::string operator_name, std::string device_path);
+    std::string operator_name, std::string device_path,
+    std::optional<std::size_t> maximum_active_tiles = std::nullopt);
 
 }  // namespace keysearcher
 

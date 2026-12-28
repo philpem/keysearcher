@@ -38,6 +38,16 @@ bool rejects_executor_selection(
     return false;
 }
 
+bool rejects_fpga_configuration(std::string_view value)
+{
+    try {
+        (void)keysearcher::parse_fpga_configuration(value);
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 int main()
@@ -204,7 +214,26 @@ int main()
     }
     const keysearcher::ConfiguredFpga parsed_fpga =
         keysearcher::parse_fpga_configuration(
-            "fpga-a=uart:/dev/serial/by-id/example");
+            "fpga-a=uart:/dev/serial/by-id/example,max-tiles=5");
+    const keysearcher::ConfiguredFpga unrestricted_fpga =
+        keysearcher::parse_fpga_configuration(
+            "fpga-b=uart:/dev/serial/by-id/other");
+    if (!parsed_fpga.maximum_active_tiles ||
+        *parsed_fpga.maximum_active_tiles != 5U ||
+        unrestricted_fpga.maximum_active_tiles ||
+        !rejects_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example,max-tiles=0") ||
+        !rejects_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example,max-tiles=9") ||
+        !rejects_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example,max-tiles=invalid") ||
+        !rejects_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example,") ||
+        !rejects_fpga_configuration(
+            "fpga-a=uart:/dev/serial/by-id/example,power=low")) {
+        std::cerr << "FPGA configuration mishandled max-tiles policy\n";
+        return EXIT_FAILURE;
+    }
     keysearcher::ExecutorSelection fpga_selection;
     fpga_selection.enable_gpus = false;
     fpga_selection.fpgas.push_back(parsed_fpga);
@@ -217,7 +246,9 @@ int main()
         fpga_executors[0].instance_name != "fpga-fpga-a" ||
         fpga_executors[0].backend_kind != keysearcher::BackendKind::fpga ||
         !fpga_executors[0].fpga ||
-        fpga_executors[0].fpga->endpoint != "/dev/serial/by-id/example") {
+        fpga_executors[0].fpga->endpoint != "/dev/serial/by-id/example" ||
+        fpga_executors[0].fpga->maximum_active_tiles !=
+            parsed_fpga.maximum_active_tiles) {
         std::cerr << "FPGA configuration did not produce a stable executor\n";
         return EXIT_FAILURE;
     }

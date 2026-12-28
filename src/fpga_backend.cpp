@@ -491,18 +491,27 @@ std::string hexadecimal(std::uint32_t value)
 
 class FpgaUartBackend final : public FpgaBackend {
 public:
-    explicit FpgaUartBackend(std::string device_path)
+    explicit FpgaUartBackend(
+        std::string device_path,
+        std::optional<std::size_t> configured_maximum_active_tiles)
         : port_(device_path)
     {
         information_ = discover_information(port_);
         validate_information(information_);
+        // Frames always retain the discovered physical descriptor count. Only
+        // the number of populated descriptors and active-mask bits is capped.
+        // Clamping lets one deployment policy remain safe with smaller images.
+        maximum_active_tiles_ = std::min<std::size_t>(
+            configured_maximum_active_tiles.value_or(information_.tile_count),
+            information_.tile_count);
         backend_version_ = "fpga-uart-v" +
                            std::to_string(information_.protocol_version) +
                            ".build-" +
                            hexadecimal(information_.build_id);
         configuration_fingerprint_ =
             backend_version_ + ".tiles-" +
-            std::to_string(information_.tile_count) + ".lanes-" +
+            std::to_string(information_.tile_count) + ".active-tiles-" +
+            std::to_string(maximum_active_tiles_) + ".lanes-" +
             std::to_string(information_.lane_count) + ".clocks-" +
             std::to_string(information_.slow_clock_hz) + "-" +
             std::to_string(information_.fast_clock_hz) + ".features-" +
@@ -532,7 +541,7 @@ public:
         const auto start = std::chrono::steady_clock::now();
         const SearchResult result = search(
             kBenchmarkFirstGroup,
-            kBenchmarkFirstGroup + information_.tile_count, unlikely_target,
+            kBenchmarkFirstGroup + maximum_active_tiles_, unlikely_target,
             {}, {}, {});
         const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now() - start)
@@ -584,7 +593,7 @@ public:
             }
             const std::size_t group_count = static_cast<std::size_t>(
                 std::min<std::uint64_t>(end_group - batch_first,
-                                        information_.tile_count));
+                                        maximum_active_tiles_));
             std::vector<std::uint64_t> groups(group_count);
             for (std::size_t tile = 0U; tile < group_count; ++tile) {
                 groups[tile] = batch_first + tile;
@@ -652,6 +661,7 @@ private:
     mutable SerialPort port_;
     mutable std::uint32_t next_sequence_ = 1U;
     fpga_protocol::DeviceInformation information_{};
+    std::size_t maximum_active_tiles_ = 0U;
     std::string backend_version_;
     std::string configuration_fingerprint_;
 };
@@ -659,7 +669,8 @@ private:
 }  // namespace
 
 std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
-    std::string operator_name, std::string device_path)
+    std::string operator_name, std::string device_path,
+    std::optional<std::size_t> maximum_active_tiles)
 {
     if (operator_name.empty()) {
         throw std::invalid_argument("FPGA operator name must not be empty");
@@ -667,7 +678,14 @@ std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
     if (device_path.empty()) {
         throw std::invalid_argument("FPGA UART path must not be empty");
     }
-    return std::make_unique<FpgaUartBackend>(std::move(device_path));
+    if (maximum_active_tiles &&
+        (*maximum_active_tiles == 0U ||
+         *maximum_active_tiles > kMaximumFpgaTileCount)) {
+        throw std::invalid_argument(
+            "FPGA max-tiles must be between one and eight");
+    }
+    return std::make_unique<FpgaUartBackend>(
+        std::move(device_path), maximum_active_tiles);
 }
 
 }  // namespace keysearcher

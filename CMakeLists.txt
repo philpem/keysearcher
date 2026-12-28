@@ -584,6 +584,7 @@ if(KEYSEARCHER_BUILD_WORKER)
     target_compile_features(keysearcher_delayed_progress PUBLIC cxx_std_17)
     target_include_directories(keysearcher_worker_config PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
     target_include_directories(keysearcher_executor_failure_policy PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src

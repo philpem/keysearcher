@@ -1,5 +1,7 @@
 [Unit]
 # Name each programming instance required by this worker. A programming failure
 # prevents worker startup; stopping the one-shot unit does not stop the worker.
+# Configure the matching worker FPGA with max-tiles=5 on thinclient because
+# six-tile operation exceeds the host/card PCIe power envelope.
 Requires=keysearcher-fpga-program@main.service
 After=keysearcher-fpga-program@main.service

@@ -19,7 +19,8 @@ SCRIPT = ROOT / "scripts" / "validate-release-promotion.py"
 POLICY = ROOT / "packaging" / "release-qualification-policy.json"
 PROMOTION_WORKFLOW = ROOT / ".github" / "workflows" / "promote-release.yml"
 PREVIOUS_FPGA_FILENAME = (
-    "cmd05_fibre_ctrl400_quad_protocol_v3_match_batch_0002000B.bit"
+    "cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_"
+    "00020015.bit"
 )
 PREVIOUS_FPGA_BITFILE = (
     ROOT
@@ -28,8 +29,7 @@ PREVIOUS_FPGA_BITFILE = (
     / PREVIOUS_FPGA_FILENAME
 )
 FPGA_FILENAME = (
-    "cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_"
-    "00020015.bit"
+    "cmd05_fibre_ctrl1344_wavefront_250_clkgate_conservative_00020019.bit"
 )
 FPGA_BITFILE = (
     ROOT
@@ -37,10 +37,10 @@ FPGA_BITFILE = (
     / "bitstreams"
     / FPGA_FILENAME
 )
-FPGA_PROVIDER_VERSION = "fpga-uart-v3.build-00020015"
+FPGA_PROVIDER_VERSION = "fpga-uart-v3.build-00020019"
 FPGA_CONFIGURATION_CLASS = (
-    "fpga-uart-v3.build-00020015.tiles-4.lanes-304.clocks-"
-    "100000000-280000000.features-0000007f"
+    "fpga-uart-v3.build-00020019.tiles-6.active-tiles-5.lanes-1344.clocks-"
+    "100000000-250000000.features-0000007f"
 )
 SPEC = importlib.util.spec_from_file_location("validate_release_promotion", SCRIPT)
 if SPEC is None or SPEC.loader is None:
@@ -56,7 +56,7 @@ WORKER_VERSION = "1.2.3"
 QUALIFICATION_GENERATIONS = {
     "cpu": "cpu-bitslice-v1",
     "cuda": "cuda-word-bitsliced-v2",
-    "fpga": "fpga-uart-v3-build-00020015",
+    "fpga": "fpga-uart-v3-build-00020019",
 }
 V081_REVISION = "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
 BETA5_REVISION = "d349b5e57f7ae92bc03dc84b5ce290225fcf8530"
@@ -313,24 +313,14 @@ class ReleasePromotionTests(unittest.TestCase):
                 "cpu", V081_REVISION, "0.8.1"
             ),
         )
-        fpga = write_report(
-            self.directory,
-            "legacy-fpga",
-            legacy_qualification_report(
-                "fpga", V081_REVISION, "0.8.1"
-            ),
-        )
-        inherited = [
-            promotion.InheritedReport("v0.8.1", cpu),
-            promotion.InheritedReport("v0.8.1", fpga),
-        ]
+        inherited = [promotion.InheritedReport("v0.8.1", cpu)]
 
         policy, artifact, digest, evidence = promotion.validate_evidence_set(
             POLICY,
             self.archive,
             TAG,
             SOURCE_REVISION,
-            [self.paths["cuda"]],
+            [self.paths["cuda"], self.paths["fpga"]],
             inherited,
             test_tag_revision,
         )
@@ -342,7 +332,7 @@ class ReleasePromotionTests(unittest.TestCase):
         }
         self.assertEqual(reports["cpu"]["evidence_basis"], "inherited")
         self.assertEqual(reports["cpu"]["source"]["release_tag"], "v0.8.1")
-        self.assertEqual(reports["fpga"]["evidence_basis"], "inherited")
+        self.assertEqual(reports["fpga"]["evidence_basis"], "fresh")
         self.assertEqual(reports["cuda"]["evidence_basis"], "fresh")
         self.assertEqual(
             reports["cpu"]["qualification_generation"], "cpu-bitslice-v1"
@@ -442,7 +432,7 @@ class ReleasePromotionTests(unittest.TestCase):
     def test_required_fpga_identity_and_bitfile_are_enforced(self) -> None:
         mutations = {
             "provider_version": "fpga-uart-v3.build-0002000b",
-            "configuration_class": "fpga-uart-v3.build-00020015.tiles-5",
+            "configuration_class": "fpga-uart-v3.build-00020019.tiles-6",
         }
         for field, value in mutations.items():
             with self.subTest(field=field):

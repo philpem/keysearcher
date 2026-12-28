@@ -388,7 +388,7 @@ mkdir -m 700 "$HOME/.local/state/keysearcher/node"
   --server https://search.example.org \
   --state-dir "$HOME/.local/state/keysearcher/node" \
   --cpu-threads 4 --cpu-priority idle \
-  --fpga fpga-a=uart:/dev/serial/by-id/usb-example-a \
+  --fpga fpga-a=uart:/dev/serial/by-id/usb-example-a,max-tiles=5 \
   --fpga fpga-b=uart:/dev/serial/by-id/usb-example-b
 ```
 
@@ -524,9 +524,15 @@ build. The states, privacy boundary, ten-minute soak and machine-readable report
 procedure are defined in [Client release qualification](docs/release-qualification.md).
 
 FPGAs are never probed or inferred from generic serial devices. Each repeated
-`--fpga NAME=uart:/absolute/path` option creates an independently recoverable
-executor named by the operator; stable `/dev/serial/by-id` paths are strongly
-preferred over `/dev/ttyUSBN`. The client supports protocol versions 2 and 3
+`--fpga NAME=uart:/absolute/path[,max-tiles=N]` option creates an independently
+recoverable executor named by the operator; stable `/dev/serial/by-id` paths
+are strongly preferred over `/dev/ttyUSBN`. The optional per-board tile limit
+caps the active-mask population while requests and responses retain the
+physical geometry reported by the FPGA. Build `0x00020019` uses that mask to
+gate each tile's fast clock. Set `max-tiles=5` on the PCIe-powered thinclient;
+enabling all six tiles exceeds its host/card power envelope and can reset and
+unprogram the FPGA. Six-tile operation requires the external 12 V card supply.
+The client supports protocol versions 2 and 3
 and checks the image geometry, version-specific feature flags, CRC and sequence
 echo before accepting work.
 It keeps each UART exclusively open for the executor lifetime, uses monotonic

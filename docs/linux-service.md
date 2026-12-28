@@ -26,7 +26,9 @@ Edit `/etc/keysearcher/worker.env`. `KEYSEARCHER_SERVER` is the control-plane
 URL. `KEYSEARCHER_WORKER_OPTIONS` contains ordinary worker arguments, without
 shell operators. The example enables an admitted CPU, automatic GPU discovery
 and one explicitly named FPGA. Remove CPU or GPU backends with the normal
-client options, or repeat `--fpga` for more boards.
+client options, or repeat `--fpga` for more boards. On thinclient, retain
+`max-tiles=5` on the FPGA configuration: six active tiles exceed its PCIe/card
+power envelope and can reset and unprogram the FPGA.
 
 The worker account must be able to open its configured devices. The example
 unit adds the conventional `dialout` group for UARTs. Add the distribution's
@@ -106,7 +108,7 @@ sudo install -m 0755 systemd/program-xilinx-fpga \
 sudo install -m 0644 systemd/keysearcher-fpga-program@.service \
   /etc/systemd/system/keysearcher-fpga-program@.service
 sudo install -m 0644 \
-  fpga/bitstreams/cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit \
+  fpga/bitstreams/cmd05_fibre_ctrl1344_wavefront_250_clkgate_conservative_00020019.bit \
   /opt/keysearcher/fpga/bitstreams/
 sudo install -m 0600 systemd/keysearcher-fpga-program.env.example \
   /etc/keysearcher/fpga-program-main.env

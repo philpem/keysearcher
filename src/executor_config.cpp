@@ -7,9 +7,13 @@
  */
 #include "executor_config.hpp"
 
+#include <keysearcher/fpga_backend.hpp>
+
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <stdexcept>
+#include <system_error>
 
 namespace keysearcher {
 namespace {
@@ -41,6 +45,36 @@ void validate_fpga_configuration(const ConfiguredFpga& fpga)
     if (fpga.endpoint.empty() || fpga.endpoint.front() != '/') {
         throw std::invalid_argument("FPGA UART endpoint must be an absolute path");
     }
+    if (fpga.maximum_active_tiles &&
+        (*fpga.maximum_active_tiles == 0U ||
+         *fpga.maximum_active_tiles > kMaximumFpgaTileCount)) {
+        throw std::invalid_argument(
+            "FPGA max-tiles must be between one and eight");
+    }
+}
+
+// Parse the only supported per-device policy suffix. Rejecting unknown fields
+// keeps a mistyped power limit from silently enabling every physical tile.
+std::size_t parse_fpga_maximum_active_tiles(std::string_view setting)
+{
+    constexpr std::string_view prefix = "max-tiles=";
+    if (setting.substr(0U, prefix.size()) != prefix ||
+        setting.find(',', prefix.size()) != std::string_view::npos) {
+        throw std::invalid_argument(
+            "--fpga accepts only the optional max-tiles=N setting");
+    }
+
+    const std::string_view value_text = setting.substr(prefix.size());
+    std::size_t value = 0U;
+    const std::from_chars_result parsed = std::from_chars(
+        value_text.data(), value_text.data() + value_text.size(), value);
+    if (value_text.empty() || parsed.ec != std::errc{} ||
+        parsed.ptr != value_text.data() + value_text.size() || value == 0U ||
+        value > kMaximumFpgaTileCount) {
+        throw std::invalid_argument(
+            "FPGA max-tiles must be between one and eight");
+    }
+    return value;
 }
 
 }  // namespace
@@ -97,16 +131,26 @@ ConfiguredFpga parse_fpga_configuration(std::string_view value)
     const std::size_t colon = value.find(':', equals == std::string_view::npos
                                                  ? 0U
                                                  : equals + 1U);
+    const std::size_t comma = value.find(
+        ',', colon == std::string_view::npos ? 0U : colon + 1U);
+    const std::size_t endpoint_end =
+        comma == std::string_view::npos ? value.size() : comma;
     if (equals == std::string_view::npos || equals == 0U ||
         colon == std::string_view::npos || colon == equals + 1U ||
-        colon + 1U == value.size()) {
+        colon + 1U == endpoint_end) {
         throw std::invalid_argument(
-            "--fpga requires NAME=uart:/absolute/device/path");
+            "--fpga requires NAME=uart:/absolute/device/path[,max-tiles=N]");
+    }
+    std::optional<std::size_t> maximum_active_tiles;
+    if (comma != std::string_view::npos) {
+        maximum_active_tiles =
+            parse_fpga_maximum_active_tiles(value.substr(comma + 1U));
     }
     ConfiguredFpga fpga{
         std::string(value.substr(0U, equals)),
         std::string(value.substr(equals + 1U, colon - equals - 1U)),
-        std::string(value.substr(colon + 1U)),
+        std::string(value.substr(colon + 1U, endpoint_end - colon - 1U)),
+        maximum_active_tiles,
     };
     validate_fpga_configuration(fpga);
     return fpga;

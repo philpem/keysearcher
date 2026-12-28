@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * End-to-end FPGA backend test using a pseudoterminal as the UART. A minimal
- * five-tile, 80-lane-per-tile protocol-v3 peer advertises telemetry and its
- * geometry, then reports the matching batch containing the all-zero key. The backend
- * must decode the advisory System Monitor snapshot, hold
+ * six-tile protocol-v3 peer advertises the latest production geometry, then
+ * reports the matching batch containing the all-zero key. The backend must
+ * limit each request to five active tiles, decode the advisory System Monitor
+ * snapshot, hold
  * exclusive UART ownership, retry a damaged response without changing its
  * sequence, recheck capabilities between batches, recover and independently
  * verify the exact key, account for every active fibre and publish progress.
@@ -38,7 +39,9 @@
 namespace {
 
 constexpr std::chrono::seconds kIoTimeout{5};
-constexpr std::size_t kMockTileCount = 5U;
+constexpr std::size_t kMockTileCount = 6U;
+constexpr std::size_t kConfiguredMaximumActiveTiles = 5U;
+constexpr std::uint64_t kSearchGroupCount = 6U;
 constexpr std::size_t kMockSearchRequestSize = 18U + kMockTileCount * 12U;
 
 class FileDescriptor {
@@ -132,9 +135,9 @@ void answer_information_request(int descriptor, bool discovery = false)
         throw std::runtime_error("backend sent an invalid information request");
     }
     std::vector<std::uint8_t> response{
-        0xA5U, 0x5AU, 0x03U, 0x00U, 0x0BU, 0x00U, 0x02U, 0x00U, 0x05U,
-        0x90U, 0x01U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xD1U, 0xF0U,
-        0x08U, 0x7FU, 0x00U, 0x00U, 0x00U,
+        0xA5U, 0x5AU, 0x03U, 0x00U, 0x19U, 0x00U, 0x02U, 0x00U, 0x06U,
+        0x40U, 0x05U, 0x00U, 0xE1U, 0xF5U, 0x05U, 0x80U, 0xB2U, 0xE6U,
+        0x0EU, 0x7FU, 0x00U, 0x00U, 0x00U,
     };
     append_crc(response);
     write_all(descriptor, response);
@@ -163,10 +166,10 @@ std::vector<std::uint8_t> search_response(
         0xA5U, 0x5AU, 0x03U, 0x01U,
         request[3], request[4], request[5], request[6],
         request[15], match_bitmap, overflow_bitmap,
-        // Five little-endian uint24 batch bases. The mock match is in batch 0.
+        // Six little-endian uint24 batch bases. The mock match is in batch 0.
         0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-        0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
     };
@@ -250,7 +253,8 @@ bool version2_discovery_works()
         passed = backend->backend_version() ==
                      "fpga-uart-v2.build-00020008" &&
                  backend->configuration_fingerprint() ==
-                     "fpga-uart-v2.build-00020008.tiles-5.lanes-360.clocks-"
+                     "fpga-uart-v2.build-00020008.tiles-5.active-tiles-5."
+                     "lanes-360.clocks-"
                      "100000000-150000000.features-0000003f";
     } catch (const std::exception&) {
         passed = false;
@@ -327,11 +331,12 @@ int main()
     int status = EXIT_SUCCESS;
     try {
         std::unique_ptr<keysearcher::FpgaBackend> backend =
-            keysearcher::make_fpga_uart_backend("test-fpga", slave_name);
-        if (backend->backend_version() != "fpga-uart-v3.build-0002000b" ||
+            keysearcher::make_fpga_uart_backend(
+                "test-fpga", slave_name, kConfiguredMaximumActiveTiles);
+        if (backend->backend_version() != "fpga-uart-v3.build-00020019" ||
             backend->configuration_fingerprint() !=
-                "fpga-uart-v3.build-0002000b.tiles-5.lanes-400.clocks-"
-                "100000000-150000000.features-0000007f") {
+                "fpga-uart-v3.build-00020019.tiles-6.active-tiles-5."
+                "lanes-1344.clocks-100000000-250000000.features-0000007f") {
             throw std::runtime_error(
                 "FPGA backend fingerprint omitted discovered image capabilities");
         }
@@ -360,18 +365,18 @@ int main()
                 "FPGA backend did not retain exclusive UART ownership");
         }
         const keysearcher::SearchResult result = backend->search(
-            0U, kMockTileCount + 1U, target,
+            0U, kSearchGroupCount, target,
             [&](const keysearcher::cmd05::Key& candidate) {
                 candidate_reported = candidate == expected_key;
             },
             [&](std::uint64_t groups) { completed_groups = groups; });
         std::uint64_t expected_candidates = 0U;
-        for (std::uint64_t group = 0U; group < kMockTileCount + 1U; ++group) {
+        for (std::uint64_t group = 0U; group < kSearchGroupCount; ++group) {
             expected_candidates += keysearcher::cmd05::fibre_size(group);
         }
         if (result.candidates_tested != expected_candidates ||
             result.candidates_found != 1U || !candidate_reported ||
-            completed_groups != kMockTileCount + 1U) {
+            completed_groups != kSearchGroupCount) {
             std::cerr << "FPGA backend did not recover the mock match\n";
             status = EXIT_FAILURE;
         }
