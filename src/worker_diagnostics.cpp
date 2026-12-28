@@ -365,6 +365,7 @@ void report_fpga_capabilities(
     const ExecutorPresentation& presentation,
     const keysearcher::SearchBackend& backend)
 {
+#ifdef KEYSEARCHER_HAVE_FPGA_BACKEND
     if (executor.backend_kind != keysearcher::BackendKind::fpga) {
         return;
     }
@@ -390,6 +391,12 @@ void report_fpga_capabilities(
            << "; clocks " << capabilities.slow_clock_hz << '/'
            << capabilities.fast_clock_hz << " Hz.";
     log.status(presentation.display_name, output.str());
+#else
+    static_cast<void>(log);
+    static_cast<void>(executor);
+    static_cast<void>(presentation);
+    static_cast<void>(backend);
+#endif
 }
 
 void report_fpga_telemetry(
