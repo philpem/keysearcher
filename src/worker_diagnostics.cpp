@@ -186,7 +186,8 @@ std::unique_ptr<keysearcher::SearchBackend> make_backend(
             throw std::runtime_error("FPGA executor has no UART configuration");
         }
         return keysearcher::make_fpga_uart_backend(
-            executor.fpga->name, executor.fpga->endpoint);
+            executor.fpga->name, executor.fpga->endpoint,
+            executor.fpga->maximum_active_tiles);
     }
 #endif
     if (executor.backend_kind == keysearcher::BackendKind::gpu) {

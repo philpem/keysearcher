@@ -11,6 +11,7 @@
 
 #include "gpu_device.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -45,6 +46,9 @@ struct ConfiguredFpga {
     std::string name;
     std::string transport;
     std::string endpoint;
+    // Limits concurrently active tiles without changing physical frame
+    // geometry. An unset value uses every tile reported by the image.
+    std::optional<std::size_t> maximum_active_tiles;
 };
 
 struct ExecutorSpec {

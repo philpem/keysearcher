@@ -10,6 +10,7 @@
 #define KEYSEARCHER_FPGA_PROTOCOL_HPP
 
 #include <keysearcher/cmd05.hpp>
+#include <keysearcher/fpga_backend.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,7 @@ namespace keysearcher::fpga_protocol {
 
 inline constexpr std::uint8_t kProtocolVersion2 = 2U;
 inline constexpr std::uint8_t kProtocolVersion3 = 3U;
-inline constexpr std::size_t kMaximumTileCount = 8U;
+inline constexpr std::size_t kMaximumTileCount = kMaximumFpgaTileCount;
 inline constexpr std::uint32_t kBaseRequiredFeatures = 0x1FU;
 inline constexpr std::uint32_t kTelemetryFeature = 0x20U;
 inline constexpr std::uint32_t kMatchBatchFeature = 0x40U;

@@ -86,7 +86,12 @@ int main(int argc, char** argv)
             for (const keysearcher::ConfiguredFpga& fpga :
                  options.executor_selection.fpgas) {
                 std::cout << "fpga-" << fpga.name << "\tfpga\t"
-                          << fpga.transport << ':' << fpga.endpoint << '\n';
+                          << fpga.transport << ':' << fpga.endpoint;
+                if (fpga.maximum_active_tiles) {
+                    std::cout << ",max-tiles="
+                              << *fpga.maximum_active_tiles;
+                }
+                std::cout << '\n';
             }
             return EXIT_SUCCESS;
         }

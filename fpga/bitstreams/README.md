@@ -13,16 +13,16 @@ select complete fibres.
 
 | Current release image | Protocol and geometry | Expected throughput | Timing slack | Qualification | SHA-256 |
 |---|---|---:|---:|---|---|
-| `cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit` | v3, 4 x 76 consumer lanes | 7.49 million candidates/s measured | +0.094 ns at 100 MHz, +0.013 ns at 280 MHz | Board-qualified production image | `69c6641de1731918e1e04030341bbfecb13872f27093624efb4a5143cbb26f5e` |
+| `cmd05_fibre_ctrl1344_wavefront_250_clkgate_conservative_00020019.bit` | v3, 6 x 224 clock-gated lanes | 16.28 million candidates/s at the five-tile PCIe power limit; 19.53 million candidates/s with external power | +0.095 ns at 100 MHz, +0.004 ns at 250 MHz | Board-qualified unified image | `a0e22f905392349a1a8c907a8e07cbfa74b586089a2b15ffde1c11f39b9f63fa` |
 
-Build `0x00020015` was built and qualified in `keysearcher-fpga` commit
-`b479246`. Its retained five-run hardware mean was 7,492,761 candidates/s
-across four tiles. The non-retrying suite covered boundary and runtime-target
-positives, immediate target changes, partial masks, simultaneous matches,
-matching-batch CPU confirmation, telemetry interleaving and five
-66,325,500-candidate throughput runs. See
-[`CLIENT_HANDOVER_00020015.md`](CLIENT_HANDOVER_00020015.md) for framing,
-shared-A geometry, implementation evidence and qualification details.
+Build `0x00020019` was integrated from `keysearcher-fpga` commit `dc21ef4`.
+Its six independent `BUFGCE`-gated tiles let the protocol-v3 active mask set
+the runtime power level without changing frame geometry. The exact image
+passed the complete non-retrying hardware suite and sustained five active
+tiles on the HP t610 Plus PCIe slot at 16,278,000 candidates/s. Six-tile mode
+requires the board's external 12 V supply. See
+[`CLIENT_HANDOVER_00020019.md`](CLIENT_HANDOVER_00020019.md) for framing,
+clock-gating behavior, implementation evidence and qualification details.
 
 The source repository retains earlier images and handovers as historical
 provenance and for protocol-compatibility development. Release packages contain

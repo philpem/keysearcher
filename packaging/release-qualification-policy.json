@@ -21,10 +21,8 @@
           "legacy_sources": {}
         },
         "fpga": {
-          "id": "fpga-uart-v3-build-00020015",
-          "legacy_sources": {
-            "v0.8.1": "d19d2e6c945c6f0a6b0381932f5df159e6621fb6"
-          }
+          "id": "fpga-uart-v3-build-00020019",
+          "legacy_sources": {}
         },
         "hip": {
           "id": "hip-word-bitsliced-v2",
@@ -51,12 +49,12 @@
       },
       "required_backend_identity": {
         "fpga": {
-          "provider_version": "fpga-uart-v3.build-00020015",
-          "configuration_class": "fpga-uart-v3.build-00020015.tiles-4.lanes-304.clocks-100000000-280000000.features-0000007f"
+          "provider_version": "fpga-uart-v3.build-00020019",
+          "configuration_class": "fpga-uart-v3.build-00020019.tiles-6.active-tiles-5.lanes-1344.clocks-100000000-250000000.features-0000007f"
         }
       },
       "required_archive_files": {
-        "fpga/bitstreams/cmd05_fibre_ctrl304_cslow_shareda_p72_staged_onehot_280_vco1120_00020015.bit": "69c6641de1731918e1e04030341bbfecb13872f27093624efb4a5143cbb26f5e"
+        "fpga/bitstreams/cmd05_fibre_ctrl1344_wavefront_250_clkgate_conservative_00020019.bit": "a0e22f905392349a1a8c907a8e07cbfa74b586089a2b15ffde1c11f39b9f63fa"
       }
     }
   }
