@@ -28,7 +28,14 @@ At connection time, the client reports the discovered image identity,
 capabilities, geometry, configured tile limit and clocks. For example:
 
 ```text
-[fpga-a] FPGA image: protocol v3, build 0x00020019, features 0x0000007F (runtime target, CRC-16 protection, active-tile mask, tile match bitmap, sequence numbers, telemetry, matching-batch reporting); geometry 6 tiles, 1344 lanes; active-tile limit 5; clocks 100000000/250000000 Hz.
+[fpga-a] FPGA image: protocol v3, build 0x00020019, features 0x0000007F; geometry 6 tiles, 1344 lanes; active-tile limit 5; clocks 100000000/250000000 Hz.
+[fpga-a]   feature bit 0 (0x00000001): runtime target
+[fpga-a]   feature bit 1 (0x00000002): CRC-16 protection
+[fpga-a]   feature bit 2 (0x00000004): active-tile mask
+[fpga-a]   feature bit 3 (0x00000008): tile match bitmap
+[fpga-a]   feature bit 4 (0x00000010): sequence numbers
+[fpga-a]   feature bit 5 (0x00000020): telemetry
+[fpga-a]   feature bit 6 (0x00000040): matching-batch reporting
 ```
 
 The information-response feature word has the following defined bits. Clients

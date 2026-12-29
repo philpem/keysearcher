@@ -382,15 +382,31 @@ void report_fpga_capabilities(
            << static_cast<unsigned>(capabilities.protocol_version)
            << ", build 0x" << std::hex << std::uppercase << std::setfill('0')
            << std::setw(8) << capabilities.build_id << ", features 0x"
-           << std::setw(8) << capabilities.features << " ("
-           << keysearcher::describe_fpga_features(capabilities.features)
-           << "); geometry " << std::dec
+           << std::setw(8) << capabilities.features << "; geometry "
+           << std::dec
            << static_cast<unsigned>(capabilities.physical_tile_count)
            << " tiles, " << capabilities.lane_count
            << " lanes; active-tile limit " << capabilities.active_tile_limit
            << "; clocks " << capabilities.slow_clock_hz << '/'
            << capabilities.fast_clock_hz << " Hz.";
     log.status(presentation.display_name, output.str());
+
+    for (unsigned bit = 0U; bit < 32U; ++bit) {
+        const std::uint32_t mask = std::uint32_t{1U} << bit;
+        if ((capabilities.features & mask) == 0U) {
+            continue;
+        }
+        std::ostringstream feature_output;
+        feature_output << "  feature bit " << bit << " (0x" << std::hex
+                       << std::uppercase << std::setfill('0') << std::setw(8)
+                       << mask << "): ";
+        if ((mask & keysearcher::kFpgaKnownFeatures) != 0U) {
+            feature_output << keysearcher::describe_fpga_features(mask);
+        } else {
+            feature_output << "unknown/reserved";
+        }
+        log.status(presentation.display_name, feature_output.str());
+    }
 #else
     static_cast<void>(log);
     static_cast<void>(executor);
