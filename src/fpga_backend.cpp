@@ -29,6 +29,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -354,9 +355,9 @@ void validate_information(const fpga_protocol::DeviceInformation& information)
             std::to_string(information.lane_count) + " lanes");
     }
     const std::uint32_t required_features =
-        fpga_protocol::kBaseRequiredFeatures |
+        kFpgaBaseRequiredFeatures |
         (information.protocol_version == fpga_protocol::kProtocolVersion3
-             ? fpga_protocol::kMatchBatchFeature
+             ? kFpgaFeatureMatchBatch
              : 0U);
     if ((information.features & required_features) != required_features) {
         std::ostringstream message;
@@ -533,6 +534,20 @@ public:
         return configuration_fingerprint_;
     }
 
+    FpgaCapabilities capabilities() const noexcept override
+    {
+        return FpgaCapabilities{
+            information_.protocol_version,
+            information_.build_id,
+            information_.tile_count,
+            maximum_active_tiles_,
+            information_.lane_count,
+            information_.slow_clock_hz,
+            information_.fast_clock_hz,
+            information_.features,
+        };
+    }
+
     std::uint64_t benchmark() const override
     {
         constexpr std::uint64_t kBenchmarkFirstGroup = 0x12F684C26ULL;
@@ -557,7 +572,7 @@ public:
 
     std::optional<FpgaTelemetry> telemetry() const override
     {
-        if ((information_.features & fpga_protocol::kTelemetryFeature) == 0U) {
+        if ((information_.features & kFpgaFeatureTelemetry) == 0U) {
             return std::nullopt;
         }
         const fpga_protocol::TelemetrySnapshot snapshot =
@@ -667,6 +682,45 @@ private:
 };
 
 }  // namespace
+
+std::string describe_fpga_features(std::uint32_t features)
+{
+    struct FeatureName {
+        std::uint32_t mask;
+        std::string_view name;
+    };
+    static constexpr FeatureName kFeatureNames[]{
+        {kFpgaFeatureRuntimeTarget, "runtime target"},
+        {kFpgaFeatureCrcProtection, "CRC-16 protection"},
+        {kFpgaFeatureActiveTileMask, "active-tile mask"},
+        {kFpgaFeatureTileMatchBitmap, "tile match bitmap"},
+        {kFpgaFeatureSequenceNumbers, "sequence numbers"},
+        {kFpgaFeatureTelemetry, "telemetry"},
+        {kFpgaFeatureMatchBatch, "matching-batch reporting"},
+    };
+
+    std::ostringstream output;
+    bool needs_separator = false;
+    for (const FeatureName& feature : kFeatureNames) {
+        if ((features & feature.mask) == 0U) {
+            continue;
+        }
+        if (needs_separator) {
+            output << ", ";
+        }
+        output << feature.name;
+        needs_separator = true;
+    }
+    const std::uint32_t unknown_features = features & ~kFpgaKnownFeatures;
+    if (unknown_features != 0U) {
+        if (needs_separator) {
+            output << ", ";
+        }
+        output << "unknown bits 0x" << hexadecimal(unknown_features);
+        needs_separator = true;
+    }
+    return needs_separator ? output.str() : "none";
+}
 
 std::unique_ptr<FpgaBackend> make_fpga_uart_backend(
     std::string operator_name, std::string device_path,

@@ -535,6 +535,12 @@ unprogram the FPGA. Six-tile operation requires the external 12 V card supply.
 The client supports protocol versions 2 and 3
 and checks the image geometry, version-specific feature flags, CRC and sequence
 echo before accepting work.
+On connection it prints the raw build ID and feature word together with the
+human-readable feature names, geometry, effective tile limit and clocks. The
+build ID is an opaque image identity: the `0x0002` prefix used by current images
+has no defined meaning and must not be parsed as a protocol or hardware version.
+The feature-bit definitions are recorded in
+[`fpga/bitstreams/README.md`](fpga/bitstreams/README.md).
 It keeps each UART exclusively open for the executor lifetime, uses monotonic
 session sequence numbers and rechecks image capabilities between search batches.
 Malformed or timed-out exchanges are retried with the same sequence number;

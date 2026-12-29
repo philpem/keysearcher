@@ -59,6 +59,9 @@ std::string randomized_self_test_summary(
 void report_startup_diagnostic(
     OperatorLog& log, const ExecutorSpec& executor,
     const ExecutorPresentation& presentation);
+void report_fpga_capabilities(
+    OperatorLog& log, const ExecutorSpec& executor,
+    const ExecutorPresentation& presentation, const SearchBackend& backend);
 void report_fpga_telemetry(
     OperatorLog& log, const ExecutorSpec& executor,
     const ExecutorPresentation& presentation, const SearchBackend& backend);

@@ -24,6 +24,43 @@ requires the board's external 12 V supply. See
 [`CLIENT_HANDOVER_00020019.md`](CLIENT_HANDOVER_00020019.md) for framing,
 clock-gating behavior, implementation evidence and qualification details.
 
+At connection time, the client reports the discovered image identity,
+capabilities, geometry, configured tile limit and clocks. For example:
+
+```text
+[fpga-a] FPGA image: protocol v3, build 0x00020019, features 0x0000007F; geometry 6 tiles, 1344 lanes; active-tile limit 5; clocks 100000000/250000000 Hz.
+[fpga-a]   feature bit 0 (0x00000001): runtime target
+[fpga-a]   feature bit 1 (0x00000002): CRC-16 protection
+[fpga-a]   feature bit 2 (0x00000004): active-tile mask
+[fpga-a]   feature bit 3 (0x00000008): tile match bitmap
+[fpga-a]   feature bit 4 (0x00000010): sequence numbers
+[fpga-a]   feature bit 5 (0x00000020): telemetry
+[fpga-a]   feature bit 6 (0x00000040): matching-batch reporting
+```
+
+The information-response feature word has the following defined bits. Clients
+accept additional bits so a newer image can expose optional capabilities, but
+report them as unknown until their meaning is implemented and documented.
+
+| Bit | Mask | Meaning |
+|---:|---:|---|
+| 0 | `0x00000001` | The search target is supplied at run time. |
+| 1 | `0x00000002` | Command and response frames use CRC-16 protection. |
+| 2 | `0x00000004` | Search commands select active tiles with a mask. |
+| 3 | `0x00000008` | Search responses identify matching tiles with a bitmap. |
+| 4 | `0x00000010` | Commands and responses carry sequence numbers. |
+| 5 | `0x00000020` | The image provides the advisory telemetry endpoint. |
+| 6 | `0x00000040` | Protocol-v3 matches identify the first matching lane batch. |
+| 7..31 | — | Reserved; no meaning is currently defined. |
+
+The build ID is an opaque 32-bit identity for the complete FPGA image. Existing
+images conventionally use `0x0002xxxx` and have incremented the low 16 bits,
+but no semantic meaning is defined for the high `0x0002` value. In particular,
+it is not the protocol version: protocol-v2 and protocol-v3 images both use
+that prefix. Clients must use the separately reported protocol version,
+feature word and geometry for compatibility decisions, and compare the complete
+build ID only when image identity matters.
+
 The source repository retains earlier images and handovers as historical
 provenance and for protocol-compatibility development. Release packages contain
 only the current production image above so deployment presents one unambiguous
@@ -40,6 +77,6 @@ Verify the image before programming it:
 sha256sum fpga/bitstreams/*.bit
 ```
 
-The protocol version and build ID are part of the backend fingerprint recorded
-by the control plane. FPGA logic changes must therefore use a new build ID even
-when protocol framing does not change.
+The protocol version and complete build ID are part of the backend fingerprint
+recorded by the control plane. FPGA logic changes must therefore use a new build
+ID even when protocol framing does not change.
