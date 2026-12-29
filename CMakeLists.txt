@@ -443,6 +443,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 keysearcher_enable_warnings(keysearcher_gpu_provider_registry)
+
+add_library(keysearcher_gpu_discovery_diagnostic STATIC
+    src/gpu_discovery_diagnostic.cpp
+)
+target_compile_features(keysearcher_gpu_discovery_diagnostic PUBLIC cxx_std_17)
+target_include_directories(keysearcher_gpu_discovery_diagnostic PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+keysearcher_enable_warnings(keysearcher_gpu_discovery_diagnostic)
 if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
         CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_library(keysearcher_cpu_bitslice_avx2 OBJECT
@@ -691,6 +700,7 @@ if(KEYSEARCHER_BUILD_WORKER)
         keysearcher_reconnect_policy
         keysearcher_http_tls
         keysearcher_gpu_provider_registry
+        keysearcher_gpu_discovery_diagnostic
         keysearcher_delayed_progress
         keysearcher_executor_failure_policy
         keysearcher_backend_watchdog
@@ -1147,12 +1157,22 @@ if(BUILD_TESTING)
         add_test(NAME keysearcher_gpu_build_cache_boundary
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/build_cache_boundary_tests.py)
+        add_test(NAME keysearcher_multigpu_runtime_policy
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_policy_tests.py)
         add_test(NAME keysearcher_xilinx_programmer
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/program_xilinx_fpga_tests.py)
     endif()
     add_test(NAME keysearcher_gpu_provider_abi
         COMMAND keysearcher_gpu_provider_abi_tests)
+    add_executable(keysearcher_gpu_discovery_diagnostic_tests
+        tests/gpu_discovery_diagnostic_tests.cpp)
+    target_link_libraries(keysearcher_gpu_discovery_diagnostic_tests PRIVATE
+        keysearcher_gpu_discovery_diagnostic)
+    keysearcher_enable_warnings(keysearcher_gpu_discovery_diagnostic_tests)
+    add_test(NAME keysearcher_gpu_discovery_diagnostic
+        COMMAND keysearcher_gpu_discovery_diagnostic_tests)
     if(TARGET keysearcher_gpu_provider_loader_tests)
         add_test(NAME keysearcher_gpu_provider_loader
             COMMAND keysearcher_gpu_provider_loader_tests

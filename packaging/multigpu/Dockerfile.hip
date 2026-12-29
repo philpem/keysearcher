@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# Build the AMD provider and its private runtime closure without requiring ROCm
-# on the developer host.
+# Build the AMD provider and its application-runtime closure without requiring
+# ROCm on the developer host. Low-level libraries shared with the host GPU
+# driver remain target-system responsibilities.
 FROM rocm/dev-ubuntu-22.04:7.2.1@sha256:42851dac319afce41cf993e25f95005b7f2cd0a0f6abd32ad8f25cd876ec56df AS build
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -14,6 +15,7 @@ COPY src/ ./src/
 COPY tests/gpu_kernel_smoke.cpp tests/gpu_kernel_smoke.hpp ./tests/
 COPY providers/hip/ ./providers/hip/
 COPY packaging/multigpu/collect-runtime.py ./packaging/multigpu/collect-runtime.py
+COPY packaging/multigpu/runtime_policy.py ./packaging/multigpu/runtime_policy.py
 
 # Compile every expensive source with a stable placeholder identity. This layer
 # depends on the pinned SDK, architecture list, flags, sources and headers, but
@@ -61,22 +63,6 @@ RUN install -d /release/amd /release/licenses && \
         /release/licenses/AMD-COMGR-Apache-2.0-with-LLVM-exception.txt && \
     echo '6ad4983498652cb8c73c70a705a0d9175c5e3ff5db93c799d8e09557a04af140  /release/licenses/AMD-COMGR-Apache-2.0-with-LLVM-exception.txt' \
         | sha256sum --check --strict && \
-    install -m 0644 /usr/share/doc/libdrm2/copyright \
-        /release/licenses/libdrm2-copyright.txt && \
-    install -m 0644 /usr/share/doc/libdrm-amdgpu1/copyright \
-        /release/licenses/libdrm-amdgpu1-copyright.txt && \
-    install -m 0644 /usr/share/doc/libelf1/copyright \
-        /release/licenses/libelf1-copyright.txt && \
-    install -m 0644 /usr/share/doc/libnuma1/copyright \
-        /release/licenses/libnuma1-copyright.txt && \
-    install -m 0644 /usr/share/doc/zlib1g/copyright \
-        /release/licenses/zlib1g-copyright.txt && \
-    install -m 0644 /usr/share/doc/libzstd1/copyright \
-        /release/licenses/libzstd1-copyright.txt && \
-    install -m 0644 /usr/share/doc/libstdc++6/copyright \
-        /release/licenses/libstdc++6-copyright.txt && \
-    install -m 0644 /usr/share/doc/libgcc-s1/copyright \
-        /release/licenses/libgcc-s1-copyright.txt && \
     printf '%s\n' "${KEYSEARCHER_SOURCE_REVISION}" > /release/SOURCE_REVISION && \
     cd /release && \
     find . -type f ! -name ARTIFACT_MANIFEST.sha256 -print0 \

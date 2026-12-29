@@ -8,6 +8,8 @@ import pathlib
 import stat
 import subprocess
 
+from runtime_policy import HOST_LIBRARIES
+
 
 PROVIDERS = {
     "libkeysearcher_gpu_hip.so": "amd",
@@ -61,6 +63,14 @@ def main() -> int:
             raise SystemExit(
                 f"provider runtime is missing dynamically loaded libraries: "
                 f"{', '.join(missing)}"
+            )
+        bundled_host_libraries = sorted(
+            name for name in HOST_LIBRARIES if (runtime / name).exists()
+        )
+        if bundled_host_libraries:
+            raise SystemExit(
+                f"{vendor} runtime contains host-owned libraries: "
+                f"{', '.join(bundled_host_libraries)}"
             )
         subprocess.run(
             ["sha256sum", "--check", "RUNTIME_MANIFEST.sha256"],

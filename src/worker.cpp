@@ -9,6 +9,7 @@
 #include "campaign_runner.hpp"
 #include "executor_config.hpp"
 #include "field_diagnostic_runner.hpp"
+#include "gpu_discovery_diagnostic.hpp"
 #include "gpu_provider_registry.hpp"
 #include "gpu_performance_capture.hpp"
 #include "operator_log.hpp"
@@ -30,19 +31,6 @@ using keysearcher::worker::capture_gpu_performance;
 using keysearcher::worker::discover_gpu_providers;
 using keysearcher::worker::run_field_diagnostics;
 using keysearcher::worker::run_offline_self_tests;
-
-std::string gpu_discovery_message(std::string_view detail)
-{
-    if (detail.find("CUDA driver version is insufficient") !=
-        std::string_view::npos) {
-        return "CUDA is installed, but the NVIDIA driver is too old for this "
-               "Keysearcher build. Update the driver or use CPU-only mode; "
-               "continuing without CUDA devices. Details: " +
-               std::string(detail);
-    }
-    return "An optional GPU provider could not be used; continuing discovery "
-           "with the remaining devices. Details: " + std::string(detail);
-}
 
 }  // namespace
 
@@ -71,7 +59,9 @@ int main(int argc, char** argv)
             ? discover_gpu_providers()
             : keysearcher::GpuProviderRegistry::from_builtin({});
         for (const std::string& warning : gpu_providers.warnings()) {
-            log.warning("GPU discovery: " + gpu_discovery_message(warning));
+            log.warning(
+                "GPU discovery: " +
+                keysearcher::worker::gpu_discovery_message(warning));
         }
         const std::vector<keysearcher::DiscoveredGpu>& discovered_gpus =
             gpu_providers.devices();

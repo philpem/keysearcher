@@ -281,9 +281,11 @@ cmake --build build-sycl --config Release
 ```
 
 It produces `libkeysearcher_gpu_sycl.so` with hidden visibility except for
-`keysearcher_gpu_provider_query`. The provider links to the SYCL runtime and
-Level Zero loader supplied in its package. It must not be linked into the core
-ELF, and the ordinary build must not require oneAPI headers or libraries.
+`keysearcher_gpu_provider_query`. The provider links to the packaged SYCL
+runtime and to the build-time Level Zero loader ABI. The AppImage leaves the
+loader itself on the host beside its hardware-matched Intel GPU driver. The
+provider must not be linked into the core ELF, and the ordinary build must not
+require oneAPI headers or libraries.
 
 CI builds a focused compiler image from these pinned inputs:
 
@@ -303,11 +305,12 @@ those unrelated components. The workflow rejects a builder of 5 GB or more so
 accidental dependency growth is visible before the hosted runner again becomes
 unreliable.
 
-The compile-tested provider currently needs `libsycl.so.9`,
-`libze_loader.so.1`, Intel compiler support libraries and the usual GNU/Linux
-C++ runtime. The beta MultiGPU AppImage collects that closure in the pinned
-oneAPI builder, relocates it below the provider's `$ORIGIN/intel` RUNPATH, and
-retains Intel and third-party licensing files with exact checksums.
+The compile-tested provider currently needs `libsycl.so.9`, Intel compiler
+support libraries, `libze_loader.so.1` and the usual GNU/Linux C++ runtime. The
+beta MultiGPU AppImage collects the provider-specific part in the pinned oneAPI
+builder and relocates it below the provider's `$ORIGIN/intel` RUNPATH. The
+Level Zero loader and general system libraries resolve from the host. Packaged
+Intel and third-party licensing files retain exact checksums.
 
 Compile CI runs inside that focused builder. Base-image digest, Intel signing
 key and compiler-package changes are reviewed like compiler upgrades. CI
@@ -340,16 +343,16 @@ usr/bin/keysearcher-providers/libkeysearcher_gpu_sycl.so
 usr/bin/keysearcher-providers/intel/<runtime libraries>
 ```
 
-The provider uses an origin-relative RPATH to find its private runtime. The
-worker's provider directory is resolved relative to its own executable. Users
-must not set loader environment variables. The package records the runtime
-dependency closure, licences and checksums in its manifests and SPDX software
-bill of materials. Inclusion in the beta is not hardware-qualification
-evidence.
+The provider uses an origin-relative RPATH to find its private application
+runtime. The worker's provider directory is resolved relative to its own
+executable. Users must not set loader environment variables. The package
+records its owned runtime dependency closure, licences and checksums in its
+manifests and SPDX software bill of materials. Inclusion in the beta is not
+hardware-qualification evidence.
 
-If the provider library, packaged runtime, host Level Zero driver, or Intel GPU
-is absent, automatic discovery logs one concise warning and continues. A server
-with an unrelated display adapter must not fail startup.
+If the provider library, packaged runtime, host Level Zero loader/driver, or
+Intel GPU is absent, automatic discovery logs one concise warning and
+continues. A server with an unrelated display adapter must not fail startup.
 
 ## Verification gates
 

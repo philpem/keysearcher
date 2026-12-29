@@ -6,9 +6,10 @@ current implementation provides the versioned provider ABI, its C++ adapter, a
 safe Linux shared-library loader, the worker's provider registry and initial
 HIP and SYCL providers. Both providers are compile-tested in pinned toolchains
 and receive small production-kernel correctness tests through an AMD instruction
-simulator and oneAPI's CPU OpenCL runtime. They are included with private runtime
-closures in the beta MultiGPU AppImage; AMD and Intel hardware qualification
-remains a separate gate.
+simulator and oneAPI's CPU OpenCL runtime. They are included with private
+application-runtime closures in the beta MultiGPU AppImage; host-coupled GPU
+driver libraries remain system responsibilities. AMD and Intel hardware
+qualification remains a separate gate.
 
 ## Installation and failure isolation
 
@@ -40,10 +41,12 @@ consecutive failures escalate to a whole-process restart because repeatedly
 failed driver or provider state may be process-wide. Other executors drain at
 durable progress boundaries before the worker exits where possible.
 
-Package provider runtime dependencies with a relative runpath such as
-`$ORIGIN/amd` or an AppImage-local equivalent. The user must not need to alter
-the dynamic loader environment. The package must remain usable when the AMD or
-Intel runtime is absent.
+Package provider-specific application runtimes with a relative runpath such as
+`$ORIGIN/amd` or an AppImage-local equivalent. Keep the GNU C/C++ runtime,
+`libdrm`, ELF, NUMA and compression libraries, the Intel Level Zero loader and
+vendor hardware drivers on the host so they remain compatible with the target
+system. The user must not need to alter the dynamic loader environment. A
+missing or incompatible host compute driver disables only its provider.
 
 ## Registry and worker integration
 
